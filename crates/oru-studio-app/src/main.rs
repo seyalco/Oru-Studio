@@ -25,8 +25,11 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Notify, RwLock};
 use workspace::{
     append_message, create_book, delete_entry, delete_media, delete_message, export_ai_context,
     list_books, load_book, sanitize_media_filename, sanitize_slug, save_book_meta, save_entry,
@@ -63,6 +66,50 @@ struct Cli {
     /// Do not automatically open Oru Studio in the default web browser on launch.
     #[arg(long)]
     no_browser: bool,
+
+    /// Keep running in the background even after all browser tabs are closed.
+    #[arg(long)]
+    keep_alive: bool,
+}
+
+struct LifecycleState {
+    client_seen: AtomicBool,
+    last_heartbeat_ms: AtomicU64,
+    tab_closing_ms: AtomicU64,
+    shutdown: Notify,
+}
+
+impl LifecycleState {
+    fn new() -> Self {
+        Self {
+            client_seen: AtomicBool::new(false),
+            last_heartbeat_ms: AtomicU64::new(now_ms()),
+            tab_closing_ms: AtomicU64::new(0),
+            shutdown: Notify::new(),
+        }
+    }
+
+    fn record_heartbeat(&self) {
+        self.client_seen.store(true, Ordering::Relaxed);
+        self.last_heartbeat_ms.store(now_ms(), Ordering::Relaxed);
+        self.tab_closing_ms.store(0, Ordering::Relaxed);
+    }
+
+    fn record_tab_closing(&self) {
+        self.client_seen.store(true, Ordering::Relaxed);
+        self.tab_closing_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    fn trigger_shutdown(&self) {
+        self.shutdown.notify_waiters();
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[derive(Clone)]
@@ -72,6 +119,7 @@ struct StudioState {
     lan_server_handle: Arc<RwLock<Option<tokio::task::AbortHandle>>>,
     /// Ephemeral preview KV store for the built-in Oru Viewer (`book_slug -> key -> value`).
     viewer_kv: Arc<RwLock<HashMap<String, HashMap<String, serde_json::Value>>>>,
+    lifecycle: Arc<LifecycleState>,
 }
 
 fn build_app_router(state: StudioState) -> Router {
@@ -111,6 +159,9 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/lan/status", get(api_lan_status))
         .route("/api/lan/enable", post(api_lan_enable))
         .route("/api/lan/disable", post(api_lan_disable))
+        .route("/api/heartbeat", post(api_heartbeat))
+        .route("/api/tab-closing", post(api_tab_closing))
+        .route("/api/shutdown", post(api_shutdown))
         .with_state(state)
 }
 
@@ -128,11 +179,11 @@ async fn lan_auth_gate(
         return (StatusCode::SERVICE_UNAVAILABLE, "LAN access disabled").into_response();
     }
 
-    // Never allow LAN clients to disable/toggle LAN host control endpoints.
-    if req.uri().path().starts_with("/api/lan/") {
+    // Never allow LAN clients to disable/toggle LAN or shut down the desktop host.
+    if req.uri().path().starts_with("/api/lan/") || req.uri().path() == "/api/shutdown" {
         return (
             StatusCode::FORBIDDEN,
-            "LAN settings can only be changed on the desktop host",
+            "Host lifecycle and LAN controls can only be changed on the desktop host",
         )
             .into_response();
     }
@@ -188,10 +239,30 @@ async fn serve_js() -> impl IntoResponse {
 
 async fn api_workspace_info(State(st): State<StudioState>) -> impl IntoResponse {
     Json(json!({
+        "app": "oru-studio",
         "workspace_dir": st.workspace_dir.as_ref(),
         "version": env!("CARGO_PKG_VERSION"),
         "lan": st.lan.status(),
     }))
+}
+
+async fn api_heartbeat(State(st): State<StudioState>) -> impl IntoResponse {
+    st.lifecycle.record_heartbeat();
+    Json(json!({ "ok": true }))
+}
+
+async fn api_tab_closing(State(st): State<StudioState>) -> impl IntoResponse {
+    st.lifecycle.record_tab_closing();
+    StatusCode::NO_CONTENT
+}
+
+async fn api_shutdown(State(st): State<StudioState>) -> impl IntoResponse {
+    st.lan.disable();
+    if let Some(h) = st.lan_server_handle.write().await.take() {
+        h.abort();
+    }
+    st.lifecycle.trigger_shutdown();
+    Json(json!({ "ok": true }))
 }
 
 async fn api_list_books(State(st): State<StudioState>) -> Response {
@@ -652,12 +723,13 @@ async fn api_lan_status(State(st): State<StudioState>) -> impl IntoResponse {
 }
 
 async fn api_lan_enable(State(st): State<StudioState>) -> Response {
-    let status = st.lan.enable();
+    let mut status = st.lan.enable();
     let mut handle_guard = st.lan_server_handle.write().await;
     if handle_guard.is_none() {
-        let addr = SocketAddr::from(([0, 0, 0, 0], status.port));
-        match tokio::net::TcpListener::bind(addr).await {
-            Ok(listener) => {
+        match bind_lan_with_fallback(status.port).await {
+            Ok((listener, actual_port)) => {
+                st.lan.set_bound_port(actual_port);
+                status = st.lan.status();
                 let lan_router = build_lan_router(st.clone());
                 let jh = tokio::spawn(async move {
                     let _ = axum::serve(listener, lan_router).await;
@@ -668,7 +740,7 @@ async fn api_lan_enable(State(st): State<StudioState>) -> Response {
                 st.lan.disable();
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("failed to bind LAN port {}: {e}", status.port) })),
+                    Json(json!({ "error": format!("failed to bind LAN listener: {e}") })),
                 )
                     .into_response();
             }
@@ -696,17 +768,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     std::fs::create_dir_all(&workspace_dir)?;
 
+    let (listener, actual_port) = match bind_loopback_or_detect_existing(cli.port).await? {
+        BindResult::ExistingStudio(existing_port) => {
+            let url = format!("http://127.0.0.1:{existing_port}");
+            println!("Oru Studio is already running at {url}");
+            if !cli.no_browser {
+                open_browser(&url);
+            }
+            return Ok(());
+        }
+        BindResult::Bound(listener, port) => (listener, port),
+    };
+
     let state = StudioState {
         workspace_dir: Arc::new(workspace_dir.clone()),
         lan: Arc::new(LanAuthState::new(cli.lan_port)),
         lan_server_handle: Arc::new(RwLock::new(None)),
         viewer_kv: Arc::new(RwLock::new(HashMap::new())),
+        lifecycle: Arc::new(LifecycleState::new()),
     };
 
     if cli.lan {
-        let lan_status = state.lan.enable();
-        let lan_addr = SocketAddr::from(([0, 0, 0, 0], cli.lan_port));
-        let lan_listener = tokio::net::TcpListener::bind(lan_addr).await?;
+        let _ = state.lan.enable();
+        let (lan_listener, lan_port) = bind_lan_with_fallback(cli.lan_port).await?;
+        state.lan.set_bound_port(lan_port);
+        let lan_status = state.lan.status();
         let lan_router = build_lan_router(state.clone());
         let jh = tokio::spawn(async move {
             let _ = axum::serve(lan_listener, lan_router).await;
@@ -717,33 +803,168 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
-    let url = format!("http://{addr}");
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            // Single-instance desktop UX: if Oru Studio is already running on this port,
-            // open the existing session in the user's browser cleanly instead of failing.
-            println!("Oru Studio is already running at {url}");
-            if !cli.no_browser {
-                open_browser(&url);
-            }
-            return Ok(());
-        }
-        Err(e) => return Err(e.into()),
-    };
-
+    let url = format!("http://127.0.0.1:{actual_port}");
     println!("Oru Studio running at {url}");
     println!("Managed workspace: {}", workspace_dir.display());
     if !cli.no_browser {
         let open_url = url.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
             open_browser(&open_url);
         });
     }
-    axum::serve(listener, build_app_router(state)).await?;
+
+    // Auto-shutdown watchdog: when launched as a desktop browser app (not --no-browser / --keep-alive),
+    // cleanly exit and free the port shortly after the user closes all Studio tabs (while tolerating
+    // quick page reloads and staying alive whenever Mobile LAN is active).
+    if !cli.no_browser && !cli.keep_alive {
+        let watch_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                interval.tick().await;
+                if watch_state.lan.is_enabled() {
+                    continue;
+                }
+                if !watch_state.lifecycle.client_seen.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let now = now_ms();
+                let last_hb = watch_state.lifecycle.last_heartbeat_ms.load(Ordering::Relaxed);
+                let tab_closed = watch_state.lifecycle.tab_closing_ms.load(Ordering::Relaxed);
+
+                let closed_and_idle = tab_closed > 0
+                    && now.saturating_sub(tab_closed) >= 6_000
+                    && now.saturating_sub(last_hb) >= 6_000;
+                let heartbeat_expired = now.saturating_sub(last_hb) >= 20_000;
+
+                if closed_and_idle || heartbeat_expired {
+                    println!("All Oru Studio tabs closed — shutting down cleanly and releasing port {actual_port}.");
+                    watch_state.lifecycle.trigger_shutdown();
+                    break;
+                }
+            }
+        });
+    }
+
+    let shutdown_state = state.clone();
+    axum::serve(listener, build_app_router(state))
+        .with_graceful_shutdown(async move {
+            wait_for_shutdown_signal(shutdown_state).await;
+        })
+        .await?;
     Ok(())
+}
+
+enum BindResult {
+    ExistingStudio(u16),
+    Bound(tokio::net::TcpListener, u16),
+}
+
+async fn bind_loopback_or_detect_existing(
+    preferred_port: u16,
+) -> std::io::Result<BindResult> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], preferred_port));
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => {
+            let port = l.local_addr()?.port();
+            Ok(BindResult::Bound(l, port))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            if is_oru_studio_running_on(preferred_port).await {
+                return Ok(BindResult::ExistingStudio(preferred_port));
+            }
+            // Port is occupied by an unrelated program — pick the next free loopback port automatically!
+            for offset in 1..=50u16 {
+                if let Some(candidate) = preferred_port.checked_add(offset) {
+                    if let Ok(l) =
+                        tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], candidate)))
+                            .await
+                    {
+                        return Ok(BindResult::Bound(l, candidate));
+                    }
+                }
+            }
+            let l = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+            let port = l.local_addr()?.port();
+            Ok(BindResult::Bound(l, port))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn bind_lan_with_fallback(
+    preferred_port: u16,
+) -> std::io::Result<(tokio::net::TcpListener, u16)> {
+    if let Ok(l) =
+        tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], preferred_port))).await
+    {
+        let p = l.local_addr()?.port();
+        return Ok((l, p));
+    }
+    for offset in 1..=50u16 {
+        if let Some(candidate) = preferred_port.checked_add(offset) {
+            if let Ok(l) =
+                tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], candidate))).await
+            {
+                return Ok((l, candidate));
+            }
+        }
+    }
+    let l = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await?;
+    let p = l.local_addr()?.port();
+    Ok((l, p))
+}
+
+/// Probes `127.0.0.1:<port>/api/workspace` with a short timeout to verify whether the process
+/// holding the port is genuinely an active Oru Studio instance.
+async fn is_oru_studio_running_on(port: u16) -> bool {
+    let probe = async {
+        let mut stream =
+            tokio::net::TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).await.ok()?;
+        let req = format!(
+            "GET /api/workspace HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = vec![0u8; 2048];
+        let n = stream.read(&mut buf).await.ok()?;
+        let text = String::from_utf8_lossy(&buf[..n]);
+        Some(text.contains("\"app\":\"oru-studio\"") || text.contains("\"app\": \"oru-studio\""))
+    };
+    tokio::time::timeout(Duration::from_millis(450), probe)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+async fn wait_for_shutdown_signal(state: StudioState) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = state.lifecycle.shutdown.notified() => {}
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+
+    state.lan.disable();
+    if let Some(h) = state.lan_server_handle.write().await.take() {
+        h.abort();
+    }
 }
 
 fn open_browser(url: &str) {
@@ -771,6 +992,7 @@ mod tests {
             lan: Arc::new(LanAuthState::new(0)),
             lan_server_handle: Arc::new(RwLock::new(None)),
             viewer_kv: Arc::new(RwLock::new(HashMap::new())),
+            lifecycle: Arc::new(LifecycleState::new()),
         };
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -960,5 +1182,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(authed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn busy_port_falls_back_cleanly_when_occupied_by_unrelated_service() {
+        // Hold a port with an unrelated silent TCP listener (not Oru Studio).
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        let res = bind_loopback_or_detect_existing(busy_port).await.unwrap();
+        match res {
+            BindResult::Bound(_listener, actual_port) => {
+                assert_ne!(actual_port, busy_port);
+            }
+            BindResult::ExistingStudio(_) => {
+                panic!("unrelated TCP listener must not be misidentified as Oru Studio");
+            }
+        }
     }
 }

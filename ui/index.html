@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -25,8 +25,8 @@
         </nav>
 
         <div class="topbar-right">
-          <button id="langToggle" class="ghost-btn" type="button">FA / EN</button>
-          <button id="themeToggle" class="ghost-btn" type="button">◐</button>
+          <button id="themeToggle" class="ghost-btn" type="button" title="Toggle Dark/Light Theme">◐</button>
+          <button id="quitStudioBtn" class="ghost-btn danger" type="button" title="Quit Oru Studio & Free Port">⏻</button>
         </div>
       </header>
 
@@ -36,20 +36,20 @@
           <!-- LEFT: ENTRIES LIST (PINNED + RECENT) -->
           <aside class="entries-pane">
             <div class="pane-head">
-              <input id="entrySearch" type="search" placeholder="جستجوی مدخل..." />
+              <input id="entrySearch" type="search" placeholder="Search entries..." />
               <button id="newEntryBtn" class="primary-btn" type="button" title="New Entry">+</button>
             </div>
 
             <form id="newEntryForm" class="inline-form" hidden>
-              <input id="neTitle" type="text" required placeholder="عنوان مدخل / Entry Title" />
+              <input id="neTitle" type="text" required placeholder="Entry Title" />
               <div class="row-2">
                 <input id="neIcon" type="text" value="📓" maxlength="4" style="max-inline-size:3.5rem;text-align:center;" />
                 <select id="neLocale">
-                  <option value="fa">فارسی (RTL)</option>
                   <option value="en">English (LTR)</option>
+                  <option value="fa">Persian (RTL)</option>
                 </select>
               </div>
-              <input id="neTags" type="text" placeholder="تگ‌ها با کاما (پروژه، ایده)" />
+              <input id="neTags" type="text" placeholder="Tags (comma-separated)" />
               <button class="primary-btn full" type="submit" data-i18n="createEntry">Create Entry</button>
             </form>
 
@@ -111,7 +111,7 @@
                 <textarea
                   id="composerInput"
                   rows="2"
-                  placeholder="یادداشت بنویسید یا کپشن ویس/تصویر را وارد کنید... (Ctrl+Enter برای ارسال)"
+                  placeholder="Write a note or add a caption for your voice memo / attachment... (Ctrl+Enter to send)"
                 ></textarea>
 
                 <button class="primary-btn send-btn" type="submit" data-i18n="send">Send</button>
@@ -236,9 +236,20 @@
         </div>
       </section>
 
-      <!-- MODE 5: BOOK SETTINGS -->
+      <!-- MODE 5: BOOK & INTERFACE SETTINGS -->
       <section id="mode-settings" class="mode-view scroll-mode">
         <div class="center-panel">
+          <div class="card stack">
+            <h2>Studio Interface</h2>
+            <label>
+              <span>Interface Language (English is the reference language prior to stable v1.0)</span>
+              <select id="uiLangSelect">
+                <option value="en">English (Default)</option>
+                <option value="fa">Persian / فارسی (Experimental)</option>
+              </select>
+            </label>
+          </div>
+
           <form id="bookSettingsForm" class="card stack">
             <h2>Book Metadata &amp; External Embeds</h2>
             <label><span>Title</span><input id="setTitle" type="text" required /></label>
@@ -250,10 +261,10 @@
             <div class="row-2">
               <label><span>Accent Color</span><input id="setAccent" type="color" /></label>
               <label>
-                <span>Default Locale</span>
+                <span>Default Book Locale</span>
                 <select id="setLocale">
-                  <option value="fa">فارسی (fa)</option>
                   <option value="en">English (en)</option>
+                  <option value="fa">Persian (fa)</option>
                 </select>
               </label>
             </div>
@@ -274,12 +285,12 @@
     <dialog id="newBookDialog" class="modal-dlg">
       <form id="newBookForm" class="stack">
         <h3>Create New Interactive Book</h3>
-        <input id="nbTitle" type="text" required placeholder="Book Title / عنوان کتابچه" />
+        <input id="nbTitle" type="text" required placeholder="Book Title" />
         <input id="nbSlug" type="text" dir="ltr" placeholder="folder-slug (optional)" />
-        <input id="nbAuthor" type="text" placeholder="Author / نویسنده" />
+        <input id="nbAuthor" type="text" placeholder="Author" />
         <select id="nbLocale">
-          <option value="fa">فارسی (RTL)</option>
           <option value="en">English (LTR)</option>
+          <option value="fa">Persian (RTL)</option>
         </select>
         <div class="row-gap">
           <button id="cancelNewBook" class="ghost-btn" type="button">Cancel</button>

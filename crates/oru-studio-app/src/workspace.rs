@@ -274,7 +274,7 @@ pub fn create_book(
     let now = now_rfc3339();
     let default_locale = default_locale
         .filter(|l| matches!(*l, "fa" | "en" | "ar"))
-        .unwrap_or("fa")
+        .unwrap_or("en")
         .to_string();
 
     let meta = StudioBookMeta {

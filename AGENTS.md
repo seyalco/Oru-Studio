@@ -19,8 +19,9 @@ Before changing workspace layout, base template structure, media handling, or bu
    - Uploaded voice memos, images, videos, and attachments are stored directly inside `<book>/public/media/` (with strict path-traversal rejection and safe filename sanitization) and packaged inside the `.oru` archive (`STORE` mode via `oru-maker-core`) so the resulting book works 100% offline.
    - External media embeds (such as YouTube iframes or external download links) are strictly opt-in; any approved external `https://` embed origin is declared cleanly in `oru.manifest.json` (`permissions.network`).
 
-3. **First-Class Persian RTL & English LTR:**
-   - Both the Studio authoring UI and the generated base book output must treat `fa` (`rtl`, preserving `U+200C` ZWNJ and `<bdi>` isolation) and `en` (`ltr`) as equal citizens using CSS logical properties and comfortable default typography.
+3. **English Reference UI Until Stable v1.0; Full RTL/LTR Book Content:**
+   - **English (`en`, `ltr`) is the default and reference UI language** while the application is in active pre-stable development. Keep interface language switching inside Settings only, and do **not** spend development cycles maintaining multi-language UI translation catalogs until the product reaches v1.0 stability.
+   - Book **content** authored and rendered by Oru Studio must still treat `fa`/`ar` (`rtl`, preserving `U+200C` ZWNJ and `<bdi>` isolation) and `en` (`ltr`) as equal first-class citizens using CSS logical properties.
 
 4. **Permissive Apache-2.0 Licensing:**
    - Keep all code, templates, and linked dependencies strictly compatible with **Apache-2.0** (no linked GPL/AGPL crates) so anyone can fork Oru Studio to build specialized themes or commercial studios without friction.

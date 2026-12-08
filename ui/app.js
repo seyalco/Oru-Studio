@@ -44,8 +44,8 @@ const I18N = {
 };
 
 const state = {
-  lang: 'fa',
-  theme: 'dark',
+  lang: localStorage.getItem('oru-studio-lang') || 'en',
+  theme: localStorage.getItem('oru-studio-theme') || 'dark',
   books: [],
   book: null,
   entrySlug: null,
@@ -83,9 +83,12 @@ function arrayBufferToBase64(buf) {
 }
 
 function applyLang(lang) {
-  state.lang = lang === 'en' ? 'en' : 'fa';
+  state.lang = lang === 'fa' ? 'fa' : 'en';
+  localStorage.setItem('oru-studio-lang', state.lang);
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === 'fa' ? 'rtl' : 'ltr';
+  const sel = document.getElementById('uiLangSelect');
+  if (sel) sel.value = state.lang;
   const dict = I18N[state.lang];
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const k = el.getAttribute('data-i18n');
@@ -95,6 +98,7 @@ function applyLang(lang) {
 
 function applyTheme(t) {
   state.theme = t === 'light' ? 'light' : 'dark';
+  localStorage.setItem('oru-studio-theme', state.theme);
   document.documentElement.setAttribute('data-theme', state.theme);
   const vf = document.getElementById('builtinViewerFrame');
   if (vf?.contentWindow) {
@@ -344,14 +348,14 @@ document.querySelectorAll('[data-tpl]').forEach((btn) => {
     const otherEntry = (state.book?.entries || []).find((e) => e.slug !== state.entrySlug);
     const sampleSlug = otherEntry ? otherEntry.slug : 'journal-start';
     const map = {
-      callout: `:::callout tip | نکته کلیدی\nتوضیح مهم خود را اینجا بنویسید.\n:::\n`,
-      quote: `:::quote glow | منبع یا نویسنده\nمتن نقل‌قول برگزیده اینجا قرار می‌گیرد.\n:::\n`,
-      quiz: `:::quiz q-${Date.now().toString().slice(-3)} | پرسش تعاملی شما؟ | 0\n- گزینه درست | آفرین! توضیح پاسخ صحیح.\n- گزینه نادرست | دوباره بررسی کنید.\n:::\n`,
-      spoiler: `:::spoiler برای مشاهده پاسخ کلیک کنید\nمتن پنهان‌شده اینجا قرار می‌گیرد.\n:::\n`,
+      callout: `:::callout tip | Key Note\nWrite your highlighted note here.\n:::\n`,
+      quote: `:::quote glow | Attribution\nInsert a memorable quote or reference here.\n:::\n`,
+      quiz: `:::quiz q-${Date.now().toString().slice(-3)} | Your interactive question? | 0\n- Correct answer | Well done! Explanation here.\n- Another option | Try again.\n:::\n`,
+      spoiler: `:::spoiler Click to reveal\nHidden answer or details go here.\n:::\n`,
       code: `\`\`\`bash\noru-maker inspect ./book.oru\n\`\`\`\n`,
-      table: `:::table\nویژگی | روش سنتی | Oru Studio\nذخیره ویس | اپ جدا و نام‌گذاری دستی | ضبط مستقیم + کپشن داخل .oru\nسینک | اکسپورت دستی | لینک سابسکرایب یک‌کلیکه\n:::\n`,
-      wiki: `ارجاع به مدخل دیگر: [[${sampleSlug}|عنوان پیوند]]`,
-      embed: `:::embed https://www.youtube-nocookie.com/embed/VIDEO_ID | ویدیوی آموزشی\n`,
+      table: `:::table\nFeature | Traditional | Oru Studio\nVoice Notes | Separate app + manual rename | Direct capture + caption inside .oru\nSync | Manual copy | One-click subscription update\n:::\n`,
+      wiki: `See related entry: [[${sampleSlug}|Related Note]]`,
+      embed: `:::embed https://www.youtube-nocookie.com/embed/VIDEO_ID | Video Walkthrough\n`,
     };
     ta.value += (ta.value ? '\n' : '') + (map[btn.dataset.tpl] || '');
     ta.focus();
@@ -569,7 +573,7 @@ document.getElementById('copyLanUrlBtn').addEventListener('click', () => {
 
 // NAVIGATION & ENTRY CONTROLS
 document.querySelectorAll('.mode-btn').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
-document.getElementById('langToggle').addEventListener('click', () => applyLang(state.lang === 'fa' ? 'en' : 'fa'));
+document.getElementById('uiLangSelect').addEventListener('change', (e) => applyLang(e.target.value));
 document.getElementById('themeToggle').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
 document.getElementById('bookSelect').addEventListener('change', (e) => loadBook(e.target.value));
 document.getElementById('entrySearch').addEventListener('input', renderEntriesList);
@@ -684,6 +688,25 @@ document.getElementById('bookSettingsForm').addEventListener('submit', async (e)
   await loadBook(meta.slug);
 });
 
-applyLang('fa');
-applyTheme('dark');
+applyLang(state.lang);
+applyTheme(state.theme);
 init();
+
+// Graceful desktop lifecycle: keep server alive while any Studio tab is open,
+// notify cleanly on tab close, and allow explicit 1-click Quit.
+const sendHeartbeat = () => {
+  fetch('/api/heartbeat', { method: 'POST', keepalive: true }).catch(() => {});
+};
+sendHeartbeat();
+setInterval(sendHeartbeat, 5000);
+window.addEventListener('pagehide', () => {
+  navigator.sendBeacon?.('/api/tab-closing');
+});
+
+document.getElementById('quitStudioBtn')?.addEventListener('click', async () => {
+  if (!confirm('Close Oru Studio and stop the local server?')) return;
+  try {
+    await fetch('/api/shutdown', { method: 'POST' });
+  } catch {}
+  document.body.innerHTML = '<main style="padding:3rem;text-align:center;font-family:system-ui,sans-serif;"><h2>Oru Studio stopped cleanly.</h2><p>You can close this tab or reopen Oru Studio anytime from your Applications menu.</p></main>';
+});

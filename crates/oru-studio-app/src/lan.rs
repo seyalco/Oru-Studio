@@ -53,6 +53,10 @@ impl LanAuthState {
         self.status()
     }
 
+    pub fn set_bound_port(&self, port: u16) {
+        self.inner.write().unwrap().port = port;
+    }
+
     pub fn disable(&self) -> LanStatus {
         let mut g = self.inner.write().unwrap();
         g.enabled = false;
