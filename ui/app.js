@@ -1,57 +1,45 @@
 const I18N = {
   fa: {
-    newBook: '+ کتاب جدید',
-    create: 'ساخت کتاب',
-    yourBooks: 'کتاب‌های شما',
-    emptyHint: 'اولین کتابچه تعاملی .oru یا آرشیو شخصی خود را از منوی کناری بسازید — بدون نیاز به Node.js یا سرور ابری.',
-    tabChapters: 'فصل‌ها',
-    tabNotes: 'یادداشت‌های کوتاه',
-    tabMedia: 'خزانه مدیا (آفلاین)',
-    tabPreview: 'پیش‌نمایش زنده',
-    tabExport: 'خروجی .oru',
-    tabSettings: 'تنظیمات کتاب',
-    addChapter: '+ فصل جدید',
-    saveChapter: 'ذخیره فصل',
-    delete: 'حذف',
-    newNote: 'ثبت یادداشت کوتاه / Thread',
-    saveNote: 'افزودن یادداشت',
-    mediaVaultTitle: 'خزانه مدیا محلی (ذخیره مستقیم درون .oru بدون نیاز به R2)',
-    mediaVaultHint: 'ویس (.opus/.mp3/.m4a)، تصویر (.webp/.png/.jpg) یا ویدیو (.mp4/.webm) آپلود کنید تا در public/media ذخیره و با حالت STORE درون فایل .oru بسته‌بندی شود.',
-    uploadMedia: '+ آپلود ویس / تصویر / ویدیو',
-    refreshPreview: 'به‌روزرسانی پیش‌نمایش',
-    exportTitle: 'تولید فایل تعاملی .oru (توسط Oru-Maker-Core)',
-    buildMode: 'موتور ساخت',
-    alsoSingleHtml: 'تولید هم‌زمان فایل مستقل .html (برای اشتراک سریع در مرورگر)',
-    exportNow: 'ساخت و خروجی .oru',
-    bookSettings: 'مشخصات کتاب و دسترسی‌های امبد خارجی',
-    saveSettings: 'ذخیره تنظیمات',
+    newBook: '+ کتابچه',
+    modeNotebook: '💬 دفترچه / چت',
+    modeViewer: '📖 نمایشگر داخلی',
+    modePublish: '☁️ سابسکرایب و خروجی',
+    modeLan: '📱 موبایل (LAN)',
+    modeSettings: '⚙️ تنظیمات',
+    createEntry: 'ساخت مدخل',
+    emptyChat: 'یک مدخل انتخاب کنید یا بسازید تا ویس با کپشن ضبط کنید، تصویر بفرستید و بلوک‌های تعاملی بنویسید.',
+    copyAi: 'کپی برای AI',
+    openInViewer: 'مشاهده .oru',
+    send: 'ارسال',
+    rebuildViewer: 'ساخت و بارگذاری .oru',
+    pubTitle: 'لینک سابسکرایب و همگام‌سازی خودکار (rclone / پوشه سینک)',
+    pubDesc: 'سورس اصلی کتابچه امن روی سیستم شما می‌ماند؛ تنها فایل کامپایل‌شده .oru و oru-feed.json آپلود می‌شود تا در همه دستگاه‌هایتان با یک کلیک در Oru Viewer آپدیت شود.',
+    savePubCfg: 'ذخیره تنظیمات سابسکرایب',
+    runPubTitle: 'خروجی و آپدیت سابسکرایب',
+    publishNow: '🚀 خروجی و آپدیت سابسکرایب',
+    lanTitle: 'ویرایش و ضبط ویس با گوشی روی شبکه محلی (LAN)',
+    lanDesc: 'ساخت قالب Astro و آرشیو روی دسکتاپ می‌ماند و از گوشی روی همان وای‌فای با لینک امن یک‌بارجفت‌شونده به دفترچه دسترسی دارید.',
   },
   en: {
-    newBook: '+ New Book',
-    create: 'Create Book',
-    yourBooks: 'Your Books',
-    emptyHint: 'Create your first interactive .oru book or personal archive from the sidebar — zero Node.js or cloud buckets required.',
-    tabChapters: 'Chapters',
-    tabNotes: 'Notes / Threads',
-    tabMedia: 'Media Vault',
-    tabPreview: 'Live Preview',
-    tabExport: 'Export .oru',
-    tabSettings: 'Book Settings',
-    addChapter: '+ New Chapter',
-    saveChapter: 'Save Chapter',
-    delete: 'Delete',
-    newNote: 'Quick Note / Thread Entry',
-    saveNote: 'Add Note',
-    mediaVaultTitle: 'Local Media Vault (Bundled Offline Inside .oru)',
-    mediaVaultHint: 'Upload voice notes (.opus/.mp3/.m4a), images (.webp/.png/.jpg), videos (.mp4/.webm), or attachments. Stored in public/media/ and packed STORE inside .oru.',
-    uploadMedia: '+ Upload Voice / Image / Video',
-    refreshPreview: 'Refresh Preview',
-    exportTitle: 'Export Interactive .oru Archive (via Oru-Maker-Core)',
-    buildMode: 'Build Engine',
-    alsoSingleHtml: 'Also export standalone single-file .html handout',
-    exportNow: 'Build & Export .oru',
-    bookSettings: 'Book Identity & External Embed Permissions',
-    saveSettings: 'Save Settings',
+    newBook: '+ Book',
+    modeNotebook: '💬 Notebook',
+    modeViewer: '📖 Built-in Viewer',
+    modePublish: '☁️ Publish & Sub',
+    modeLan: '📱 Mobile LAN',
+    modeSettings: '⚙️ Settings',
+    createEntry: 'Create Entry',
+    emptyChat: 'Select or create an entry to record captioned voice memos, attach images, and compose rich wiki blocks.',
+    copyAi: 'Copy for AI',
+    openInViewer: 'View .oru',
+    send: 'Send',
+    rebuildViewer: 'Compile & Reload .oru',
+    pubTitle: 'Subscription Link & Remote Sync (rclone / Synced Folder)',
+    pubDesc: 'Your raw notebook stays private on desktop. Publish only the compiled .oru + oru-feed.json so every device updates in one click inside Oru Viewer.',
+    savePubCfg: 'Save Sync Settings',
+    runPubTitle: 'Export & Update Subscription Now',
+    publishNow: '🚀 Export & Update Subscription',
+    lanTitle: 'Mobile Editing over Local Network (LAN Companion)',
+    lanDesc: 'Keep Astro and your workspace on desktop while recording voice memos and editing entries from your phone on the same Wi-Fi using a token-gated pairing URL.',
   },
 };
 
@@ -59,8 +47,14 @@ const state = {
   lang: 'fa',
   theme: 'dark',
   books: [],
-  activeBook: null,
-  activeChapterSlug: null,
+  book: null,
+  entrySlug: null,
+  pendingMedia: null, // { kind, media_url, media_name }
+  mediaRecorder: null,
+  recChunks: [],
+  recTimer: null,
+  recSeconds: 0,
+  viewerManifest: null,
 };
 
 async function api(url, opts = {}) {
@@ -73,6 +67,19 @@ async function api(url, opts = {}) {
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) throw new Error(data?.error || data || `HTTP ${res.status}`);
   return data;
+}
+
+function escapeHtml(s) {
+  return String(s || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+}
+
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
 }
 
 function applyLang(lang) {
@@ -89,178 +96,486 @@ function applyLang(lang) {
 function applyTheme(t) {
   state.theme = t === 'light' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', state.theme);
-}
-
-function escapeHtml(s) {
-  return String(s || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-}
-
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const vf = document.getElementById('builtinViewerFrame');
+  if (vf?.contentWindow) {
+    vf.contentWindow.postMessage({ type: 'oru:theme', theme: state.theme }, '*');
   }
-  return btoa(bin);
 }
 
-async function loadWorkspace() {
-  const ws = await api('/api/workspace');
-  document.getElementById('workspacePath').textContent = ws.workspace_dir;
+function switchMode(mode) {
+  document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  document.querySelectorAll('.mode-view').forEach((v) => v.classList.toggle('active', v.id === `mode-${mode}`));
+  if (mode === 'viewer') compileAndLoadViewer();
+  if (mode === 'lan') refreshLanStatus();
+}
+
+async function init() {
   state.books = await api('/api/books');
-  renderBooksSidebar();
-  if (state.books.length && !state.activeBook) {
-    await selectBook(state.books[0].slug);
+  const sel = document.getElementById('bookSelect');
+  sel.innerHTML = state.books.length
+    ? state.books.map((b) => `<option value="${escapeHtml(b.slug)}">${escapeHtml(b.title)}</option>`).join('')
+    : '<option value="">(No books yet)</option>';
+
+  if (state.books.length) {
+    const target = state.book?.meta?.slug && state.books.some((b) => b.slug === state.book.meta.slug)
+      ? state.book.meta.slug
+      : state.books[0].slug;
+    sel.value = target;
+    await loadBook(target);
   }
 }
 
-function renderBooksSidebar() {
-  const list = document.getElementById('booksList');
+async function loadBook(slug) {
+  if (!slug) return;
+  state.book = await api(`/api/books/${encodeURIComponent(slug)}`);
+  renderEntriesList();
+  populateForms();
+  if (state.book.entries.length) {
+    const nextEntry = state.entrySlug && state.book.entries.some((e) => e.slug === state.entrySlug)
+      ? state.entrySlug
+      : state.book.entries[0].slug;
+    selectEntry(nextEntry);
+  } else {
+    state.entrySlug = null;
+    document.getElementById('chatActive').hidden = true;
+    document.getElementById('chatEmpty').hidden = false;
+  }
+}
+
+function renderEntriesList() {
+  const list = document.getElementById('entriesList');
+  const q = (document.getElementById('entrySearch').value || '').trim().toLowerCase();
+  const entries = (state.book?.entries || []).filter((e) => {
+    if (!q) return true;
+    return e.title.toLowerCase().includes(q) || (e.tags || []).some((t) => t.toLowerCase().includes(q));
+  });
+
   list.innerHTML = '';
-  for (const b of state.books) {
+  for (const e of entries) {
+    const last = e.messages[e.messages.length - 1];
+    const preview = last ? (last.media_name ? `📎 ${last.media_name} ${last.body}` : last.body) : 'Empty entry';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `book-item ${state.activeBook?.meta?.slug === b.slug ? 'active' : ''}`;
-    btn.innerHTML = `<div>${escapeHtml(b.title)}</div><div class="sub">${escapeHtml(b.slug)} · v${escapeHtml(b.edition)}</div>`;
-    btn.addEventListener('click', () => selectBook(b.slug));
-    list.appendChild(btn);
-  }
-}
-
-async function selectBook(slug) {
-  state.activeBook = await api(`/api/books/${encodeURIComponent(slug)}`);
-  document.getElementById('emptyStudio').hidden = true;
-  document.getElementById('bookWorkspace').hidden = false;
-
-  const m = state.activeBook.meta;
-  document.getElementById('activeBookTitle').textContent = m.title;
-  document.getElementById('activeBookMeta').textContent = `${m.id} · v${m.edition} · ${state.activeBook.path}`;
-
-  renderBooksSidebar();
-  renderChapters();
-  renderNotes();
-  renderMedia();
-  populateMetaForm();
-}
-
-function renderChapters() {
-  const list = document.getElementById('chaptersList');
-  const chapters = state.activeBook.chapters || [];
-  list.innerHTML = '';
-  for (const ch of chapters) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `book-item ${state.activeChapterSlug === ch.slug ? 'active' : ''}`;
-    btn.innerHTML = `<div>${escapeHtml(ch.title)}</div><div class="sub">${escapeHtml(ch.locale)} · #${ch.order}</div>`;
-    btn.addEventListener('click', () => loadChapterIntoEditor(ch));
-    list.appendChild(btn);
-  }
-  if (chapters.length && !chapters.some((c) => c.slug === state.activeChapterSlug)) {
-    loadChapterIntoEditor(chapters[0]);
-  }
-}
-
-function loadChapterIntoEditor(ch) {
-  state.activeChapterSlug = ch.slug;
-  document.getElementById('chTitle').value = ch.title;
-  document.getElementById('chSlug').value = ch.slug;
-  document.getElementById('chLocale').value = ch.locale;
-  document.getElementById('chOrder').value = ch.order;
-  document.getElementById('chBody').value = ch.body;
-  renderChapters();
-}
-
-function renderNotes() {
-  const container = document.getElementById('notesList');
-  container.innerHTML = '';
-  for (const n of state.activeBook.notes || []) {
-    const card = document.createElement('article');
-    card.className = 'card';
-    card.innerHTML = `
-      <div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:center;">
-        <strong>${escapeHtml(n.title)}</strong>
-        <button class="ghost-btn danger" type="button">✕</button>
+    btn.className = `entry-row ${state.entrySlug === e.slug ? 'active' : ''}`;
+    btn.innerHTML = `
+      <div class="entry-row-top">
+        <strong>${e.pinned ? '📌 ' : ''}${escapeHtml(e.icon)} ${escapeHtml(e.title)}</strong>
+        <span class="sub">${e.messages.length}</span>
       </div>
-      <p>${escapeHtml(n.body)}</p>
-      <div class="sub">${escapeHtml(n.locale)} · ${(n.tags || []).map((t) => '#' + escapeHtml(t)).join(' ')}</div>
+      <div class="entry-preview">${escapeHtml(preview.slice(0, 80))}</div>
     `;
-    card.querySelector('button').addEventListener('click', async () => {
-      await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/notes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
-      await selectBook(state.activeBook.meta.slug);
-    });
-    container.appendChild(card);
+    btn.addEventListener('click', () => selectEntry(e.slug));
+    list.appendChild(btn);
   }
 }
 
-function renderMedia() {
-  const grid = document.getElementById('mediaGrid');
-  grid.innerHTML = '';
-  const items = state.activeBook.media || [];
-  if (!items.length) {
-    grid.innerHTML = `<p class="muted">No local media uploaded yet.</p>`;
+function selectEntry(slug) {
+  state.entrySlug = slug;
+  const entry = state.book.entries.find((e) => e.slug === slug);
+  if (!entry) return;
+
+  document.getElementById('chatEmpty').hidden = true;
+  document.getElementById('chatActive').hidden = false;
+  document.getElementById('activeEntryTitle').textContent = `${entry.icon} ${entry.title}`;
+  document.getElementById('activeEntryMeta').textContent = `${entry.slug} · ${entry.locale} · ${(entry.tags || []).map((t) => '#' + t).join(' ')}`;
+  document.getElementById('pinEntryBtn').textContent = entry.pinned ? '📌 Pinned' : '📌 Pin';
+
+  renderEntriesList();
+  renderMessageStream(entry);
+}
+
+function renderMessageStream(entry) {
+  const stream = document.getElementById('messageStream');
+  stream.innerHTML = '';
+  const bookSlug = state.book.meta.slug;
+
+  for (const msg of entry.messages || []) {
+    const el = document.createElement('article');
+    el.className = 'bubble';
+
+    let mediaHtml = '';
+    if (msg.media_url) {
+      const filename = msg.media_url.replace(/^media\//, '');
+      const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
+      if (msg.kind === 'voice' || /\.(opus|mp3|m4a|ogg|wav)$/i.test(filename)) {
+        mediaHtml = `<div class="bubble-media"><div class="sub">🎙️ ${escapeHtml(msg.media_name || filename)}</div><audio controls src="${src}"></audio></div>`;
+      } else if (msg.kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(filename)) {
+        mediaHtml = `<div class="bubble-media"><img src="${src}" alt="${escapeHtml(msg.media_name || filename)}" /></div>`;
+      } else if (msg.kind === 'video' || /\.(mp4|webm|mkv)$/i.test(filename)) {
+        mediaHtml = `<div class="bubble-media"><video controls src="${src}"></video></div>`;
+      } else {
+        mediaHtml = `<div class="bubble-media"><a href="${src}" download>📎 ${escapeHtml(msg.media_name || filename)}</a></div>`;
+      }
+    }
+
+    el.innerHTML = `
+      ${mediaHtml}
+      <div class="bubble-body">${escapeHtml(msg.body)}</div>
+      <div class="bubble-foot">
+        <span>${escapeHtml(msg.created_at)} · ${escapeHtml(msg.kind)}</span>
+        <div class="bubble-actions">
+          <button type="button" class="tiny-btn edit-msg">Edit</button>
+          <button type="button" class="tiny-btn danger del-msg">Delete</button>
+        </div>
+      </div>
+    `;
+
+    el.querySelector('.edit-msg').addEventListener('click', async () => {
+      const updated = prompt('Edit message / caption:', msg.body);
+      if (updated === null) return;
+      await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ body: updated }),
+      });
+      await loadBook(bookSlug);
+    });
+
+    el.querySelector('.del-msg').addEventListener('click', async () => {
+      if (!confirm('Delete this block?')) return;
+      await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`, {
+        method: 'DELETE',
+      });
+      await loadBook(bookSlug);
+    });
+
+    stream.appendChild(el);
+  }
+  stream.scrollTop = stream.scrollHeight;
+}
+
+function setPendingAttachment(att) {
+  state.pendingMedia = att;
+  const bar = document.getElementById('pendingAttachment');
+  if (!att) {
+    bar.hidden = true;
     return;
   }
-  for (const item of items) {
-    const card = document.createElement('div');
-    card.className = 'media-card';
-    const mdSnippet = `![${item.filename}](${item.relative_url})`;
-    card.innerHTML = `
-      <strong>${escapeHtml(item.filename)}</strong>
-      <div class="sub">${escapeHtml(item.kind)} · ${(item.size_bytes / 1024).toFixed(1)} KB</div>
-      <code dir="ltr" style="font-size:0.78rem;word-break:break-all;">${escapeHtml(mdSnippet)}</code>
-      <div class="action-row">
-        <button class="chip-btn insert-media" type="button">Insert in Chapter</button>
-        <button class="chip-btn danger del-media" type="button">Delete</button>
-      </div>
-    `;
-    card.querySelector('.insert-media').addEventListener('click', () => {
-      const ta = document.getElementById('chBody');
-      ta.value += `\n\n${mdSnippet}\n`;
-      switchSection('chapters');
+  bar.hidden = false;
+  document.getElementById('pendingLabel').textContent = `Ready to send (${att.kind}): ${att.media_name} — add a caption below and click Send!`;
+}
+
+async function uploadMediaBlob(filename, blob, kindHint = 'file') {
+  const buf = await blob.arrayBuffer();
+  const item = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/media`, {
+    method: 'POST',
+    body: JSON.stringify({
+      filename,
+      bytes_base64: arrayBufferToBase64(buf),
+    }),
+  });
+  const kind = kindHint === 'voice' ? 'voice' : (item.kind === 'audio' ? 'voice' : item.kind);
+  setPendingAttachment({ kind, media_url: item.relative_url, media_name: item.filename });
+}
+
+// Live Browser Voice Recorder (MediaRecorder)
+document.getElementById('recordVoiceBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('recordVoiceBtn');
+  if (!state.book || !state.entrySlug) return;
+
+  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+    state.mediaRecorder.stop();
+    clearInterval(state.recTimer);
+    btn.classList.remove('recording');
+    btn.textContent = '🎙️';
+    return;
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    // Graceful fallback to native mobile audio capture when over plain HTTP LAN
+    document.getElementById('mobileVoiceCapture').click();
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mime = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+      ? 'audio/ogg;codecs=opus'
+      : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '');
+    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    state.recChunks = [];
+    state.recSeconds = 0;
+    rec.ondataavailable = (e) => { if (e.data.size > 0) state.recChunks.push(e.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const ext = mime.includes('ogg') ? 'ogg' : 'webm';
+      const blob = new Blob(state.recChunks, { type: mime || 'audio/webm' });
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      await uploadMediaBlob(`voice-${ts}.${ext}`, blob, 'voice');
+    };
+    rec.start();
+    state.mediaRecorder = rec;
+    btn.classList.add('recording');
+    btn.textContent = '⏹ 0s';
+    state.recTimer = setInterval(() => {
+      state.recSeconds += 1;
+      btn.textContent = `⏹ ${state.recSeconds}s`;
+    }, 1000);
+  } catch (err) {
+    alert(`Microphone unavailable (${err.message}). Try the 🎤 mobile capture button.`);
+  }
+});
+
+document.getElementById('mobileVoiceCapture').addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  if (!file || !state.book) return;
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const ext = (file.name.split('.').pop() || 'm4a').toLowerCase();
+  await uploadMediaBlob(`voice-${ts}.${ext}`, file, 'voice');
+  ev.target.value = '';
+});
+
+document.getElementById('attachMediaInput').addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  if (!file || !state.book) return;
+  await uploadMediaBlob(file.name, file, 'file');
+  ev.target.value = '';
+});
+
+document.getElementById('clearPendingBtn').addEventListener('click', () => setPendingAttachment(null));
+
+document.getElementById('toggleCompBtn').addEventListener('click', () => {
+  const bar = document.getElementById('componentBar');
+  bar.hidden = !bar.hidden;
+});
+
+document.querySelectorAll('[data-tpl]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const ta = document.getElementById('composerInput');
+    const otherEntry = (state.book?.entries || []).find((e) => e.slug !== state.entrySlug);
+    const sampleSlug = otherEntry ? otherEntry.slug : 'journal-start';
+    const map = {
+      callout: `:::callout tip | نکته کلیدی\nتوضیح مهم خود را اینجا بنویسید.\n:::\n`,
+      quote: `:::quote glow | منبع یا نویسنده\nمتن نقل‌قول برگزیده اینجا قرار می‌گیرد.\n:::\n`,
+      quiz: `:::quiz q-${Date.now().toString().slice(-3)} | پرسش تعاملی شما؟ | 0\n- گزینه درست | آفرین! توضیح پاسخ صحیح.\n- گزینه نادرست | دوباره بررسی کنید.\n:::\n`,
+      spoiler: `:::spoiler برای مشاهده پاسخ کلیک کنید\nمتن پنهان‌شده اینجا قرار می‌گیرد.\n:::\n`,
+      code: `\`\`\`bash\noru-maker inspect ./book.oru\n\`\`\`\n`,
+      table: `:::table\nویژگی | روش سنتی | Oru Studio\nذخیره ویس | اپ جدا و نام‌گذاری دستی | ضبط مستقیم + کپشن داخل .oru\nسینک | اکسپورت دستی | لینک سابسکرایب یک‌کلیکه\n:::\n`,
+      wiki: `ارجاع به مدخل دیگر: [[${sampleSlug}|عنوان پیوند]]`,
+      embed: `:::embed https://www.youtube-nocookie.com/embed/VIDEO_ID | ویدیوی آموزشی\n`,
+    };
+    ta.value += (ta.value ? '\n' : '') + (map[btn.dataset.tpl] || '');
+    ta.focus();
+  });
+});
+
+document.getElementById('composerForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.book || !state.entrySlug) return;
+  const input = document.getElementById('composerInput');
+  const body = input.value.trim();
+  const att = state.pendingMedia;
+  if (!body && !att) return;
+
+  const kind = att ? att.kind : (body.includes(':::') ? 'component' : 'text');
+  await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({
+      kind,
+      body,
+      media_url: att?.media_url || null,
+      media_name: att?.media_name || null,
+    }),
+  });
+  input.value = '';
+  setPendingAttachment(null);
+  await loadBook(state.book.meta.slug);
+});
+
+document.getElementById('composerInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    document.getElementById('composerForm').requestSubmit();
+  }
+});
+
+// BUILT-IN ORU VIEWER + postMessage RPC BRIDGE
+async function compileAndLoadViewer() {
+  if (!state.book) return;
+  const slug = state.book.meta.slug;
+  const res = await api(`/api/books/${encodeURIComponent(slug)}/build-viewer`, { method: 'POST' });
+  state.viewerManifest = res.manifest;
+  document.getElementById('viewerHashInfo').textContent = `${(res.size_bytes / 1024).toFixed(1)} KB · sha256:${res.sha256.slice(0, 12)}`;
+
+  const locSel = document.getElementById('viewerLocaleSelect');
+  const locs = Object.entries(res.manifest.locales || {});
+  if (locs.length > 1) {
+    locSel.hidden = false;
+    locSel.innerHTML = locs.map(([c, l]) => `<option value="${escapeHtml(l.entry)}">${escapeHtml(l.label)} (${escapeHtml(c)})</option>`).join('');
+  } else {
+    locSel.hidden = true;
+  }
+
+  const tocSel = document.getElementById('viewerTocSelect');
+  const tocs = res.manifest.toc || [];
+  if (tocs.length) {
+    tocSel.hidden = false;
+    tocSel.innerHTML = `<option value="${escapeHtml(res.entry)}">Home / فهرست اصلی</option>` +
+      tocs.map((t) => `<option value="${escapeHtml(t.path)}">${escapeHtml(t.title)}</option>`).join('');
+  } else {
+    tocSel.hidden = true;
+  }
+
+  loadViewerPath(res.entry);
+}
+
+function loadViewerPath(archivePath) {
+  if (!state.book) return;
+  const slug = state.book.meta.slug;
+  const clean = String(archivePath || '').replace(/^\/+/, '');
+  document.getElementById('builtinViewerFrame').src = `/viewer/${encodeURIComponent(slug)}/${clean}`;
+}
+
+window.addEventListener('message', async (ev) => {
+  const frame = document.getElementById('builtinViewerFrame');
+  if (!frame || ev.source !== frame.contentWindow || !state.book) return;
+  const msg = ev.data;
+  if (!msg || msg.type !== 'oru:rpc' || typeof msg.id !== 'string') return;
+  const slug = state.book.meta.slug;
+  const reply = (p) => frame.contentWindow?.postMessage({ type: 'oru:rpc-result', id: msg.id, ...p }, '*');
+  try {
+    let result = null;
+    if (msg.method === 'getState') {
+      const d = await api(`/api/viewer/${encodeURIComponent(slug)}/kv/${encodeURIComponent(msg.params?.key || '')}`);
+      result = d.value ?? null;
+    } else if (msg.method === 'setState') {
+      await api(`/api/viewer/${encodeURIComponent(slug)}/kv/${encodeURIComponent(msg.params?.key || '')}`, {
+        method: 'PUT',
+        body: JSON.stringify({ value: msg.params?.value ?? null }),
+      });
+    } else if (msg.method === 'deleteState') {
+      await api(`/api/viewer/${encodeURIComponent(slug)}/kv/${encodeURIComponent(msg.params?.key || '')}`, { method: 'DELETE' });
+    }
+    reply({ result });
+  } catch (err) {
+    reply({ error: err.message });
+  }
+});
+
+// PUBLISH & SETTINGS FORMS
+function populateForms() {
+  const m = state.book.meta;
+  document.getElementById('setTitle').value = m.title;
+  document.getElementById('setDesc').value = m.description || '';
+  document.getElementById('setAuthor').value = m.author || '';
+  document.getElementById('setEdition').value = m.edition || '0.1.0';
+  document.getElementById('setAccent').value = m.accent_color || '#4f46e5';
+  document.getElementById('setLocale').value = m.default_locale || 'fa';
+  document.getElementById('setOrigins').value = (m.allowed_origins || []).join(', ');
+
+  const p = m.publish || {};
+  document.getElementById('pubBaseUrl').value = p.public_base_url || '';
+  document.getElementById('pubTransport').value = p.transport || 'none';
+  document.getElementById('pubRcloneRemote').value = p.rclone_remote || '';
+  document.getElementById('pubLocalDir').value = p.local_target_dir || '';
+  document.getElementById('pubAutoBump').checked = p.auto_bump_edition !== false;
+  updateTransportVisibility();
+}
+
+function updateTransportVisibility() {
+  const t = document.getElementById('pubTransport').value;
+  document.getElementById('rcloneField').hidden = t !== 'rclone';
+  document.getElementById('localDirField').hidden = t !== 'local_folder';
+}
+
+document.getElementById('pubTransport').addEventListener('change', updateTransportVisibility);
+
+document.getElementById('publishConfigForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.book) return;
+  const meta = {
+    ...state.book.meta,
+    publish: {
+      public_base_url: document.getElementById('pubBaseUrl').value.trim(),
+      transport: document.getElementById('pubTransport').value,
+      rclone_remote: document.getElementById('pubRcloneRemote').value.trim(),
+      local_target_dir: document.getElementById('pubLocalDir').value.trim(),
+      auto_bump_edition: document.getElementById('pubAutoBump').checked,
+    },
+  };
+  await api(`/api/books/${encodeURIComponent(meta.slug)}/meta`, { method: 'PUT', body: JSON.stringify(meta) });
+  await loadBook(meta.slug);
+  document.getElementById('publishLog').textContent = '✓ Sync settings saved.';
+});
+
+document.getElementById('publishRunForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.book) return;
+  const log = document.getElementById('publishLog');
+  log.textContent = 'Building .oru + updating subscription feed...';
+  try {
+    const res = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: document.getElementById('pubMode').value,
+        single_html: document.getElementById('pubSingleHtml').checked,
+        sync_remote: document.getElementById('pubSyncRemote').checked,
+        changelog: document.getElementById('pubChangelog').value.trim() || null,
+      }),
     });
-    card.querySelector('.del-media').addEventListener('click', async () => {
-      await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/media/${encodeURIComponent(item.filename)}`, { method: 'DELETE' });
-      await selectBook(state.activeBook.meta.slug);
-    });
-    grid.appendChild(card);
+    log.textContent = JSON.stringify(res, null, 2);
+    if (res.subscribe_link) {
+      document.getElementById('subLinkBox').hidden = false;
+      document.getElementById('subLinkCode').textContent = res.subscribe_link;
+    }
+    await loadBook(state.book.meta.slug);
+  } catch (err) {
+    log.textContent = `Publish failed: ${err.message}`;
+  }
+});
+
+document.getElementById('copySubLinkBtn').addEventListener('click', () => {
+  navigator.clipboard?.writeText(document.getElementById('subLinkCode').textContent || '');
+});
+
+// MOBILE LAN STATUS
+async function refreshLanStatus() {
+  try {
+    const st = await api('/api/lan/status');
+    renderLanStatus(st);
+  } catch (err) {
+    document.getElementById('lanStatusText').textContent = err.message;
   }
 }
 
-function populateMetaForm() {
-  const m = state.activeBook.meta;
-  document.getElementById('metaTitle').value = m.title;
-  document.getElementById('metaSubtitle').value = m.subtitle || '';
-  document.getElementById('metaDesc').value = m.description || '';
-  document.getElementById('metaAuthor').value = m.author || '';
-  document.getElementById('metaEdition').value = m.edition || '0.1.0';
-  document.getElementById('metaAccent').value = m.accent_color || '#4f46e5';
-  document.getElementById('metaLocale').value = m.default_locale || 'fa';
-  document.getElementById('metaOrigins').value = (m.allowed_origins || []).join(', ');
+function renderLanStatus(st) {
+  document.getElementById('lanStatusText').textContent = st.enabled
+    ? `LAN Active on port ${st.port} · Paired sessions: ${st.active_sessions}`
+    : 'Mobile LAN Access is currently disabled (strict 127.0.0.1 loopback only).';
+  const code = document.getElementById('lanPairUrl');
+  const copy = document.getElementById('copyLanUrlBtn');
+  if (st.enabled && st.pair_url) {
+    code.hidden = false;
+    copy.hidden = false;
+    code.textContent = st.pair_url;
+  } else {
+    code.hidden = true;
+    copy.hidden = true;
+  }
 }
 
-function switchSection(name) {
-  document.querySelectorAll('.sec-tab').forEach((b) => b.classList.toggle('active', b.dataset.sec === name));
-  document.querySelectorAll('.sec').forEach((s) => s.classList.toggle('active', s.id === `sec-${name}`));
-  if (name === 'preview') refreshPreview();
-}
-
-async function refreshPreview() {
-  if (!state.activeBook) return;
-  const res = await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/render-preview`, { method: 'POST' });
-  const url = `${res.preview_url}?t=${Date.now()}`;
-  document.getElementById('previewFrame').src = url;
-  document.getElementById('openPreviewTab').href = url;
-}
-
-// Event Listeners
-document.getElementById('langToggle').addEventListener('click', () => applyLang(state.lang === 'fa' ? 'en' : 'fa'));
-document.getElementById('themeToggle').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
-
-document.getElementById('newBookToggle').addEventListener('click', () => {
-  const f = document.getElementById('newBookForm');
-  f.hidden = !f.hidden;
+document.getElementById('enableLanBtn').addEventListener('click', async () => {
+  try { renderLanStatus(await api('/api/lan/enable', { method: 'POST' })); }
+  catch (err) { alert(err.message); }
 });
 
+document.getElementById('disableLanBtn').addEventListener('click', async () => {
+  try { renderLanStatus(await api('/api/lan/disable', { method: 'POST' })); }
+  catch (err) { alert(err.message); }
+});
+
+document.getElementById('copyLanUrlBtn').addEventListener('click', () => {
+  navigator.clipboard?.writeText(document.getElementById('lanPairUrl').textContent || '');
+});
+
+// NAVIGATION & ENTRY CONTROLS
+document.querySelectorAll('.mode-btn').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
+document.getElementById('langToggle').addEventListener('click', () => applyLang(state.lang === 'fa' ? 'en' : 'fa'));
+document.getElementById('themeToggle').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
+document.getElementById('bookSelect').addEventListener('change', (e) => loadBook(e.target.value));
+document.getElementById('entrySearch').addEventListener('input', renderEntriesList);
+
+document.getElementById('newBookBtn').addEventListener('click', () => document.getElementById('newBookDialog').showModal());
+document.getElementById('cancelNewBook').addEventListener('click', () => document.getElementById('newBookDialog').close());
 document.getElementById('newBookForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const created = await api('/api/books', {
@@ -272,148 +587,103 @@ document.getElementById('newBookForm').addEventListener('submit', async (e) => {
       default_locale: document.getElementById('nbLocale').value,
     }),
   });
+  document.getElementById('newBookDialog').close();
   document.getElementById('newBookForm').reset();
-  document.getElementById('newBookForm').hidden = true;
-  await loadWorkspace();
-  await selectBook(created.meta.slug);
+  state.book = created;
+  await init();
 });
 
-document.querySelectorAll('.sec-tab').forEach((btn) => {
-  btn.addEventListener('click', () => switchSection(btn.dataset.sec));
+document.getElementById('newEntryBtn').addEventListener('click', () => {
+  const f = document.getElementById('newEntryForm');
+  f.hidden = !f.hidden;
 });
 
-document.getElementById('addChapterBtn').addEventListener('click', () => {
-  state.activeChapterSlug = null;
-  document.getElementById('chTitle').value = '';
-  document.getElementById('chSlug').value = `chapter-${(state.activeBook?.chapters?.length || 0) + 1}`;
-  document.getElementById('chOrder').value = (state.activeBook?.chapters?.length || 0) + 1;
-  document.getElementById('chBody').value = '';
-});
-
-document.querySelectorAll('[data-insert]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const ta = document.getElementById('chBody');
-    const snippets = {
-      quiz: `\n:::quiz q-${Date.now().toString().slice(-3)} | سوال شما اینجا؟ | 0\n- گزینه درست | آفرین! توضیح پاسخ درست.\n- گزینه نادرست | دوباره تلاش کنید.\n:::\n`,
-      spoiler: `\n:::spoiler برای نمایش پاسخ کلیک کنید\nمتن مخفی شما اینجا قرار می‌گیرد.\n:::\n`,
-      code: `\n\`\`\`bash\noru-maker inspect ./my-book.oru\n\`\`\`\n`,
-      embed: `\n:::embed https://www.youtube-nocookie.com/embed/VIDEO_ID | ویدیوی آموزشی\n`,
-    };
-    ta.value += snippets[btn.dataset.insert] || '';
-  });
-});
-
-document.getElementById('chapterForm').addEventListener('submit', async (e) => {
+document.getElementById('newEntryForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.activeBook) return;
-  const saved = await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/chapters`, {
+  if (!state.book) return;
+  const title = document.getElementById('neTitle').value.trim();
+  const slug = `entry-${Date.now().toString(36)}`;
+  const tags = document.getElementById('neTags').value.split(',').map((t) => t.trim()).filter(Boolean);
+  const created = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries`, {
     method: 'POST',
     body: JSON.stringify({
-      slug: document.getElementById('chSlug').value.trim(),
-      title: document.getElementById('chTitle').value.trim(),
-      locale: document.getElementById('chLocale').value,
-      order: Number(document.getElementById('chOrder').value) || 1,
-      body: document.getElementById('chBody').value,
+      slug,
+      title,
+      locale: document.getElementById('neLocale').value,
+      pinned: false,
+      icon: document.getElementById('neIcon').value.trim() || '📓',
+      tags,
+      messages: [],
+      created_at: '',
       updated_at: '',
     }),
   });
-  state.activeChapterSlug = saved.slug;
-  document.getElementById('chapterStatus').textContent = '✓ Saved';
-  await selectBook(state.activeBook.meta.slug);
+  document.getElementById('newEntryForm').reset();
+  document.getElementById('newEntryForm').hidden = true;
+  state.entrySlug = created.slug;
+  await loadBook(state.book.meta.slug);
 });
 
-document.getElementById('deleteChapterBtn').addEventListener('click', async () => {
-  if (!state.activeBook || !state.activeChapterSlug) return;
-  if (!confirm('Delete this chapter?')) return;
-  await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/chapters/${encodeURIComponent(state.activeChapterSlug)}`, { method: 'DELETE' });
-  state.activeChapterSlug = null;
-  await selectBook(state.activeBook.meta.slug);
+document.getElementById('pinEntryBtn').addEventListener('click', async () => {
+  if (!state.book || !state.entrySlug) return;
+  await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/pin`, { method: 'POST' });
+  await loadBook(state.book.meta.slug);
 });
 
-document.getElementById('noteForm').addEventListener('submit', async (e) => {
+document.getElementById('copyAiBtn').addEventListener('click', async () => {
+  if (!state.book || !state.entrySlug) return;
+  const res = await fetch(`/api/books/${encodeURIComponent(state.book.meta.slug)}/ai-export?entry=${encodeURIComponent(state.entrySlug)}`);
+  const md = await res.text();
+  await navigator.clipboard?.writeText(md);
+  const btn = document.getElementById('copyAiBtn');
+  const orig = btn.textContent;
+  btn.textContent = '✓ Copied!';
+  setTimeout(() => (btn.textContent = orig), 1400);
+});
+
+document.getElementById('quickViewBtn').addEventListener('click', () => switchMode('viewer'));
+
+document.getElementById('delEntryBtn').addEventListener('click', async () => {
+  if (!state.book || !state.entrySlug) return;
+  if (!confirm('Delete this entire entry and all its messages?')) return;
+  await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}`, { method: 'DELETE' });
+  state.entrySlug = null;
+  await loadBook(state.book.meta.slug);
+});
+
+document.getElementById('rebuildViewerBtn').addEventListener('click', compileAndLoadViewer);
+document.getElementById('viewerLocaleSelect').addEventListener('change', (e) => loadViewerPath(e.target.value));
+document.getElementById('viewerTocSelect').addEventListener('change', (e) => loadViewerPath(e.target.value));
+document.getElementById('vpDesktopBtn').addEventListener('click', () => {
+  document.getElementById('builtinViewerFrame').classList.remove('mobile-preview');
+  document.getElementById('vpDesktopBtn').classList.add('active-pill');
+  document.getElementById('vpMobileBtn').classList.remove('active-pill');
+});
+document.getElementById('vpMobileBtn').addEventListener('click', () => {
+  document.getElementById('builtinViewerFrame').classList.add('mobile-preview');
+  document.getElementById('vpMobileBtn').classList.add('active-pill');
+  document.getElementById('vpDesktopBtn').classList.remove('active-pill');
+});
+
+document.getElementById('bookSettingsForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.activeBook) return;
-  const tags = document.getElementById('noteTags').value.split(',').map((t) => t.trim()).filter(Boolean);
-  await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/notes`, {
-    method: 'POST',
-    body: JSON.stringify({
-      id: `note-${Date.now()}`,
-      title: document.getElementById('noteTitle').value.trim(),
-      locale: document.getElementById('noteLocale').value,
-      tags,
-      body: document.getElementById('noteBody').value.trim(),
-      created_at: '',
-    }),
-  });
-  document.getElementById('noteForm').reset();
-  await selectBook(state.activeBook.meta.slug);
-});
-
-document.getElementById('mediaUploadInput').addEventListener('change', async (ev) => {
-  if (!state.activeBook) return;
-  const status = document.getElementById('mediaStatus');
-  for (const file of Array.from(ev.target.files || [])) {
-    status.textContent = `Uploading ${file.name}...`;
-    const buf = await file.arrayBuffer();
-    await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/media`, {
-      method: 'POST',
-      body: JSON.stringify({
-        filename: file.name,
-        bytes_base64: arrayBufferToBase64(buf),
-      }),
-    });
-  }
-  status.textContent = '✓ Uploaded to public/media/';
-  ev.target.value = '';
-  await selectBook(state.activeBook.meta.slug);
-});
-
-document.getElementById('refreshPreviewBtn').addEventListener('click', refreshPreview);
-
-document.getElementById('exportForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (!state.activeBook) return;
-  const out = document.getElementById('exportOutput');
-  out.textContent = 'Packaging via Oru-Maker-Core...';
-  try {
-    const res = await api(`/api/books/${encodeURIComponent(state.activeBook.meta.slug)}/export`, {
-      method: 'POST',
-      body: JSON.stringify({
-        mode: document.getElementById('expMode').value,
-        single_html: document.getElementById('expSingleHtml').checked,
-        feed_download_url: document.getElementById('expFeedUrl').value.trim() || null,
-        changelog: document.getElementById('expChangelog').value.trim() || null,
-      }),
-    });
-    out.textContent = JSON.stringify(res, null, 2);
-  } catch (err) {
-    out.textContent = `Export failed: ${err.message}`;
-  }
-});
-
-document.getElementById('metaForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (!state.activeBook) return;
-  const origins = document.getElementById('metaOrigins').value.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!state.book) return;
+  const origins = document.getElementById('setOrigins').value.split(',').map((s) => s.trim()).filter(Boolean);
   const meta = {
-    ...state.activeBook.meta,
-    title: document.getElementById('metaTitle').value.trim(),
-    subtitle: document.getElementById('metaSubtitle').value.trim(),
-    description: document.getElementById('metaDesc').value.trim(),
-    author: document.getElementById('metaAuthor').value.trim(),
-    edition: document.getElementById('metaEdition').value.trim(),
-    accent_color: document.getElementById('metaAccent').value,
-    default_locale: document.getElementById('metaLocale').value,
+    ...state.book.meta,
+    title: document.getElementById('setTitle').value.trim(),
+    description: document.getElementById('setDesc').value.trim(),
+    author: document.getElementById('setAuthor').value.trim(),
+    edition: document.getElementById('setEdition').value.trim(),
+    accent_color: document.getElementById('setAccent').value,
+    default_locale: document.getElementById('setLocale').value,
     allowed_origins: origins,
   };
-  await api(`/api/books/${encodeURIComponent(meta.slug)}/meta`, {
-    method: 'PUT',
-    body: JSON.stringify(meta),
-  });
-  document.getElementById('metaStatus').textContent = '✓ Saved';
-  await selectBook(meta.slug);
+  await api(`/api/books/${encodeURIComponent(meta.slug)}/meta`, { method: 'PUT', body: JSON.stringify(meta) });
+  document.getElementById('settingsSavedMsg').textContent = '✓ Saved';
+  await loadBook(meta.slug);
 });
 
 applyLang('fa');
 applyTheme('dark');
-loadWorkspace();
+init();

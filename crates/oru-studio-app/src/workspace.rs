@@ -1,7 +1,8 @@
-//! Managed multi-book workspace (`~/OruBooks/`) and Local Media Vault (`public/media/`).
+//! Managed multi-book workspace (`~/OruBooks/`), Messenger-style Entry/Message notebooks,
+//! Local Media Vault (`public/media/`), and clean AI-ready Markdown export.
 
 use chrono::Utc;
-use oru_format::{Author, LocaleEntry, Permissions, ReadingMode, TocEntry};
+use oru_format::{Author, LocaleEntry, Permissions, ReadingMode, SubscriptionHint, TocEntry};
 use oru_maker_core::ManifestOverride;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,14 +23,67 @@ pub enum StudioError {
     #[error("format error: {0}")]
     Format(#[from] oru_format::FormatError),
 
+    #[error("publish/sync error: {0}")]
+    Publish(String),
+
     #[error("invalid identifier or filename: {0}")]
     InvalidName(String),
 
     #[error("book not found: {0}")]
     BookNotFound(String),
+
+    #[error("entry not found: {0}")]
+    EntryNotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, StudioError>;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PublishConfig {
+    /// Public HTTPS base URL where `<slug>.oru` and `oru-feed.json` are served (e.g. `https://books.example.org/my-notebook`).
+    #[serde(default)]
+    pub public_base_url: String,
+    /// Sync backend: `"none"` | `"rclone"` | `"local_folder"`.
+    #[serde(default = "default_transport")]
+    pub transport: String,
+    /// rclone destination remote (e.g. `r2:my-bucket/books` or `sftp:books/public`).
+    #[serde(default)]
+    pub rclone_remote: String,
+    /// Local directory target (e.g. a Syncthing, Nextcloud, or GitHub Pages folder).
+    #[serde(default)]
+    pub local_target_dir: String,
+    /// Automatically increment the patch version (`0.1.0` -> `0.1.1`) on each publish.
+    #[serde(default = "default_true")]
+    pub auto_bump_edition: bool,
+}
+
+fn default_transport() -> String {
+    "none".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl PublishConfig {
+    pub fn feed_url(&self) -> Option<String> {
+        let base = self.public_base_url.trim().trim_end_matches('/');
+        if base.starts_with("https://") || base.starts_with("http://") {
+            Some(format!("{base}/oru-feed.json"))
+        } else {
+            None
+        }
+    }
+
+    pub fn oru_download_url(&self, book_slug: &str) -> Option<String> {
+        let base = self.public_base_url.trim().trim_end_matches('/');
+        if base.starts_with("https://") || base.starts_with("http://") {
+            Some(format!("{base}/{book_slug}.oru"))
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioBookMeta {
@@ -45,27 +99,53 @@ pub struct StudioBookMeta {
     pub reading_mode: ReadingMode,
     #[serde(default)]
     pub allowed_origins: Vec<String>,
+    #[serde(default)]
+    pub publish: PublishConfig,
     pub updated_at: String,
 }
 
+/// One message / rich block inside a Messenger-style Entry timeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChapterDoc {
+pub struct EntryMessage {
+    pub id: String,
+    /// `"text"` | `"voice"` | `"image"` | `"video"` | `"file"` | `"component"`
+    #[serde(default = "default_msg_kind")]
+    pub kind: String,
+    /// Markdown / Oru publishing directive content (or caption for voice/image/video/file).
+    pub body: String,
+    /// Optional relative media path inside `public/media/` (e.g. `media/voice-20261208.opus`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_name: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_msg_kind() -> String {
+    "text".to_string()
+}
+
+/// A Messenger-like Entry / Wiki Topic containing chronological rich messages & voice/media notes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntryDoc {
     pub slug: String,
     pub title: String,
     pub locale: String,
-    pub order: u32,
-    pub body: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default = "default_icon")]
+    pub icon: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub messages: Vec<EntryMessage>,
+    pub created_at: String,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NoteDoc {
-    pub id: String,
-    pub title: String,
-    pub locale: String,
-    pub tags: Vec<String>,
-    pub body: String,
-    pub created_at: String,
+fn default_icon() -> String {
+    "📓".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,9 +161,9 @@ pub struct MediaItem {
 pub struct StudioBookDetail {
     pub meta: StudioBookMeta,
     pub path: PathBuf,
-    pub chapters: Vec<ChapterDoc>,
-    pub notes: Vec<NoteDoc>,
+    pub entries: Vec<EntryDoc>,
     pub media: Vec<MediaItem>,
+    pub has_built_oru: bool,
 }
 
 pub fn sanitize_slug(raw: &str) -> Result<String> {
@@ -135,6 +215,16 @@ pub fn sanitize_media_filename(raw: &str) -> Result<String> {
     Ok(cleaned)
 }
 
+pub fn bump_patch_edition(edition: &str) -> String {
+    let parts: Vec<&str> = edition.trim().split('.').collect();
+    if parts.len() == 3 {
+        if let Ok(patch) = parts[2].parse::<u64>() {
+            return format!("{}.{}.{}", parts[0], parts[1], patch + 1);
+        }
+    }
+    format!("{}.1", edition.trim())
+}
+
 pub fn list_books(workspace_dir: &Path) -> Result<Vec<StudioBookMeta>> {
     std::fs::create_dir_all(workspace_dir)?;
     let mut books = Vec::new();
@@ -156,8 +246,8 @@ pub fn list_books(workspace_dir: &Path) -> Result<Vec<StudioBookMeta>> {
     Ok(books)
 }
 
-/// Creates a new book folder inside `workspace_dir` as a clean, hackable Astro project pre-loaded
-/// with Persian RTL and English LTR starter chapters, a starter note, and a local Media Vault.
+/// Scaffolds a new personal notebook / interactive `.oru` book inside `workspace_dir` as a clean,
+/// hackable Astro project pre-loaded with Messenger-style starter entries.
 pub fn create_book(
     workspace_dir: &Path,
     title: &str,
@@ -168,9 +258,7 @@ pub fn create_book(
     let raw_slug = slug_hint
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(title);
-    let slug = sanitize_slug(raw_slug).unwrap_or_else(|_| {
-        format!("book-{}", Utc::now().timestamp())
-    });
+    let slug = sanitize_slug(raw_slug).unwrap_or_else(|_| format!("book-{}", Utc::now().timestamp()));
 
     let book_dir = workspace_dir.join(&slug);
     if book_dir.exists() {
@@ -179,13 +267,11 @@ pub fn create_book(
         )));
     }
 
-    std::fs::create_dir_all(book_dir.join("src/content/chapters"))?;
-    std::fs::create_dir_all(book_dir.join("src/content/notes"))?;
-    std::fs::create_dir_all(book_dir.join("src/layouts"))?;
+    std::fs::create_dir_all(book_dir.join("src/content/entries"))?;
     std::fs::create_dir_all(book_dir.join("public/media"))?;
     std::fs::create_dir_all(book_dir.join("out"))?;
 
-    let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let now = now_rfc3339();
     let default_locale = default_locale
         .filter(|l| matches!(*l, "fa" | "en" | "ar"))
         .unwrap_or("fa")
@@ -199,18 +285,18 @@ pub fn create_book(
         } else {
             title.trim().to_string()
         },
-        subtitle: "Interactive Personal Book & Archive".to_string(),
-        description: "Authored in Oru Studio and packaged into an offline .oru archive.".to_string(),
+        subtitle: "Personal Interactive Wiki & Messenger Notebook".to_string(),
+        description: "Authored progressively in Oru Studio and packaged into an offline .oru archive.".to_string(),
         author: author.unwrap_or("Author").trim().to_string(),
         edition: "0.1.0".to_string(),
         default_locale,
         accent_color: "#4f46e5".to_string(),
         reading_mode: ReadingMode::Continuous,
         allowed_origins: Vec::new(),
+        publish: PublishConfig::default(),
         updated_at: now.clone(),
     };
 
-    // Standard hackable Astro project files so power users can customize/fork the template.
     std::fs::write(
         book_dir.join("package.json"),
         format!(
@@ -248,64 +334,84 @@ export default defineConfig({
 
     save_book_meta(workspace_dir, &meta)?;
 
-    // Starter chapters (Persian RTL + English LTR) so the book is immediately previewable.
-    save_chapter(
+    // Starter pinned Persian entry (Messenger-style blocks + Rich publishing components!)
+    save_entry(
         workspace_dir,
         &slug,
-        &ChapterDoc {
-            slug: "intro-fa".to_string(),
-            title: "فصل ۱: شروع کتابچه تعاملی".to_string(),
+        &EntryDoc {
+            slug: "journal-start".to_string(),
+            title: "دفترچه شروع و راهنما".to_string(),
             locale: "fa".to_string(),
-            order: 1,
-            body: r#"به کتابچه جدید خود در **Oru Studio** خوش آمدید!
-
-شما می‌توانید هر صدا، تصویر یا ویدیویی را مستقیم در **خزانه مدیا** آپلود کنید تا بدون نیاز به سرور ابری درون فایل `.oru` ذخیره شود، یا در صورت تمایل لینک امبد یوتیوب قرار دهید.
-
-:::spoiler روی این متن کلیک کنید تا نکته مخفی نمایش داده شود!
-تمام فصل‌ها، مدیاها و آزمون‌ها در یک فایل واحد `.oru` کاملاً آفلاین بسته‌بندی می‌شوند.
-:::
-
-:::quiz q1 | چرا Oru Studio رسانه‌ها را مستقیم داخل .oru ذخیره می‌کند؟ | 1
-- برای نیاز به اینترنت دائمی | هدف Oru دسترسی آفلاین و مالکیت کامل کاربر است.
-- برای ماندگاری کامل آفلاین و استریم آنی در Oru Viewer | دقیقاً! رسانه‌ها با حالت STORE ذخیره می‌شوند تا فوری پخش شوند.
-:::
-"#
-            .to_string(),
+            pinned: true,
+            icon: "📌".to_string(),
+            tags: vec!["شروع".into(), "راهنما".into()],
+            messages: vec![
+                EntryMessage {
+                    id: "m-welcome-1".into(),
+                    kind: "text".into(),
+                    body: "به **Oru Studio** خوش آمدید! هر مدخل اینجا مثل یک مکالمه یا پروژه در پیام‌رسان است؛ با این تفاوت که به‌جای متن ساده، می‌توانید **ویس با کپشن**، **باکس‌های نکته**، **نقل‌قول**، **کوییز**، **اسپویلر** و **لینک ویکی داخلی** (`[[english-notes|یادداشت انگلیسی]]`) ثبت کنید.".into(),
+                    media_url: None,
+                    media_name: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+                EntryMessage {
+                    id: "m-welcome-2".into(),
+                    kind: "component".into(),
+                    body: ":::callout tip | ضبط مستقیم ویس و کپشن\nروی دکمه میکروفون در نوار پایین کلیک کنید، ویس بگیرید، کپشن بنویسید و بفرستید؛ فایل صوتی خودکار در `public/media/` ذخیره و درون فایل `.oru` بسته‌بندی می‌شود.\n:::".into(),
+                    media_url: None,
+                    media_name: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+                EntryMessage {
+                    id: "m-welcome-3".into(),
+                    kind: "component".into(),
+                    body: ":::quiz q-intro | چطور این دفترچه را در گوشی خود سینک و مطالعه کنیم؟ | 1\n- فایل را هر بار دستی با کابل کپی کنیم | این روش وقت‌گیر است.\n- لینک سابسکرایب تعریف کرده و با یک کلیک rclone/خروجی بگیریم | دقیقاً! در Oru Viewer با یک کلیک Update Subscription فایل .oru شما امن و خودکار آپدیت می‌شود.\n:::".into(),
+                    media_url: None,
+                    media_name: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+            ],
+            created_at: now.clone(),
             updated_at: now.clone(),
         },
     )?;
 
-    save_chapter(
+    // Starter English entry
+    save_entry(
         workspace_dir,
         &slug,
-        &ChapterDoc {
-            slug: "intro-en".to_string(),
-            title: "Chapter 1: Getting Started".to_string(),
+        &EntryDoc {
+            slug: "english-notes".to_string(),
+            title: "Project Notebook (English)".to_string(),
             locale: "en".to_string(),
-            order: 1,
-            body: r#"Welcome to your new interactive book in **Oru Studio**!
-
-Upload voice notes, images, or videos straight into the **Local Media Vault** to bundle them offline inside your `.oru` archive—or embed external YouTube/file links whenever you prefer.
-
-:::spoiler Click to reveal the hidden note!
-Every chapter, voice recording, image, and quiz ships inside one portable `.oru` file.
-:::
-"#
-            .to_string(),
-            updated_at: now.clone(),
-        },
-    )?;
-
-    save_note(
-        workspace_dir,
-        &slug,
-        &NoteDoc {
-            id: "welcome-note".to_string(),
-            title: "یادداشت کوتاه اولیه / First Quick Note".to_string(),
-            locale: meta.default_locale.clone(),
-            tags: vec!["archive".to_string(), "oru".to_string()],
-            body: "از بخش یادداشت‌های کوتاه (Threads) می‌توانید برای ثبت نکات روزانه، ارجاعات سریع یا آرشیو شخصی خود استفاده کنید.".to_string(),
-            created_at: now,
+            pinned: false,
+            icon: "🧭".to_string(),
+            tags: vec!["notes".into(), "wiki".into()],
+            messages: vec![
+                EntryMessage {
+                    id: "m-en-1".into(),
+                    kind: "text".into(),
+                    body: "Capture voice memos with captions, images, callouts, quotes, tables, and quizzes in a chronological stream—just like a messenger, yet cleanly structured as a personal wiki and portable `.oru` book.".into(),
+                    media_url: None,
+                    media_name: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+                EntryMessage {
+                    id: "m-en-2".into(),
+                    kind: "component".into(),
+                    body: ":::quote glow | Oru Studio Philosophy\nKeep your raw notebook private and hackable on your desktop; share or sync compiled `.oru` editions anywhere via a single subscription URL.\n:::".into(),
+                    media_url: None,
+                    media_name: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+            ],
+            created_at: now.clone(),
+            updated_at: now,
         },
     )?;
 
@@ -321,48 +427,39 @@ pub fn load_book(workspace_dir: &Path, slug: &str) -> Result<StudioBookDetail> {
     }
     let meta: StudioBookMeta = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
 
-    let mut chapters = Vec::new();
-    let ch_dir = book_dir.join("src/content/chapters");
-    if ch_dir.is_dir() {
-        for entry in std::fs::read_dir(&ch_dir)? {
+    let mut entries = Vec::new();
+    let entries_dir = book_dir.join("src/content/entries");
+    if entries_dir.is_dir() {
+        for entry in std::fs::read_dir(&entries_dir)? {
             let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) == Some("json") {
                 if let Ok(raw) = std::fs::read_to_string(&path) {
-                    if let Ok(ch) = serde_json::from_str::<ChapterDoc>(&raw) {
-                        chapters.push(ch);
+                    if let Ok(doc) = serde_json::from_str::<EntryDoc>(&raw) {
+                        entries.push(doc);
                     }
                 }
             }
         }
     }
-    chapters.sort_by(|a, b| a.locale.cmp(&b.locale).then(a.order.cmp(&b.order)).then(a.slug.cmp(&b.slug)));
 
-    let mut notes = Vec::new();
-    let notes_dir = book_dir.join("src/content/notes");
-    if notes_dir.is_dir() {
-        for entry in std::fs::read_dir(&notes_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("json") {
-                if let Ok(raw) = std::fs::read_to_string(&path) {
-                    if let Ok(note) = serde_json::from_str::<NoteDoc>(&raw) {
-                        notes.push(note);
-                    }
-                }
-            }
-        }
-    }
-    notes.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    // Messenger-style sorting: Pinned first, then most recently updated!
+    entries.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
 
     let media = list_media(workspace_dir, &slug)?;
+    let has_built_oru = book_dir.join("out").join(format!("{slug}.oru")).is_file();
 
     Ok(StudioBookDetail {
         meta,
         path: book_dir,
-        chapters,
-        notes,
+        entries,
         media,
+        has_built_oru,
     })
 }
 
@@ -371,7 +468,7 @@ pub fn save_book_meta(workspace_dir: &Path, meta: &StudioBookMeta) -> Result<()>
     let book_dir = workspace_dir.join(&slug);
     std::fs::create_dir_all(&book_dir)?;
     let mut updated = meta.clone();
-    updated.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    updated.updated_at = now_rfc3339();
     std::fs::write(
         book_dir.join("book.studio.json"),
         serde_json::to_vec_pretty(&updated)?,
@@ -380,75 +477,114 @@ pub fn save_book_meta(workspace_dir: &Path, meta: &StudioBookMeta) -> Result<()>
     Ok(())
 }
 
-pub fn save_chapter(workspace_dir: &Path, book_slug: &str, chapter: &ChapterDoc) -> Result<ChapterDoc> {
+pub fn load_entry(workspace_dir: &Path, book_slug: &str, entry_slug: &str) -> Result<EntryDoc> {
     let book_slug = sanitize_slug(book_slug)?;
-    let ch_slug = sanitize_slug(&chapter.slug)?;
-    let book_dir = workspace_dir.join(&book_slug);
-    let ch_dir = book_dir.join("src/content/chapters");
-    std::fs::create_dir_all(&ch_dir)?;
-
-    let mut doc = chapter.clone();
-    doc.slug = ch_slug.clone();
-    doc.updated_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-
-    // Persist both structured JSON metadata and human-readable Markdown source for Astro/Git hacking.
-    std::fs::write(
-        ch_dir.join(format!("{ch_slug}.json")),
-        serde_json::to_vec_pretty(&doc)?,
-    )?;
-    std::fs::write(
-        ch_dir.join(format!("{ch_slug}.md")),
-        format!(
-            "---\ntitle: \"{}\"\nlocale: \"{}\"\norder: {}\n---\n\n{}\n",
-            doc.title.replace('"', "\\\""),
-            doc.locale,
-            doc.order,
-            doc.body
-        ),
-    )?;
-    sync_oru_manifest_override(workspace_dir, &book_slug)?;
-    Ok(doc)
-}
-
-pub fn delete_chapter(workspace_dir: &Path, book_slug: &str, ch_slug: &str) -> Result<()> {
-    let book_slug = sanitize_slug(book_slug)?;
-    let ch_slug = sanitize_slug(ch_slug)?;
-    let ch_dir = workspace_dir.join(&book_slug).join("src/content/chapters");
-    let _ = std::fs::remove_file(ch_dir.join(format!("{ch_slug}.json")));
-    let _ = std::fs::remove_file(ch_dir.join(format!("{ch_slug}.md")));
-    sync_oru_manifest_override(workspace_dir, &book_slug)?;
-    Ok(())
-}
-
-pub fn save_note(workspace_dir: &Path, book_slug: &str, note: &NoteDoc) -> Result<NoteDoc> {
-    let book_slug = sanitize_slug(book_slug)?;
-    let note_id = sanitize_slug(&note.id).unwrap_or_else(|_| format!("note-{}", Utc::now().timestamp()));
-    let notes_dir = workspace_dir.join(&book_slug).join("src/content/notes");
-    std::fs::create_dir_all(&notes_dir)?;
-
-    let mut doc = note.clone();
-    doc.id = note_id.clone();
-    if doc.created_at.trim().is_empty() {
-        doc.created_at = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let entry_slug = sanitize_slug(entry_slug)?;
+    let path = workspace_dir
+        .join(&book_slug)
+        .join("src/content/entries")
+        .join(format!("{entry_slug}.json"));
+    if !path.is_file() {
+        return Err(StudioError::EntryNotFound(entry_slug));
     }
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
+pub fn save_entry(workspace_dir: &Path, book_slug: &str, entry: &EntryDoc) -> Result<EntryDoc> {
+    let book_slug = sanitize_slug(book_slug)?;
+    let entry_slug = sanitize_slug(&entry.slug)?;
+    let entries_dir = workspace_dir.join(&book_slug).join("src/content/entries");
+    std::fs::create_dir_all(&entries_dir)?;
+
+    let now = now_rfc3339();
+    let mut doc = entry.clone();
+    doc.slug = entry_slug.clone();
+    if doc.created_at.trim().is_empty() {
+        doc.created_at = now.clone();
+    }
+    doc.updated_at = now;
+
+    // Persist structured JSON + clean AI-friendly Markdown file side-by-side!
     std::fs::write(
-        notes_dir.join(format!("{note_id}.json")),
+        entries_dir.join(format!("{entry_slug}.json")),
         serde_json::to_vec_pretty(&doc)?,
     )?;
     std::fs::write(
-        notes_dir.join(format!("{note_id}.md")),
-        format!("# {}\n\n{}\n", doc.title, doc.body),
+        entries_dir.join(format!("{entry_slug}.md")),
+        entry_to_clean_markdown(&doc),
     )?;
+    sync_oru_manifest_override(workspace_dir, &book_slug)?;
     Ok(doc)
 }
 
-pub fn delete_note(workspace_dir: &Path, book_slug: &str, note_id: &str) -> Result<()> {
+pub fn delete_entry(workspace_dir: &Path, book_slug: &str, entry_slug: &str) -> Result<()> {
     let book_slug = sanitize_slug(book_slug)?;
-    let note_id = sanitize_slug(note_id)?;
-    let notes_dir = workspace_dir.join(&book_slug).join("src/content/notes");
-    let _ = std::fs::remove_file(notes_dir.join(format!("{note_id}.json")));
-    let _ = std::fs::remove_file(notes_dir.join(format!("{note_id}.md")));
+    let entry_slug = sanitize_slug(entry_slug)?;
+    let dir = workspace_dir.join(&book_slug).join("src/content/entries");
+    let _ = std::fs::remove_file(dir.join(format!("{entry_slug}.json")));
+    let _ = std::fs::remove_file(dir.join(format!("{entry_slug}.md")));
+    sync_oru_manifest_override(workspace_dir, &book_slug)?;
     Ok(())
+}
+
+pub fn toggle_entry_pin(workspace_dir: &Path, book_slug: &str, entry_slug: &str) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    entry.pinned = !entry.pinned;
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+pub fn append_message(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    kind: String,
+    body: String,
+    media_url: Option<String>,
+    media_name: Option<String>,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    let now = now_rfc3339();
+    let msg = EntryMessage {
+        id: format!("m-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)),
+        kind,
+        body,
+        media_url,
+        media_name,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    entry.messages.push(msg);
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+pub fn update_message(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    msg_id: &str,
+    new_body: String,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    let now = now_rfc3339();
+    let found = entry
+        .messages
+        .iter_mut()
+        .find(|m| m.id == msg_id)
+        .ok_or_else(|| StudioError::InvalidName(format!("message '{msg_id}' not found")))?;
+    found.body = new_body;
+    found.updated_at = now;
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+pub fn delete_message(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    msg_id: &str,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    entry.messages.retain(|m| m.id != msg_id);
+    save_entry(workspace_dir, book_slug, &entry)
 }
 
 pub fn list_media(workspace_dir: &Path, book_slug: &str) -> Result<Vec<MediaItem>> {
@@ -466,16 +602,15 @@ pub fn list_media(workspace_dir: &Path, book_slug: &str) -> Result<Vec<MediaItem
         let filename = entry.file_name().to_string_lossy().to_string();
         let size_bytes = entry.metadata()?.len();
         let mime = oru_format::mime_for_path(&filename);
-        let kind = classify_media_kind(mime);
         items.push(MediaItem {
             relative_url: format!("media/{filename}"),
             filename,
             size_bytes,
             mime_type: mime.to_string(),
-            kind: kind.to_string(),
+            kind: classify_media_kind(mime).to_string(),
         });
     }
-    items.sort_by(|a, b| a.filename.cmp(&b.filename));
+    items.sort_by(|a, b| b.filename.cmp(&a.filename));
     Ok(items)
 }
 
@@ -509,8 +644,54 @@ pub fn delete_media(workspace_dir: &Path, book_slug: &str, raw_filename: &str) -
     Ok(())
 }
 
-/// Synchronizes `oru.manifest.json` from `book.studio.json` + discovered chapters so `oru-maker-core`
-/// always receives an up-to-date, valid manifest override.
+/// Generates clean, structured Markdown for an entry (or the entire book) ready to share with AI
+/// assistants without broken messenger export dumps.
+pub fn entry_to_clean_markdown(entry: &EntryDoc) -> String {
+    let mut md = format!(
+        "---\ntitle: \"{}\"\nslug: \"{}\"\nlocale: \"{}\"\npinned: {}\ntags: [{}]\nupdated_at: \"{}\"\n---\n\n# {}\n\n",
+        entry.title.replace('"', "\\\""),
+        entry.slug,
+        entry.locale,
+        entry.pinned,
+        entry.tags.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", "),
+        entry.updated_at,
+        entry.title
+    );
+
+    for msg in &entry.messages {
+        md.push_str(&format!("<!-- {} · {} -->\n", msg.created_at, msg.kind));
+        if let Some(url) = &msg.media_url {
+            let label = msg.media_name.as_deref().unwrap_or(url.as_str());
+            md.push_str(&format!("![{label}]({url})\n\n"));
+        }
+        if !msg.body.trim().is_empty() {
+            md.push_str(msg.body.trim());
+            md.push_str("\n\n");
+        }
+        md.push_str("---\n\n");
+    }
+    md
+}
+
+pub fn export_ai_context(book: &StudioBookDetail, entry_slug: Option<&str>) -> String {
+    if let Some(slug) = entry_slug {
+        if let Some(e) = book.entries.iter().find(|e| e.slug == slug) {
+            return entry_to_clean_markdown(e);
+        }
+    }
+    let mut out = format!(
+        "# {} (v{})\n\n> {}\n\n",
+        book.meta.title, book.meta.edition, book.meta.description
+    );
+    for entry in &book.entries {
+        out.push_str(&entry_to_clean_markdown(entry));
+        out.push('\n');
+    }
+    out
+}
+
+/// Synchronizes `oru.manifest.json` from `book.studio.json` + entries so `oru-maker-core` always
+/// produces an accurate manifest (including `subscription.feed_url`, `locales`, and `toc`).
 pub fn sync_oru_manifest_override(workspace_dir: &Path, book_slug: &str) -> Result<()> {
     let book_dir = workspace_dir.join(book_slug);
     let meta_path = book_dir.join("book.studio.json");
@@ -519,43 +700,50 @@ pub fn sync_oru_manifest_override(workspace_dir: &Path, book_slug: &str) -> Resu
     }
     let meta: StudioBookMeta = serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
 
-    let mut locales = BTreeMap::new();
-    let mut toc = Vec::new();
-    let ch_dir = book_dir.join("src/content/chapters");
-    let mut chapters = Vec::new();
-    if ch_dir.is_dir() {
-        for entry in std::fs::read_dir(&ch_dir)? {
+    let mut entries = Vec::new();
+    let entries_dir = book_dir.join("src/content/entries");
+    if entries_dir.is_dir() {
+        for entry in std::fs::read_dir(&entries_dir)? {
             let entry = entry?;
             if entry.path().extension().and_then(|s| s.to_str()) == Some("json") {
-                if let Ok(ch) = serde_json::from_str::<ChapterDoc>(&std::fs::read_to_string(entry.path())?) {
-                    chapters.push(ch);
+                if let Ok(doc) =
+                    serde_json::from_str::<EntryDoc>(&std::fs::read_to_string(entry.path())?)
+                {
+                    entries.push(doc);
                 }
             }
         }
     }
-    chapters.sort_by(|a, b| a.locale.cmp(&b.locale).then(a.order.cmp(&b.order)));
+    entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
 
-    for ch in &chapters {
-        let dir = if matches!(ch.locale.as_str(), "fa" | "ar" | "he" | "ur") {
+    let mut locales = BTreeMap::new();
+    let mut toc = Vec::new();
+
+    for e in &entries {
+        let dir = if matches!(e.locale.as_str(), "fa" | "ar" | "he" | "ur") {
             "rtl"
         } else {
             "ltr"
         };
-        let label = match ch.locale.as_str() {
+        let label = match e.locale.as_str() {
             "fa" => "فارسی",
             "ar" => "العربية",
             "en" => "English",
             other => other,
         };
-        locales.entry(ch.locale.clone()).or_insert_with(|| LocaleEntry {
+        locales.entry(e.locale.clone()).or_insert_with(|| LocaleEntry {
             label: label.to_string(),
             dir: dir.to_string(),
-            entry: format!("site/{}/index.html", ch.locale),
+            entry: format!("site/{}/index.html", e.locale),
         });
         toc.push(TocEntry {
-            title: ch.title.clone(),
-            locale: Some(ch.locale.clone()),
-            path: format!("site/{}/{}/index.html", ch.locale, ch.slug),
+            title: if e.pinned {
+                format!("📌 {}", e.title)
+            } else {
+                e.title.clone()
+            },
+            locale: Some(e.locale.clone()),
+            path: format!("site/{}/{}/index.html", e.locale, e.slug),
             children: Vec::new(),
         });
     }
@@ -572,7 +760,7 @@ pub fn sync_oru_manifest_override(workspace_dir: &Path, book_slug: &str) -> Resu
         );
     }
 
-    let entry = locales
+    let entry_path = locales
         .get(&meta.default_locale)
         .map(|l| l.entry.clone())
         .or_else(|| locales.values().next().map(|l| l.entry.clone()))
@@ -582,6 +770,11 @@ pub fn sync_oru_manifest_override(workspace_dir: &Path, book_slug: &str) -> Resu
         .into_iter()
         .find(|c| book_dir.join(c).is_file())
         .map(String::from);
+
+    let subscription = meta
+        .publish
+        .feed_url()
+        .map(|feed_url| SubscriptionHint { feed_url });
 
     let override_doc = ManifestOverride {
         id: Some(meta.id),
@@ -596,11 +789,11 @@ pub fn sync_oru_manifest_override(workspace_dir: &Path, book_slug: &str) -> Resu
         edition: Some(meta.edition),
         default_locale: Some(meta.default_locale),
         reading_mode: Some(meta.reading_mode),
-        entry: Some(entry),
+        entry: Some(entry_path),
         cover,
         locales: Some(locales),
         toc: Some(toc),
-        subscription: None,
+        subscription,
         permissions: Some(Permissions {
             network: meta.allowed_origins,
         }),
@@ -623,6 +816,10 @@ fn classify_media_kind(mime: &str) -> &'static str {
     } else {
         "file"
     }
+}
+
+fn now_rfc3339() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 fn default_cover_svg(title: &str, accent: &str) -> String {

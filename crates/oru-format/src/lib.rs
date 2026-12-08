@@ -10,7 +10,7 @@ pub use archive::{
     mime_for_path, parse_http_range_header, CompressionClass, EntryMeta, EntryPayload, OruArchive,
     RangeSlice, DEFAULT_MAX_DEFLATE_BYTES,
 };
-pub use csp::{build_book_csp, is_valid_https_origin};
+pub use csp::{build_book_csp, inject_guest_bridge_html, is_valid_https_origin};
 pub use feed::{FeedAuthor, FeedItem, OruFeed, ORU_FEED_VERSION};
 pub use manifest::{
     Author, GeneratorInfo, LocaleEntry, Manifest, Permissions, ReadingMode, SearchConfig,

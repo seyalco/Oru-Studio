@@ -1,12 +1,21 @@
 # The Story Behind Oru Studio
 
-## 1. Bridging the Gap Between Technical Power and Everyday Creators
+## 1. Where the Need Actually Started: Voice Memos, Personal Wikis & Messenger Ergonomics
 
-Once the Oru ecosystem settled on **Astro static sites packaged into `.oru` archives** (`Oru-Maker-Core`) and a **cross-platform zero-extract reader** (`Oru-Viewer`), one crucial human question remained:
+Many people use **Saved Messages** or private groups in messenger apps as a daily notebook because messengers get one crucial thing right: **zero-friction capture**. You open a topic, record a voice note, attach a photo, scroll back chronologically, and pin active projects to the top.
 
-> **What about a teacher, researcher, novelist, or everyday user who wants to build a rich interactive `.oru` book or personal knowledge archive—without knowing anything about Astro, Node.js, Git, or the command line?**
+Yet messengers fail the moment you want a **real personal knowledge archive or shareable book**:
+- Recording a voice note outside a messenger forces a painful ritual: open a separate voice recorder app, record, rename the file, move it into a folder, and lose all surrounding context—leaving you with nothing more than a flat folder of audio clips.
+- Inside messengers, you are stuck with plain text (no rich callouts, quotes, tables, spoilers, quizzes, or wiki cross-links), messy exports when sharing context with AI assistants, and platform lock-in.
 
-Power users and AI coding agents love `Oru-Maker-Core` (`oru-maker pack` / `tui`) because it gives total freedom over arbitrary Astro codebases. Yet for a non-technical creator—someone who simply wants to open a desktop app, write structured chapters and short notes, drop in a voice explanation or illustration, preview the result, and hand a single `.oru` file to students or keep it as a lifelong personal archive—asking them to install Node, run `npm build`, and write MDX files by hand creates too much friction.
+**Oru Studio fuses the effortless rhythm of a messenger with the structure of a personal wiki (like Zim Desktop Wiki) and the rich publishing vocabulary of Astro:**
+
+- **Pinned & Recently-Edited Entries** sit in the sidebar like conversations/projects.
+- **Direct Voice Recording + Captions:** Record a voice memo straight inside an entry, attach a caption, and save it automatically into `public/media/` (bundled offline inside `.oru`—no separate recorder app, no manual renaming, no Cloudflare R2 bucket).
+- **Rich Publishing Blocks:** Compose with callouts, quote frames, tables, quizzes, spoilers, copyable code, and `[[wiki-link]]` cross-references between entries, plus one-click **"Copy for AI"** clean Markdown export.
+- **Built-in Oru Viewer:** Preview your compiled `.oru` archive directly inside Studio (zero-extract `HTTP 206` streaming + desktop/mobile viewport toggle) without switching apps.
+- **V2Ray-Style One-Click Subscription Sync (`rclone` / Synced Folder):** Define a subscription URL for your `.oru` notebook; clicking **Export & Publish** compiles `.oru`, updates `oru-feed.json`, and uploads only the compiled artifacts via `rclone` (or a local Syncthing/Nextcloud folder). Your raw sources stay private on desktop while every phone or tablet updates in one click inside **Oru Viewer**.
+- **Mobile Capture over Local Network (LAN):** Keep Astro and heavy builds on desktop while pairing your phone over Wi-Fi/hotspot with a cryptographic pairing link to record voice memos and edit entries on the go.
 
 ## 2. Distilling Local-First Desktop Publishing Without Cloud Complexity
 

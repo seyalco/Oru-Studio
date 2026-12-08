@@ -1,16 +1,15 @@
-//! Instant Zero-Node Base Book Renderer.
-//!
-//! Compiles Studio chapters, short notes/threads, interactive directives (`:::quiz`, `:::spoiler`,
-//! copyable code blocks, local audio/video/image players, external embed cards), and `public/media/`
-//! into a clean static `dist/` directory ready for `oru_maker_core::pack_dist_directory`.
+//! Zero-Node Base Book Renderer for Messenger-style Personal Wiki Entries and Rich Publishing
+//! Components (`:::callout`, `:::quote`, `:::quiz`, `:::spoiler`, `:::table`, `:::embed`,
+//! `[[wiki-link]]`, copyable code blocks, and inline voice/image/video cards).
 
-use crate::workspace::{ChapterDoc, NoteDoc, Result, StudioBookDetail};
+use crate::workspace::{EntryDoc, EntryMessage, Result, StudioBookDetail};
 use regex::Regex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Renders `book` into `<book_dir>/dist/` with relative asset paths, native dark/light themes,
-/// bilingual switcher, interactive `window.oru` quiz persistence, and copied `public/media/`.
+/// Renders `book` into `<book_dir>/dist/` with relative asset paths, Messenger-style entry sidebar,
+/// chronological voice/media/rich-component timelines, wiki cross-links, dark/light themes, and
+/// copied `public/media/` ready for `oru_maker_core::pack_dist_directory`.
 pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
     let dist = book.path.join("dist");
     if dist.exists() {
@@ -31,21 +30,20 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
         }
     }
 
-    // Group chapters by locale.
-    let mut by_locale: BTreeMap<String, Vec<&ChapterDoc>> = BTreeMap::new();
-    for ch in &book.chapters {
-        by_locale.entry(ch.locale.clone()).or_default().push(ch);
+    // Build slug -> (locale, title) map for [[wiki-link]] resolution across entries.
+    let mut slug_map: HashMap<String, (String, String)> = HashMap::new();
+    let mut by_locale: BTreeMap<String, Vec<&EntryDoc>> = BTreeMap::new();
+    for e in &book.entries {
+        slug_map.insert(e.slug.clone(), (e.locale.clone(), e.title.clone()));
+        by_locale.entry(e.locale.clone()).or_default().push(e);
     }
     if by_locale.is_empty() {
         by_locale.insert(book.meta.default_locale.clone(), Vec::new());
     }
 
     let locales: Vec<String> = by_locale.keys().cloned().collect();
-
-    // Write shared book stylesheet (`dist/style.css`).
     std::fs::write(dist.join("style.css"), book_stylesheet(&book.meta.accent_color))?;
 
-    // Write root `index.html` redirecting cleanly to the default locale.
     let def_loc = if by_locale.contains_key(&book.meta.default_locale) {
         book.meta.default_locale.as_str()
     } else {
@@ -59,60 +57,46 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
         ),
     )?;
 
-    for (loc, chapters) in &by_locale {
+    for (loc, entries) in &by_locale {
         let loc_dir = dist.join(loc);
         std::fs::create_dir_all(&loc_dir)?;
         let dir = locale_dir(loc);
-        let loc_notes: Vec<&NoteDoc> = book
-            .notes
-            .iter()
-            .filter(|n| n.locale == *loc || n.locale == "all")
-            .collect();
 
-        // Locale landing page (`dist/<loc>/index.html`) with chapter index + short notes feed.
-        let mut landing_body = format!(
+        // Locale landing page (`dist/<loc>/index.html`) showing messenger-style pinned & recent entries.
+        let mut landing = format!(
             "<section class=\"hero\"><h1>{}</h1><p class=\"muted\">{}</p></section>",
             escape_html(&book.meta.title),
             escape_html(&book.meta.description)
         );
-
-        landing_body.push_str("<section class=\"card\"><h2>");
-        landing_body.push_str(if loc == "fa" { "فصل‌های کتاب" } else { "Chapters" });
-        landing_body.push_str("</h2><ol class=\"chapter-list\">");
-        for ch in chapters {
-            landing_body.push_str(&format!(
-                "<li><a href=\"./{}/index.html\">{}</a></li>",
-                ch.slug,
-                escape_html(&ch.title)
+        landing.push_str("<div class=\"entry-cards\">");
+        for e in entries {
+            let pin = if e.pinned { "<span class=\"pin-badge\">📌</span> " } else { "" };
+            let preview_snippet = e
+                .messages
+                .last()
+                .map(|m| m.body.chars().take(120).collect::<String>())
+                .unwrap_or_default();
+            let tags_html: String = e
+                .tags
+                .iter()
+                .map(|t| format!("<span class=\"tag\">#{}</span>", escape_html(t)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            landing.push_str(&format!(
+                "<a class=\"entry-card\" href=\"./{}/index.html\">\
+                   <div class=\"entry-card-top\"><strong>{pin}{} {}</strong><span class=\"muted\">{} {}</span></div>\
+                   <p class=\"muted\">{}</p>\
+                   <div class=\"entry-card-foot\">{tags_html}</div>\
+                 </a>",
+                e.slug,
+                escape_html(&e.icon),
+                escape_html(&e.title),
+                e.messages.len(),
+                if loc == "fa" { "پیام" } else { "blocks" },
+                escape_html(&preview_snippet)
             ));
         }
-        landing_body.push_str("</ol></section>");
-
-        if !loc_notes.is_empty() {
-            landing_body.push_str("<section class=\"card\"><h2>");
-            landing_body.push_str(if loc == "fa" {
-                "یادداشت‌های کوتاه و آرشیو"
-            } else {
-                "Short Notes & Threads"
-            });
-            landing_body.push_str("</h2><div class=\"notes-feed\">");
-            for note in &loc_notes {
-                let tags_html: String = note
-                    .tags
-                    .iter()
-                    .map(|t| format!("<span class=\"tag\">#{}</span>", escape_html(t)))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                landing_body.push_str(&format!(
-                    "<article class=\"note-item\"><h3>{}</h3><div>{}</div><footer>{} · {}</footer></article>",
-                    escape_html(&note.title),
-                    render_markdown(&note.body, ".."),
-                    tags_html,
-                    escape_html(&note.created_at)
-                ));
-            }
-            landing_body.push_str("</div></section>");
-        }
+        landing.push_str("</div>");
 
         let landing_html = render_page_shell(
             &book.meta.title,
@@ -120,60 +104,105 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
             dir,
             "../style.css",
             &locale_switcher_links(&locales, loc, ".."),
-            &landing_body,
+            &landing,
             None,
         );
         std::fs::write(loc_dir.join("index.html"), landing_html)?;
 
-        // Individual chapter pages (`dist/<loc>/<ch_slug>/index.html`).
-        for (idx, ch) in chapters.iter().enumerate() {
-            let ch_dir = loc_dir.join(&ch.slug);
-            std::fs::create_dir_all(&ch_dir)?;
+        // Individual Entry Timeline Pages (`dist/<loc>/<entry_slug>/index.html`)
+        for e in entries {
+            let e_dir = loc_dir.join(&e.slug);
+            std::fs::create_dir_all(&e_dir)?;
 
-            let rendered_body = format!(
-                "<article class=\"prose\"><h1>{}</h1>{}</article>",
-                escape_html(&ch.title),
-                render_markdown(&ch.body, "../..")
+            let mut timeline = format!(
+                "<div class=\"entry-head\"><h1>{} {}</h1><div class=\"muted\">{}</div></div><div class=\"timeline\">",
+                escape_html(&e.icon),
+                escape_html(&e.title),
+                e.tags
+                    .iter()
+                    .map(|t| format!("<span class=\"tag\">#{}</span>", escape_html(t)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
 
-            let prev_next = {
-                let prev = idx.checked_sub(1).and_then(|i| chapters.get(i));
-                let next = chapters.get(idx + 1);
-                let mut nav = format!(
-                    "<a href=\"../index.html\">{}</a>",
-                    if loc == "fa" { "فهرست" } else { "Contents" }
-                );
-                if let Some(p) = prev {
-                    nav.push_str(&format!(
-                        " · <a href=\"../{}/index.html\">← {}</a>",
-                        p.slug,
-                        escape_html(&p.title)
-                    ));
-                }
-                if let Some(n) = next {
-                    nav.push_str(&format!(
-                        " · <a href=\"../{}/index.html\">{} →</a>",
-                        n.slug,
-                        escape_html(&n.title)
-                    ));
-                }
-                Some(nav)
-            };
+            for msg in &e.messages {
+                timeline.push_str(&render_message_bubble(msg, "../..", &slug_map));
+            }
+            timeline.push_str("</div>");
 
-            let ch_html = render_page_shell(
-                &ch.title,
+            let back_nav = format!(
+                "<a href=\"../index.html\">← {}</a>",
+                if loc == "fa" {
+                    "بازگشت به فهرست مدخل‌ها"
+                } else {
+                    "Back to All Entries"
+                }
+            );
+            let page_html = render_page_shell(
+                &e.title,
                 loc,
                 dir,
                 "../../style.css",
                 &locale_switcher_links(&locales, loc, "../.."),
-                &rendered_body,
-                prev_next.as_deref(),
+                &timeline,
+                Some(&back_nav),
             );
-            std::fs::write(ch_dir.join("index.html"), ch_html)?;
+            std::fs::write(e_dir.join("index.html"), page_html)?;
         }
     }
 
     Ok(dist)
+}
+
+fn render_message_bubble(
+    msg: &EntryMessage,
+    to_root: &str,
+    slug_map: &HashMap<String, (String, String)>,
+) -> String {
+    let mut media_html = String::new();
+    if let Some(url) = &msg.media_url {
+        let resolved = if url.starts_with("media/") {
+            format!("{to_root}/{url}")
+        } else {
+            url.clone()
+        };
+        let label = escape_html(msg.media_name.as_deref().unwrap_or(url.as_str()));
+        let ext = Path::new(url)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        media_html = match ext.as_str() {
+            "opus" | "mp3" | "m4a" | "ogg" | "wav" | "webm" if msg.kind == "voice" => format!(
+                "<div class=\"voice-bubble\"><div class=\"voice-label\">🎙️ {label}</div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
+            ),
+            "opus" | "mp3" | "m4a" | "ogg" | "wav" => format!(
+                "<div class=\"voice-bubble\"><div class=\"voice-label\">🎙️ {label}</div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
+            ),
+            "mp4" | "webm" | "mkv" => format!(
+                "<figure class=\"media-box\"><video controls preload=\"metadata\" src=\"{resolved}\"></video><figcaption>{label}</figcaption></figure>"
+            ),
+            "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" | "svg" => format!(
+                "<figure class=\"media-box\"><img src=\"{resolved}\" alt=\"{label}\" loading=\"lazy\"/><figcaption>{label}</figcaption></figure>"
+            ),
+            _ => format!(
+                "<div class=\"file-pill\"><a href=\"{resolved}\" download>📎 {label}</a></div>"
+            ),
+        };
+    }
+
+    let body_html = if msg.body.trim().is_empty() {
+        String::new()
+    } else {
+        render_markdown(&msg.body, to_root, slug_map)
+    };
+
+    format!(
+        "<article class=\"msg-bubble\" id=\"{}\">{media_html}<div class=\"msg-body\">{body_html}</div><footer class=\"msg-meta\">{}</footer></article>",
+        escape_attr(&msg.id),
+        escape_html(&msg.created_at)
+    )
 }
 
 fn locale_dir(loc: &str) -> &'static str {
@@ -291,9 +320,13 @@ fn render_page_shell(
     )
 }
 
-/// Renders Markdown + Oru Studio interactive directives (`:::quiz`, `:::spoiler`, `:::embed`,
-/// fenced code blocks, local media `![alt](media/file.ext)`) into semantic HTML.
-pub fn render_markdown(md: &str, to_root: &str) -> String {
+/// Renders Markdown + Oru Studio rich publishing components (`:::callout`, `:::quote`, `:::quiz`,
+/// `:::spoiler`, `:::table`, `:::embed`, `[[slug|Label]]` wiki links, fenced code, inline media).
+pub fn render_markdown(
+    md: &str,
+    to_root: &str,
+    slug_map: &HashMap<String, (String, String)>,
+) -> String {
     let lines: Vec<&str> = md.lines().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -323,6 +356,97 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
             continue;
         }
 
+        // :::callout note|tip|warning|important | Title
+        if let Some(rest) = line.strip_prefix(":::callout") {
+            let (kind, title) = rest
+                .split_once('|')
+                .map(|(k, t)| (k.trim().to_ascii_lowercase(), t.trim()))
+                .unwrap_or(("note".to_string(), rest.trim()));
+            let safe_kind = match kind.as_str() {
+                "tip" | "warning" | "important" | "success" => kind.as_str(),
+                _ => "note",
+            };
+            i += 1;
+            let mut body_lines = Vec::new();
+            while i < lines.len() && lines[i].trim() != ":::" {
+                body_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            out.push_str(&format!(
+                "<aside class=\"oru-callout callout-{safe_kind}\"><div class=\"callout-title\">{}</div><div>{}</div></aside>",
+                escape_html(if title.is_empty() { safe_kind } else { title }),
+                render_inline(&body_lines.join(" "), to_root, slug_map)
+            ));
+            continue;
+        }
+
+        // :::quote glow|minimal | Attribution
+        if let Some(rest) = line.strip_prefix(":::quote") {
+            let (variant, author) = rest
+                .split_once('|')
+                .map(|(v, a)| (v.trim().to_ascii_lowercase(), a.trim()))
+                .unwrap_or(("glow".to_string(), rest.trim()));
+            let safe_var = if variant == "minimal" { "minimal" } else { "glow" };
+            i += 1;
+            let mut body_lines = Vec::new();
+            while i < lines.len() && lines[i].trim() != ":::" {
+                body_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            let cite = if author.is_empty() {
+                String::new()
+            } else {
+                format!("<cite>— {}</cite>", escape_html(author))
+            };
+            out.push_str(&format!(
+                "<blockquote class=\"oru-quote quote-{safe_var}\"><p>{}</p>{cite}</blockquote>",
+                render_inline(&body_lines.join(" "), to_root, slug_map)
+            ));
+            continue;
+        }
+
+        // :::table (pipe-delimited rows, first row header)
+        if line.starts_with(":::table") {
+            i += 1;
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            while i < lines.len() && lines[i].trim() != ":::" {
+                let r = lines[i].trim();
+                if !r.is_empty() {
+                    rows.push(
+                        r.split('|')
+                            .map(|c| render_inline(c.trim(), to_root, slug_map))
+                            .collect(),
+                    );
+                }
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            if !rows.is_empty() {
+                out.push_str("<div class=\"table-wrap\"><table class=\"oru-table\"><thead><tr>");
+                for h in &rows[0] {
+                    out.push_str(&format!("<th>{h}</th>"));
+                }
+                out.push_str("</tr></thead><tbody>");
+                for r in rows.iter().skip(1) {
+                    out.push_str("<tr>");
+                    for c in r {
+                        out.push_str(&format!("<td>{c}</td>"));
+                    }
+                    out.push_str("</tr>");
+                }
+                out.push_str("</tbody></table></div>");
+            }
+            continue;
+        }
+
         // :::spoiler [prompt]
         if let Some(rest) = line.strip_prefix(":::spoiler") {
             let prompt = rest.trim();
@@ -336,13 +460,9 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
                 i += 1;
             }
             let inner = escape_html(&body_lines.join("\n"));
-            let label = if prompt.is_empty() {
-                "Spoiler"
-            } else {
-                prompt
-            };
+            let label = if prompt.is_empty() { "Spoiler" } else { prompt };
             out.push_str(&format!(
-                "<div class=\"card\"><strong>{}</strong><p class=\"oru-spoiler\">{inner}</p></div>",
+                "<div class=\"oru-spoiler-box\"><strong>{}</strong><p class=\"oru-spoiler\">{inner}</p></div>",
                 escape_html(label)
             ));
             continue;
@@ -375,7 +495,7 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
                 i += 1;
             }
             out.push_str(&format!(
-                "<section class=\"oru-quiz card\" data-quiz-id=\"{}\" data-correct=\"{correct_idx}\"><h3>{}</h3><div class=\"oru-quiz-opts\">{opts_html}</div><p class=\"oru-quiz-fb\"></p></section>",
+                "<section class=\"oru-quiz\" data-quiz-id=\"{}\" data-correct=\"{correct_idx}\"><h3>{}</h3><div class=\"oru-quiz-opts\">{opts_html}</div><p class=\"oru-quiz-fb\"></p></section>",
                 escape_attr(qid),
                 escape_html(question)
             ));
@@ -391,13 +511,13 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
             i += 1;
             if url.contains("youtube.com/embed/") || url.contains("youtube-nocookie.com/embed/") {
                 out.push_str(&format!(
-                    "<figure class=\"card\"><iframe class=\"oru-embed-frame\" src=\"{}\" loading=\"lazy\" allowfullscreen></iframe><figcaption class=\"muted\">{}</figcaption></figure>",
+                    "<figure class=\"media-box\"><iframe class=\"oru-embed-frame\" src=\"{}\" loading=\"lazy\" allowfullscreen></iframe><figcaption class=\"muted\">{}</figcaption></figure>",
                     escape_attr(url),
                     escape_html(caption)
                 ));
             } else {
                 out.push_str(&format!(
-                    "<div class=\"card\"><strong>{}</strong> · <a href=\"{}\">{}</a></div>",
+                    "<div class=\"file-pill\"><strong>{}</strong> · <a href=\"{}\">{}</a></div>",
                     escape_html(caption),
                     escape_attr(url),
                     escape_html(url)
@@ -412,34 +532,32 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
         }
 
         if let Some(h3) = line.strip_prefix("### ") {
-            out.push_str(&format!("<h3>{}</h3>", render_inline(h3, to_root)));
+            out.push_str(&format!("<h3>{}</h3>", render_inline(h3, to_root, slug_map)));
             i += 1;
             continue;
         }
         if let Some(h2) = line.strip_prefix("## ") {
-            out.push_str(&format!("<h2>{}</h2>", render_inline(h2, to_root)));
+            out.push_str(&format!("<h2>{}</h2>", render_inline(h2, to_root, slug_map)));
             i += 1;
             continue;
         }
         if let Some(h1) = line.strip_prefix("# ") {
-            out.push_str(&format!("<h1>{}</h1>", render_inline(h1, to_root)));
+            out.push_str(&format!("<h1>{}</h1>", render_inline(h1, to_root, slug_map)));
             i += 1;
             continue;
         }
 
-        // Unordered list
         if line.trim_start().starts_with("- ") {
             out.push_str("<ul>");
             while i < lines.len() && lines[i].trim_start().starts_with("- ") {
                 let item = lines[i].trim_start().strip_prefix("- ").unwrap_or("");
-                out.push_str(&format!("<li>{}</li>", render_inline(item, to_root)));
+                out.push_str(&format!("<li>{}</li>", render_inline(item, to_root, slug_map)));
                 i += 1;
             }
             out.push_str("</ul>");
             continue;
         }
 
-        // Blockquote
         if line.trim_start().starts_with("> ") {
             let mut q = Vec::new();
             while i < lines.len() && lines[i].trim_start().starts_with("> ") {
@@ -448,12 +566,11 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
             }
             out.push_str(&format!(
                 "<blockquote>{}</blockquote>",
-                render_inline(&q.join(" "), to_root)
+                render_inline(&q.join(" "), to_root, slug_map)
             ));
             continue;
         }
 
-        // Paragraph
         let mut p_lines = Vec::new();
         while i < lines.len() {
             let l = lines[i].trim();
@@ -469,16 +586,43 @@ pub fn render_markdown(md: &str, to_root: &str) -> String {
             p_lines.push(l);
             i += 1;
         }
-        out.push_str(&format!("<p>{}</p>", render_inline(&p_lines.join(" "), to_root)));
+        out.push_str(&format!(
+            "<p>{}</p>",
+            render_inline(&p_lines.join(" "), to_root, slug_map)
+        ));
     }
 
     out
 }
 
-fn render_inline(text: &str, to_root: &str) -> String {
+fn render_inline(
+    text: &str,
+    to_root: &str,
+    slug_map: &HashMap<String, (String, String)>,
+) -> String {
     let mut s = escape_html(text);
 
-    // Local or remote media syntax: ![alt](media/file.ext)
+    // Wiki internal cross-links: [[slug|Optional Label]]
+    let wiki_re = Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]").unwrap();
+    s = wiki_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let target_slug = caps[1].trim();
+            let custom_label = caps.get(2).map(|m| m.as_str().trim());
+            if let Some((target_loc, target_title)) = slug_map.get(target_slug) {
+                let label = custom_label.unwrap_or(target_title.as_str());
+                format!(
+                    "<a class=\"wiki-link\" href=\"{to_root}/{target_loc}/{target_slug}/index.html\" title=\"{}\">{}</a>",
+                    escape_attr(target_title),
+                    escape_html(label)
+                )
+            } else {
+                let label = custom_label.unwrap_or(target_slug);
+                format!("<span class=\"wiki-missing\">{label}</span>")
+            }
+        })
+        .into_owned();
+
+    // Media ![alt](media/file.ext)
     let media_re = Regex::new(r"!\[([^\]]*)\]\(([^)]+)\)").unwrap();
     s = media_re
         .replace_all(&s, |caps: &regex::Captures| {
@@ -496,7 +640,7 @@ fn render_inline(text: &str, to_root: &str) -> String {
                 .unwrap_or_default();
             match ext.as_str() {
                 "opus" | "mp3" | "m4a" | "ogg" | "wav" => format!(
-                    "<figure class=\"media-box\"><figcaption>{alt}</figcaption><audio controls preload=\"metadata\" src=\"{src}\"></audio></figure>"
+                    "<div class=\"voice-bubble\"><div class=\"voice-label\">🎙️ {alt}</div><audio controls preload=\"metadata\" src=\"{src}\"></audio></div>"
                 ),
                 "mp4" | "webm" | "mkv" => format!(
                     "<figure class=\"media-box\"><video controls preload=\"metadata\" src=\"{src}\"></video><figcaption>{alt}</figcaption></figure>"
@@ -504,14 +648,11 @@ fn render_inline(text: &str, to_root: &str) -> String {
                 "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" | "svg" => format!(
                     "<figure class=\"media-box\"><img src=\"{src}\" alt=\"{alt}\" loading=\"lazy\"/><figcaption>{alt}</figcaption></figure>"
                 ),
-                _ => format!(
-                    "<a class=\"attachment-pill\" href=\"{src}\" download>📎 {alt}</a>"
-                ),
+                _ => format!("<a class=\"file-pill\" href=\"{src}\" download>📎 {alt}</a>"),
             }
         })
         .into_owned();
 
-    // Links: [label](href)
     let link_re = Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap();
     s = link_re
         .replace_all(&s, |caps: &regex::Captures| {
@@ -519,7 +660,6 @@ fn render_inline(text: &str, to_root: &str) -> String {
         })
         .into_owned();
 
-    // Inline code `...`
     let code_re = Regex::new(r"`([^`]+)`").unwrap();
     s = code_re
         .replace_all(&s, |caps: &regex::Captures| {
@@ -527,7 +667,6 @@ fn render_inline(text: &str, to_root: &str) -> String {
         })
         .into_owned();
 
-    // Bold **...**
     let bold_re = Regex::new(r"\*\*([^*]+)\*\*").unwrap();
     s = bold_re
         .replace_all(&s, |caps: &regex::Captures| format!("<strong>{}</strong>", &caps[1]))
@@ -551,6 +690,7 @@ fn book_stylesheet(accent: &str) -> String {
         r#":root {{
   --bg: #f8fafc;
   --surface: #ffffff;
+  --surface-2: #f1f5f9;
   --fg: #0f172a;
   --muted: #475569;
   --accent: {accent};
@@ -560,6 +700,7 @@ fn book_stylesheet(accent: &str) -> String {
   :root:not([data-theme="light"]) {{
     --bg: #0b1120;
     --surface: #111827;
+    --surface-2: #1e293b;
     --fg: #e2e8f0;
     --muted: #94a3b8;
     --border: #1e293b;
@@ -568,6 +709,7 @@ fn book_stylesheet(accent: &str) -> String {
 :root[data-theme="dark"] {{
   --bg: #0b1120;
   --surface: #111827;
+  --surface-2: #1e293b;
   --fg: #e2e8f0;
   --muted: #94a3b8;
   --border: #1e293b;
@@ -577,12 +719,12 @@ body {{
   background: var(--bg);
   color: var(--fg);
   font-family: var(--oru-font-sans, "Vazirmatn", "Inter", system-ui, sans-serif);
-  line-height: 1.9;
+  line-height: 1.85;
 }}
 .book-main {{
-  max-inline-size: 48rem;
+  max-inline-size: 50rem;
   margin-inline: auto;
-  padding: 1.5rem 1.25rem 4rem;
+  padding: 1.4rem 1.15rem 4rem;
 }}
 .book-header {{
   display: flex;
@@ -590,8 +732,8 @@ body {{
   justify-content: space-between;
   align-items: center;
   gap: 0.75rem;
-  padding-block-end: 0.9rem;
-  margin-block-end: 1.8rem;
+  padding-block-end: 0.85rem;
+  margin-block-end: 1.5rem;
   border-block-end: 1px solid var(--border);
 }}
 .book-actions {{ display: flex; gap: 0.75rem; align-items: center; }}
@@ -605,33 +747,68 @@ body {{
   cursor: pointer;
 }}
 a {{ color: var(--accent); }}
-.muted {{ color: var(--muted); }}
-.card {{
+.muted {{ color: var(--muted); font-size: 0.88rem; }}
+.entry-cards {{ display: grid; gap: 0.8rem; }}
+.entry-card {{
+  display: block;
+  text-decoration: none;
+  color: inherit;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 0.9rem;
-  padding: 1.2rem 1.35rem;
-  margin-block: 1.25rem;
+  padding: 1rem 1.2rem;
 }}
-.chapter-list {{ padding-inline-start: 1.25rem; display: grid; gap: 0.45rem; }}
-.notes-feed {{ display: grid; gap: 0.85rem; }}
-.note-item {{
-  border-inline-start: 3px solid var(--accent);
-  padding-inline-start: 0.9rem;
+.entry-card:hover {{ border-color: var(--accent); }}
+.entry-card-top {{ display: flex; justify-content: space-between; gap: 0.5rem; align-items: center; }}
+.timeline {{ display: flex; flex-direction: column; gap: 0.95rem; margin-block-start: 1.25rem; }}
+.msg-bubble {{
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: 1rem 1.2rem;
 }}
+.msg-meta {{ font-size: 0.75rem; color: var(--muted); margin-block-start: 0.5rem; text-align: end; }}
+.voice-bubble {{
+  background: var(--surface-2);
+  border-radius: 0.75rem;
+  padding: 0.75rem 0.95rem;
+  margin-block-end: 0.65rem;
+}}
+.voice-label {{ font-size: 0.85rem; font-weight: 600; margin-block-end: 0.45rem; }}
+.voice-bubble audio {{ inline-size: 100%; }}
+.oru-callout {{
+  border-inline-start: 4px solid var(--accent);
+  background: var(--surface-2);
+  border-radius: 0.65rem;
+  padding: 0.85rem 1rem;
+  margin-block: 0.65rem;
+}}
+.callout-tip {{ border-inline-start-color: #10b981; }}
+.callout-warning {{ border-inline-start-color: #f59e0b; }}
+.callout-important {{ border-inline-start-color: #ef4444; }}
+.callout-title {{ font-weight: 700; margin-block-end: 0.3rem; }}
+.oru-quote {{
+  margin: 0.8rem 0;
+  padding: 0.95rem 1.2rem;
+  border-radius: 0.85rem;
+  border-inline-start: 4px solid var(--accent);
+  background: rgba(99, 102, 241, 0.08);
+}}
+.oru-quote cite {{ display: block; margin-block-start: 0.4rem; color: var(--muted); font-size: 0.85rem; }}
+.table-wrap {{ overflow-x: auto; margin-block: 0.8rem; }}
+.oru-table {{ inline-size: 100%; border-collapse: collapse; }}
+.oru-table th, .oru-table td {{ border: 1px solid var(--border); padding: 0.5rem 0.75rem; text-align: start; }}
+.oru-table th {{ background: var(--surface-2); }}
+.wiki-link {{ text-decoration: underline dotted; text-underline-offset: 0.2em; font-weight: 600; }}
 .tag {{
   display: inline-block;
   font-size: 0.78rem;
   padding: 0.1rem 0.45rem;
   border-radius: 0.35rem;
   background: rgba(99, 102, 241, 0.14);
+  margin-inline-end: 0.3rem;
 }}
-.oru-spoiler {{
-  filter: blur(6px);
-  cursor: pointer;
-  user-select: none;
-  transition: filter 0.2s ease;
-}}
+.oru-spoiler {{ filter: blur(6px); cursor: pointer; user-select: none; transition: filter 0.2s ease; }}
 .oru-spoiler.revealed {{ filter: none; user-select: auto; }}
 .oru-quiz-opts {{ display: grid; gap: 0.5rem; margin-block-start: 0.75rem; }}
 .oru-quiz-opt {{
@@ -646,44 +823,14 @@ a {{ color: var(--accent); }}
 }}
 .oru-quiz-opt.correct {{ border-color: #16a34a; background: rgba(22, 163, 74, 0.14); }}
 .oru-quiz-opt.wrong {{ border-color: #dc2626; background: rgba(220, 38, 38, 0.14); }}
-.oru-codeblock {{
-  border-radius: 0.75rem;
-  overflow: hidden;
-  background: #0f172a;
-  color: #e2e8f0;
-  margin-block: 1rem;
-}}
-.oru-codebar {{
-  display: flex;
-  justify-content: space-between;
-  padding: 0.4rem 0.8rem;
-  background: #1e293b;
-  font-size: 0.8rem;
-}}
-.oru-copy-btn {{
-  background: #334155;
-  color: #fff;
-  border: none;
-  border-radius: 0.35rem;
-  padding: 0.2rem 0.6rem;
-  cursor: pointer;
-}}
+.oru-codeblock {{ border-radius: 0.75rem; overflow: hidden; background: #0f172a; color: #e2e8f0; margin-block: 0.85rem; }}
+.oru-codebar {{ display: flex; justify-content: space-between; padding: 0.4rem 0.8rem; background: #1e293b; font-size: 0.8rem; }}
+.oru-copy-btn {{ background: #334155; color: #fff; border: none; border-radius: 0.35rem; padding: 0.2rem 0.6rem; cursor: pointer; }}
 .oru-codeblock pre {{ margin: 0; padding: 0.9rem; overflow-x: auto; }}
-.media-box {{ margin: 1.25rem 0; }}
+.media-box {{ margin: 0.9rem 0; }}
 .media-box img, .media-box video {{ max-inline-size: 100%; border-radius: 0.75rem; }}
-.media-box audio {{ inline-size: 100%; }}
 .oru-embed-frame {{ inline-size: 100%; aspect-ratio: 16 / 9; border: none; border-radius: 0.65rem; }}
-blockquote {{
-  border-inline-start: 3px solid var(--accent);
-  margin-inline: 0;
-  padding-inline-start: 1rem;
-  color: var(--muted);
-}}
-.book-footer {{
-  margin-block-start: 2.5rem;
-  padding-block-start: 1rem;
-  border-block-start: 1px solid var(--border);
-}}
+.book-footer {{ margin-block-start: 2.2rem; padding-block-start: 1rem; border-block-start: 1px solid var(--border); }}
 "#
     )
 }

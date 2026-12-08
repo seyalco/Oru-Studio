@@ -57,6 +57,120 @@ pub fn build_book_csp(manifest: &Manifest, allow_declared_network: bool) -> Stri
     )
 }
 
+/// Injects the canonical frozen `window.oru` v1 guest capability bridge into an HTML document.
+///
+/// The guest bridge communicates strictly through `window.parent.postMessage` RPC (`oru:rpc`),
+/// ensuring identical behavior across Android WebView, iOS WKWebView, Desktop WebViews, and the
+/// local `oru-viewer` server while keeping host IPC and BYOK API keys completely unreachable.
+pub fn inject_guest_bridge_html(
+    html: &str,
+    initial_theme: &str,
+    typography_override: bool,
+    font_scale: u16,
+) -> String {
+    let encoded_theme = serde_json::to_string(initial_theme).unwrap_or_else(|_| "\"system\"".into());
+    let override_css = if typography_override {
+        format!(
+            "<style id=\"oru-reader-override\">html {{ font-size: {}% !important; }}</style>",
+            font_scale.clamp(80, 200)
+        )
+    } else {
+        String::new()
+    };
+
+    let bridge_script = format!(
+        r#"{override_css}<script>
+(() => {{
+  let theme = {encoded_theme};
+  const themeListeners = new Set();
+  const pending = new Map();
+  let seq = 1;
+
+  const resolveTheme = () =>
+    (theme === 'dark' || theme === 'light')
+      ? theme
+      : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+  const rpc = (method, params) => new Promise((resolve, reject) => {{
+    if (!window.parent || window.parent === window) {{
+      reject(new Error('Oru host shell not attached'));
+      return;
+    }}
+    const id = 'oru-' + (seq++);
+    const timer = setTimeout(() => {{
+      if (pending.has(id)) {{
+        pending.delete(id);
+        reject(new Error('Oru bridge timeout'));
+      }}
+    }}, 10000);
+    pending.set(id, {{
+      resolve: (v) => {{ clearTimeout(timer); resolve(v); }},
+      reject: (e) => {{ clearTimeout(timer); reject(e); }},
+    }});
+    window.parent.postMessage({{ type: 'oru:rpc', id, method, params }}, '*');
+  }});
+
+  window.addEventListener('message', (ev) => {{
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'oru:theme') {{
+      theme = msg.theme;
+      const r = resolveTheme();
+      themeListeners.forEach((fn) => {{ try {{ fn(r); }} catch {{}} }});
+    }} else if (msg.type === 'oru:rpc-result' && typeof msg.id === 'string') {{
+      const slot = pending.get(msg.id);
+      if (!slot) return;
+      pending.delete(msg.id);
+      if (msg.error) slot.reject(new Error(String(msg.error)));
+      else slot.resolve(msg.result);
+    }}
+  }});
+
+  document.addEventListener('click', (ev) => {{
+    const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (/^https?:\/\//i.test(href)) {{
+      ev.preventDefault();
+      window.parent?.postMessage({{ type: 'oru:external-link', url: href }}, '*');
+    }}
+  }}, true);
+
+  const reportSelection = () => {{
+    const sel = String(window.getSelection?.() || '').trim();
+    if (sel.length > 0 && sel.length < 4000) {{
+      window.parent?.postMessage({{ type: 'oru:selection', text: sel }}, '*');
+    }}
+  }};
+  document.addEventListener('mouseup', reportSelection);
+  document.addEventListener('touchend', () => setTimeout(reportSelection, 120));
+
+  const bridge = Object.freeze({{
+    version: '1.0',
+    isViewer: true,
+    async getTheme() {{ return resolveTheme(); }},
+    onThemeChange(cb) {{ themeListeners.add(cb); return () => themeListeners.delete(cb); }},
+    async getState(key) {{ return rpc('getState', {{ key }}); }},
+    async setState(key, value) {{ await rpc('setState', {{ key, value }}); }},
+    async deleteState(key) {{ await rpc('deleteState', {{ key }}); }},
+    async reportProgress(progress) {{ await rpc('reportProgress', progress || {{}}); }},
+  }});
+
+  Object.defineProperty(window, 'oru', {{ value: bridge, writable: false, configurable: false }});
+}})();
+</script>"#
+    );
+
+    if let Some(pos) = html.find("<head>") {
+        let idx = pos + "<head>".len();
+        format!("{}{bridge_script}{}", &html[..idx], &html[idx..])
+    } else if let Some(pos) = html.find("</head>") {
+        format!("{}{bridge_script}{}", &html[..pos], &html[pos..])
+    } else {
+        format!("{bridge_script}{html}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,204 +2,292 @@
 <html lang="fa" dir="rtl">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Oru Studio — Personal Interactive Book Studio</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Oru Studio — Personal Messenger Wiki &amp; .oru Publisher</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="studio-shell">
-      <aside class="sidebar">
-        <div class="brand">
-          <span class="badge">Oru</span>
-          <div>
-            <strong>Oru Studio</strong>
-            <div class="sub" id="workspacePath">~/OruBooks</div>
-          </div>
+    <div class="studio-app">
+      <!-- TOP BAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="brand-pill">.oru</span>
+          <select id="bookSelect" class="book-select" aria-label="Select Book"></select>
+          <button id="newBookBtn" class="ghost-btn" type="button" data-i18n="newBook">+ Book</button>
         </div>
 
-        <button id="newBookToggle" class="primary-btn full" type="button" data-i18n="newBook">+ New Book</button>
+        <nav class="mode-tabs" role="tablist">
+          <button class="mode-btn active" data-mode="notebook" data-i18n="modeNotebook">💬 Notebook</button>
+          <button class="mode-btn" data-mode="viewer" data-i18n="modeViewer">📖 Built-in Viewer</button>
+          <button class="mode-btn" data-mode="publish" data-i18n="modePublish">☁️ Publish &amp; Sub</button>
+          <button class="mode-btn" data-mode="lan" data-i18n="modeLan">📱 Mobile LAN</button>
+          <button class="mode-btn" data-mode="settings" data-i18n="modeSettings">⚙️ Settings</button>
+        </nav>
 
-        <form id="newBookForm" class="new-book-form" hidden>
-          <input id="nbTitle" type="text" required placeholder="Book Title / عنوان کتاب" />
-          <input id="nbSlug" type="text" placeholder="folder-slug (optional)" dir="ltr" />
-          <input id="nbAuthor" type="text" placeholder="Author / نویسنده" />
-          <select id="nbLocale">
-            <option value="fa">فارسی (RTL)</option>
-            <option value="en">English (LTR)</option>
-          </select>
-          <button class="primary-btn full" type="submit" data-i18n="create">Create</button>
-        </form>
-
-        <div class="sidebar-label" data-i18n="yourBooks">Your Books</div>
-        <div id="booksList" class="books-list"></div>
-
-        <div class="sidebar-footer">
+        <div class="topbar-right">
           <button id="langToggle" class="ghost-btn" type="button">FA / EN</button>
           <button id="themeToggle" class="ghost-btn" type="button">◐</button>
         </div>
-      </aside>
+      </header>
 
-      <main class="main-area">
-        <div id="emptyStudio" class="empty-hero">
-          <h1>Oru Studio</h1>
-          <p class="muted" data-i18n="emptyHint">Create your first interactive .oru book or personal archive from the sidebar — no Node.js or cloud buckets required.</p>
-        </div>
-
-        <div id="bookWorkspace" class="book-workspace" hidden>
-          <header class="book-topbar">
-            <div>
-              <h2 id="activeBookTitle"></h2>
-              <div class="sub" id="activeBookMeta"></div>
+      <!-- MODE 1: MESSENGER-STYLE PERSONAL WIKI & VOICE NOTEBOOK -->
+      <section id="mode-notebook" class="mode-view active">
+        <div class="messenger-layout">
+          <!-- LEFT: ENTRIES LIST (PINNED + RECENT) -->
+          <aside class="entries-pane">
+            <div class="pane-head">
+              <input id="entrySearch" type="search" placeholder="جستجوی مدخل..." />
+              <button id="newEntryBtn" class="primary-btn" type="button" title="New Entry">+</button>
             </div>
-            <nav class="section-tabs">
-              <button class="sec-tab active" data-sec="chapters" data-i18n="tabChapters">Chapters</button>
-              <button class="sec-tab" data-sec="notes" data-i18n="tabNotes">Notes / Threads</button>
-              <button class="sec-tab" data-sec="media" data-i18n="tabMedia">Media Vault</button>
-              <button class="sec-tab" data-sec="preview" data-i18n="tabPreview">Live Preview</button>
-              <button class="sec-tab" data-sec="export" data-i18n="tabExport">Export .oru</button>
-              <button class="sec-tab" data-sec="settings" data-i18n="tabSettings">Book Settings</button>
-            </nav>
-          </header>
 
-          <!-- CHAPTERS -->
-          <section id="sec-chapters" class="sec active">
-            <div class="split-2">
-              <div class="list-col">
-                <button id="addChapterBtn" class="ghost-btn full" type="button" data-i18n="addChapter">+ New Chapter</button>
-                <div id="chaptersList" class="items-list"></div>
+            <form id="newEntryForm" class="inline-form" hidden>
+              <input id="neTitle" type="text" required placeholder="عنوان مدخل / Entry Title" />
+              <div class="row-2">
+                <input id="neIcon" type="text" value="📓" maxlength="4" style="max-inline-size:3.5rem;text-align:center;" />
+                <select id="neLocale">
+                  <option value="fa">فارسی (RTL)</option>
+                  <option value="en">English (LTR)</option>
+                </select>
               </div>
-              <form id="chapterForm" class="editor-col">
-                <div class="field-row">
-                  <input id="chTitle" type="text" required placeholder="Chapter Title" />
-                  <input id="chSlug" type="text" required placeholder="chapter-slug" dir="ltr" />
-                  <select id="chLocale">
-                    <option value="fa">فارسی (fa)</option>
-                    <option value="en">English (en)</option>
-                  </select>
-                  <input id="chOrder" type="number" value="1" min="1" style="max-inline-size:5rem;" />
+              <input id="neTags" type="text" placeholder="تگ‌ها با کاما (پروژه، ایده)" />
+              <button class="primary-btn full" type="submit" data-i18n="createEntry">Create Entry</button>
+            </form>
+
+            <div id="entriesList" class="entries-list"></div>
+          </aside>
+
+          <!-- CENTER: SCROLLABLE TIMELINE + BOTTOM COMPOSER -->
+          <div class="chat-pane">
+            <div id="chatEmpty" class="empty-center">
+              <h2>Oru Studio</h2>
+              <p class="muted" data-i18n="emptyChat">Select or create an entry to record captioned voice memos, drop images, and compose rich wiki blocks.</p>
+            </div>
+
+            <div id="chatActive" class="chat-active" hidden>
+              <header class="chat-header">
+                <div>
+                  <strong id="activeEntryTitle"></strong>
+                  <div class="sub" id="activeEntryMeta"></div>
+                </div>
+                <div class="chat-header-actions">
+                  <button id="pinEntryBtn" class="ghost-btn" type="button" title="Pin / Unpin">📌</button>
+                  <button id="copyAiBtn" class="ghost-btn" type="button" data-i18n="copyAi">Copy for AI</button>
+                  <button id="quickViewBtn" class="primary-btn" type="button" data-i18n="openInViewer">View .oru</button>
+                  <button id="delEntryBtn" class="ghost-btn danger" type="button" title="Delete Entry">🗑</button>
+                </div>
+              </header>
+
+              <div id="messageStream" class="message-stream"></div>
+
+              <!-- RICH COMPONENT PALETTE (INSPIRED BY TEXT-MAKER) -->
+              <div id="componentBar" class="component-bar" hidden>
+                <button type="button" class="chip-btn" data-tpl="callout">💡 Callout</button>
+                <button type="button" class="chip-btn" data-tpl="quote">❝ Quote</button>
+                <button type="button" class="chip-btn" data-tpl="quiz">✅ Quiz</button>
+                <button type="button" class="chip-btn" data-tpl="spoiler">🫣 Spoiler</button>
+                <button type="button" class="chip-btn" data-tpl="code">⌨️ Code</button>
+                <button type="button" class="chip-btn" data-tpl="table">📊 Table</button>
+                <button type="button" class="chip-btn" data-tpl="wiki">🔗 Wiki Link</button>
+                <button type="button" class="chip-btn" data-tpl="embed">▶️ YouTube / Embed</button>
+              </div>
+
+              <!-- PENDING VOICE / MEDIA ATTACHMENT PREVIEW -->
+              <div id="pendingAttachment" class="pending-bar" hidden>
+                <span id="pendingLabel"></span>
+                <button id="clearPendingBtn" class="ghost-btn danger" type="button">✕</button>
+              </div>
+
+              <!-- BOTTOM MESSENGER COMPOSER -->
+              <form id="composerForm" class="composer-bar">
+                <div class="composer-tools">
+                  <button id="recordVoiceBtn" class="icon-btn" type="button" title="Record Voice Note (with caption)">🎙️</button>
+                  <label class="icon-btn" for="mobileVoiceCapture" title="Capture Voice (Mobile LAN fallback)">🎤</label>
+                  <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
+                  <label class="icon-btn" for="attachMediaInput" title="Attach Photo / Video / File">📎</label>
+                  <input id="attachMediaInput" type="file" hidden />
+                  <button id="toggleCompBtn" class="icon-btn" type="button" title="Rich Publishing Components (Callout, Quiz, Quote...)">✨</button>
                 </div>
 
-                <div class="insert-bar">
-                  <button type="button" class="chip-btn" data-insert="quiz">+ Quiz</button>
-                  <button type="button" class="chip-btn" data-insert="spoiler">+ Spoiler</button>
-                  <button type="button" class="chip-btn" data-insert="code">+ Code</button>
-                  <button type="button" class="chip-btn" data-insert="embed">+ YouTube / Link</button>
-                </div>
+                <textarea
+                  id="composerInput"
+                  rows="2"
+                  placeholder="یادداشت بنویسید یا کپشن ویس/تصویر را وارد کنید... (Ctrl+Enter برای ارسال)"
+                ></textarea>
 
-                <textarea id="chBody" rows="16" placeholder="Write Markdown chapters here..."></textarea>
-
-                <div class="action-row">
-                  <button class="primary-btn" type="submit" data-i18n="saveChapter">Save Chapter</button>
-                  <button id="deleteChapterBtn" class="ghost-btn danger" type="button" data-i18n="delete">Delete</button>
-                  <span id="chapterStatus" class="sub"></span>
-                </div>
+                <button class="primary-btn send-btn" type="submit" data-i18n="send">Send</button>
               </form>
             </div>
-          </section>
+          </div>
+        </div>
+      </section>
 
-          <!-- SHORT NOTES / THREADS -->
-          <section id="sec-notes" class="sec">
-            <form id="noteForm" class="card stack">
-              <h3 data-i18n="newNote">Quick Note / Thread Entry</h3>
-              <div class="field-row">
-                <input id="noteTitle" type="text" required placeholder="Title / عنوان یادداشت" />
-                <input id="noteTags" type="text" placeholder="tags, comma, separated" dir="ltr" />
-                <select id="noteLocale">
-                  <option value="fa">فارسی (fa)</option>
-                  <option value="en">English (en)</option>
-                </select>
-              </div>
-              <textarea id="noteBody" rows="4" required placeholder="Write a quick personal note, insight, or archive entry..."></textarea>
-              <div>
-                <button class="primary-btn" type="submit" data-i18n="saveNote">Add Note</button>
-              </div>
-            </form>
-            <div id="notesList" class="notes-grid"></div>
-          </section>
+      <!-- MODE 2: BUILT-IN ORU VIEWER (STREAMS ACTUAL COMPILED .ORU ARCHIVE) -->
+      <section id="mode-viewer" class="mode-view viewer-mode">
+        <div class="viewer-toolbar">
+          <div class="row-gap">
+            <button id="rebuildViewerBtn" class="primary-btn" type="button" data-i18n="rebuildViewer">Compile &amp; Reload .oru</button>
+            <select id="viewerLocaleSelect" class="compact-select" hidden></select>
+            <select id="viewerTocSelect" class="compact-select" hidden></select>
+          </div>
+          <div class="row-gap">
+            <button id="vpDesktopBtn" class="ghost-btn active-pill" type="button">🖥 Desktop</button>
+            <button id="vpMobileBtn" class="ghost-btn" type="button">📱 Mobile (390px)</button>
+            <span id="viewerHashInfo" class="sub" dir="ltr"></span>
+          </div>
+        </div>
+        <div class="viewer-stage">
+          <iframe
+            id="builtinViewerFrame"
+            class="viewer-iframe"
+            sandbox="allow-scripts allow-same-origin allow-forms"
+          ></iframe>
+        </div>
+      </section>
 
-          <!-- LOCAL MEDIA VAULT (NO CLOUD R2 REQUIRED) -->
-          <section id="sec-media" class="sec">
-            <div class="card">
-              <h3 data-i18n="mediaVaultTitle">Local Media Vault (Bundled Offline Inside .oru)</h3>
-              <p class="muted" data-i18n="mediaVaultHint">Upload voice notes (.opus, .mp3, .m4a), images (.webp, .png, .jpg, .svg), videos (.mp4, .webm), or attachments. Files stay inside your book's public/media/ folder and pack directly into .oru with zero-extract streaming.</p>
-              <label class="primary-btn" for="mediaUploadInput" style="display:inline-block;" data-i18n="uploadMedia">+ Upload Voice / Image / Video</label>
-              <input id="mediaUploadInput" type="file" multiple hidden />
-              <span id="mediaStatus" class="sub" style="margin-inline-start:0.75rem;"></span>
+      <!-- MODE 3: ONE-CLICK PUBLISH & V2RAY-STYLE SUBSCRIPTION SYNC -->
+      <section id="mode-publish" class="mode-view scroll-mode">
+        <div class="center-panel">
+          <form id="publishConfigForm" class="card stack">
+            <h2 data-i18n="pubTitle">Subscription Link &amp; Remote Sync (`rclone` / Synced Folder)</h2>
+            <p class="muted" data-i18n="pubDesc">Keep your raw book sources private on this desktop. Publish only the compiled `.oru` + `oru-feed.json` so all your devices update in one click inside Oru Viewer.</p>
+
+            <label>
+              <span>Public Subscription Base URL (where `.oru` &amp; `oru-feed.json` are served)</span>
+              <input id="pubBaseUrl" type="url" dir="ltr" placeholder="https://books.example.org/my-notebook" />
+            </label>
+
+            <label>
+              <span>Sync Transport</span>
+              <select id="pubTransport">
+                <option value="none">Local export only (out/ folder)</option>
+                <option value="rclone">rclone copy (Cloudflare R2, S3, SFTP, WebDAV, Dropbox, Google Drive...)</option>
+                <option value="local_folder">Local synced folder (Syncthing, Nextcloud, GitHub Pages docs/)</option>
+              </select>
+            </label>
+
+            <label id="rcloneField">
+              <span>rclone Remote Destination</span>
+              <input id="pubRcloneRemote" type="text" dir="ltr" placeholder="r2:my-books-bucket/my-notebook" />
+            </label>
+
+            <label id="localDirField">
+              <span>Local Synced Folder Path</span>
+              <input id="pubLocalDir" type="text" dir="ltr" placeholder="/home/user/Syncthing/OruPublic/my-notebook" />
+            </label>
+
+            <label class="check-row">
+              <input id="pubAutoBump" type="checkbox" checked />
+              <span>Auto-increment edition version (`0.1.0` → `0.1.1`) on each publish</span>
+            </label>
+
+            <div class="row-gap">
+              <button class="ghost-btn" type="submit" data-i18n="savePubCfg">Save Sync Settings</button>
             </div>
-            <div id="mediaGrid" class="media-grid"></div>
-          </section>
+          </form>
 
-          <!-- LIVE PREVIEW -->
-          <section id="sec-preview" class="sec preview-sec">
-            <div class="action-row" style="margin-block-end:0.65rem;">
-              <button id="refreshPreviewBtn" class="primary-btn" type="button" data-i18n="refreshPreview">Refresh Preview</button>
-              <a id="openPreviewTab" class="ghost-btn" target="_blank" rel="noopener">Open in Browser Tab ↗</a>
-            </div>
-            <iframe id="previewFrame" class="preview-frame"></iframe>
-          </section>
-
-          <!-- EXPORT .ORU -->
-          <section id="sec-export" class="sec">
-            <form id="exportForm" class="card stack">
-              <h3 data-i18n="exportTitle">Export Interactive .oru Archive</h3>
+          <form id="publishRunForm" class="card stack">
+            <h3 data-i18n="runPubTitle">Export &amp; Update Subscription Now</h3>
+            <div class="row-2">
               <label>
-                <span data-i18n="buildMode">Build Engine</span>
-                <select id="expMode">
-                  <option value="instant">Instant Zero-Node Base Renderer (Fast · Recommended)</option>
-                  <option value="astro">Full Custom Astro Build (Runs astro build via Oru-Maker-Core)</option>
+                <span>Build Mode</span>
+                <select id="pubMode">
+                  <option value="instant">Instant Zero-Node Base Renderer</option>
+                  <option value="astro">Full Custom Astro Build (`astro build`)</option>
                 </select>
-              </label>
-              <label class="check-row">
-                <input id="expSingleHtml" type="checkbox" checked />
-                <span data-i18n="alsoSingleHtml">Also export standalone single-file .html handout</span>
-              </label>
-              <label>
-                <span>Optional: Update Static Subscription Feed (`oru-feed.json`) Download URL</span>
-                <input id="expFeedUrl" type="url" dir="ltr" placeholder="https://example.org/books/my-book.oru" />
               </label>
               <label>
                 <span>Release Changelog (optional)</span>
-                <input id="expChangelog" type="text" placeholder="Added Chapter 2 & voice notes" />
+                <input id="pubChangelog" type="text" placeholder="Added voice notes & new project chapter" />
               </label>
-              <div>
-                <button class="primary-btn" type="submit" data-i18n="exportNow">Build &amp; Export .oru</button>
-              </div>
-              <pre id="exportOutput" class="export-log" dir="ltr">Ready to export via Oru-Maker-Core.</pre>
-            </form>
-          </section>
-
-          <!-- BOOK SETTINGS -->
-          <section id="sec-settings" class="sec">
-            <form id="metaForm" class="card stack">
-              <h3 data-i18n="bookSettings">Book Identity &amp; Permissions</h3>
-              <label><span>Title</span><input id="metaTitle" type="text" required /></label>
-              <label><span>Subtitle</span><input id="metaSubtitle" type="text" /></label>
-              <label><span>Description</span><textarea id="metaDesc" rows="2"></textarea></label>
-              <div class="field-row">
-                <label><span>Author</span><input id="metaAuthor" type="text" /></label>
-                <label><span>Edition</span><input id="metaEdition" type="text" dir="ltr" /></label>
-                <label><span>Accent Color</span><input id="metaAccent" type="color" /></label>
-                <label>
-                  <span>Default Locale</span>
-                  <select id="metaLocale">
-                    <option value="fa">فارسی (fa)</option>
-                    <option value="en">English (en)</option>
-                  </select>
-                </label>
-              </div>
-              <label>
-                <span>Approved External Embed Origins (comma-separated https:// origins, e.g. https://www.youtube-nocookie.com)</span>
-                <input id="metaOrigins" type="text" dir="ltr" placeholder="https://www.youtube-nocookie.com" />
-              </label>
-              <div class="action-row">
-                <button class="primary-btn" type="submit" data-i18n="saveSettings">Save Settings</button>
-                <span id="metaStatus" class="sub"></span>
-              </div>
-            </form>
-          </section>
+            </div>
+            <div class="row-gap">
+              <label class="check-row"><input id="pubSingleHtml" type="checkbox" /> Also export `--single-html`</label>
+              <label class="check-row"><input id="pubSyncRemote" type="checkbox" checked /> Upload &amp; update subscription remote</label>
+            </div>
+            <div>
+              <button class="primary-btn" type="submit" data-i18n="publishNow">🚀 Export &amp; Update Subscription</button>
+            </div>
+            <div id="subLinkBox" class="sub-link-box" hidden>
+              <strong>One-Click Oru Viewer Subscription Link:</strong>
+              <code id="subLinkCode" dir="ltr"></code>
+              <button id="copySubLinkBtn" class="ghost-btn" type="button">Copy Link</button>
+            </div>
+            <pre id="publishLog" class="log-pre" dir="ltr">Ready.</pre>
+          </form>
         </div>
-      </main>
+      </section>
+
+      <!-- MODE 4: SECURE MOBILE LAN COMPANION -->
+      <section id="mode-lan" class="mode-view scroll-mode">
+        <div class="center-panel">
+          <div class="card stack">
+            <h2 data-i18n="lanTitle">Mobile Editing over Local Network (LAN Companion)</h2>
+            <p class="muted" data-i18n="lanDesc">Keep Astro and your heavy book workspace safely on desktop while recording voice notes, attaching photos, and editing entries from your phone on the same Wi-Fi or hotspot. Protected by a cryptographic pairing token and HttpOnly session cookie.</p>
+            <div class="row-gap">
+              <button id="enableLanBtn" class="primary-btn" type="button">Enable Mobile LAN Access</button>
+              <button id="disableLanBtn" class="ghost-btn danger" type="button">Disable &amp; Revoke Sessions</button>
+            </div>
+            <div id="lanStatusBox" class="sub-link-box">
+              <div id="lanStatusText">Checking LAN status...</div>
+              <code id="lanPairUrl" dir="ltr" hidden></code>
+              <button id="copyLanUrlBtn" class="ghost-btn" type="button" hidden>Copy Pairing URL</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODE 5: BOOK SETTINGS -->
+      <section id="mode-settings" class="mode-view scroll-mode">
+        <div class="center-panel">
+          <form id="bookSettingsForm" class="card stack">
+            <h2>Book Metadata &amp; External Embeds</h2>
+            <label><span>Title</span><input id="setTitle" type="text" required /></label>
+            <label><span>Description</span><textarea id="setDesc" rows="2"></textarea></label>
+            <div class="row-2">
+              <label><span>Author</span><input id="setAuthor" type="text" /></label>
+              <label><span>Edition</span><input id="setEdition" type="text" dir="ltr" /></label>
+            </div>
+            <div class="row-2">
+              <label><span>Accent Color</span><input id="setAccent" type="color" /></label>
+              <label>
+                <span>Default Locale</span>
+                <select id="setLocale">
+                  <option value="fa">فارسی (fa)</option>
+                  <option value="en">English (en)</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              <span>Approved External Embed Origins (comma-separated https:// origins, e.g. https://www.youtube-nocookie.com)</span>
+              <input id="setOrigins" type="text" dir="ltr" placeholder="https://www.youtube-nocookie.com" />
+            </label>
+            <div class="row-gap">
+              <button class="primary-btn" type="submit">Save Book Settings</button>
+              <span id="settingsSavedMsg" class="sub"></span>
+            </div>
+          </form>
+        </div>
+      </section>
     </div>
+
+    <!-- NEW BOOK DIALOG -->
+    <dialog id="newBookDialog" class="modal-dlg">
+      <form id="newBookForm" class="stack">
+        <h3>Create New Interactive Book</h3>
+        <input id="nbTitle" type="text" required placeholder="Book Title / عنوان کتابچه" />
+        <input id="nbSlug" type="text" dir="ltr" placeholder="folder-slug (optional)" />
+        <input id="nbAuthor" type="text" placeholder="Author / نویسنده" />
+        <select id="nbLocale">
+          <option value="fa">فارسی (RTL)</option>
+          <option value="en">English (LTR)</option>
+        </select>
+        <div class="row-gap">
+          <button id="cancelNewBook" class="ghost-btn" type="button">Cancel</button>
+          <button class="primary-btn" type="submit">Create Book</button>
+        </div>
+      </form>
+    </dialog>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>

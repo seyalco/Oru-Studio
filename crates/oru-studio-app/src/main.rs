@@ -1,27 +1,36 @@
-//! Standalone Desktop Studio executable (`oru-studio`) serving an embedded Studio UI on
-//! `127.0.0.1:3350` over a managed local workspace (`~/OruBooks/`), powered by `oru-maker-core`.
+//! Oru Studio — Standalone Messenger-Style Personal Wiki, Voice/Media Notebook, Built-in Oru
+//! Viewer, Subscription Publisher (`rclone` / local folder), and Secure Mobile LAN Companion.
 
+mod lan;
+mod publish;
 mod renderer;
 mod workspace;
 
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
-use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use clap::Parser;
-use oru_maker_core::{
-    feed_update, pack_astro_project, pack_dist_directory, FeedUpdateOptions, PackOptions,
+use lan::LanAuthState;
+use oru_format::{
+    build_book_csp, inject_guest_bridge_html, parse_http_range_header, resolve_site_path,
+    OruArchive,
 };
+use publish::{export_and_publish, PublishRequest};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::RwLock;
 use workspace::{
-    create_book, delete_chapter, delete_media, delete_note, list_books, load_book, save_book_meta,
-    save_chapter, save_media, save_note, ChapterDoc, NoteDoc, StudioBookMeta,
+    append_message, create_book, delete_entry, delete_media, delete_message, export_ai_context,
+    list_books, load_book, sanitize_media_filename, sanitize_slug, save_book_meta, save_entry,
+    save_media, toggle_entry_pin, update_message, EntryDoc, StudioBookMeta,
 };
 
 const STUDIO_HTML: &str = include_str!("../../../ui/index.html");
@@ -32,24 +41,36 @@ const STUDIO_JS: &str = include_str!("../../../ui/app.js");
 #[command(
     name = "oru-studio",
     version,
-    about = "Oru Studio — Zero-friction standalone desktop authoring studio for .oru interactive books."
+    about = "Oru Studio — Messenger-style personal wiki, voice notebook, built-in Oru Viewer, and .oru subscription publisher."
 )]
 struct Cli {
     /// Managed workspace directory holding book folders (defaults to ~/OruBooks).
     #[arg(long)]
     workspace: Option<PathBuf>,
 
-    /// Loopback bind port (default 3350).
+    /// Loopback bind port for desktop access (default 3350).
     #[arg(long, default_value_t = 3350)]
     port: u16,
+
+    /// Optional LAN bind port for mobile phone companion access (default 3351, disabled until toggled or --lan).
+    #[arg(long, default_value_t = 3351)]
+    lan_port: u16,
+
+    /// Enable token-gated Mobile LAN Access immediately on startup.
+    #[arg(long)]
+    lan: bool,
 }
 
 #[derive(Clone)]
 struct StudioState {
     workspace_dir: Arc<PathBuf>,
+    lan: Arc<LanAuthState>,
+    lan_server_handle: Arc<RwLock<Option<tokio::task::AbortHandle>>>,
+    /// Ephemeral preview KV store for the built-in Oru Viewer (`book_slug -> key -> value`).
+    viewer_kv: Arc<RwLock<HashMap<String, HashMap<String, serde_json::Value>>>>,
 }
 
-fn build_router(state: StudioState) -> Router {
+fn build_app_router(state: StudioState) -> Router {
     Router::new()
         .route("/", get(serve_html))
         .route("/styles.css", get(serve_css))
@@ -58,19 +79,92 @@ fn build_router(state: StudioState) -> Router {
         .route("/api/books", get(api_list_books).post(api_create_book))
         .route("/api/books/{slug}", get(api_get_book))
         .route("/api/books/{slug}/meta", put(api_save_meta))
-        .route("/api/books/{slug}/chapters", post(api_save_chapter))
-        .route("/api/books/{slug}/chapters/{ch}", delete(api_delete_chapter))
-        .route("/api/books/{slug}/notes", post(api_save_note))
-        .route("/api/books/{slug}/notes/{id}", delete(api_delete_note))
+        .route("/api/books/{slug}/entries", post(api_save_entry))
+        .route("/api/books/{slug}/entries/{entry}", delete(api_delete_entry))
+        .route("/api/books/{slug}/entries/{entry}/pin", post(api_toggle_pin))
+        .route("/api/books/{slug}/entries/{entry}/messages", post(api_append_message))
+        .route(
+            "/api/books/{slug}/entries/{entry}/messages/{msg_id}",
+            put(api_update_message).delete(api_delete_message),
+        )
+        .route("/api/books/{slug}/ai-export", get(api_ai_export))
         .route(
             "/api/books/{slug}/media",
             post(api_upload_media).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .route("/api/books/{slug}/media/{filename}", delete(api_delete_media))
-        .route("/api/books/{slug}/render-preview", post(api_render_preview))
-        .route("/api/books/{slug}/export", post(api_export_book))
-        .route("/preview/{slug}/{*path}", get(serve_preview_file))
+        .route("/media/{slug}/{filename}", get(serve_raw_media))
+        .route("/api/books/{slug}/publish", post(api_publish_book))
+        .route("/api/books/{slug}/build-viewer", post(api_build_for_viewer))
+        .route("/api/viewer/{slug}/manifest", get(api_viewer_manifest))
+        .route(
+            "/api/viewer/{slug}/kv/{key}",
+            get(api_viewer_get_kv)
+                .put(api_viewer_set_kv)
+                .delete(api_viewer_delete_kv),
+        )
+        .route("/viewer/{slug}/{*path}", get(serve_built_oru_entry))
+        .route("/api/lan/status", get(api_lan_status))
+        .route("/api/lan/enable", post(api_lan_enable))
+        .route("/api/lan/disable", post(api_lan_disable))
         .with_state(state)
+}
+
+fn build_lan_router(state: StudioState) -> Router {
+    let auth_state = state.clone();
+    build_app_router(state).layer(middleware::from_fn_with_state(auth_state, lan_auth_gate))
+}
+
+async fn lan_auth_gate(
+    State(state): State<StudioState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !state.lan.is_enabled() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "LAN access disabled").into_response();
+    }
+
+    // Never allow LAN clients to disable/toggle LAN host control endpoints.
+    if req.uri().path().starts_with("/api/lan/") {
+        return (
+            StatusCode::FORBIDDEN,
+            "LAN settings can only be changed on the desktop host",
+        )
+            .into_response();
+    }
+
+    // Check pairing query parameter (?pair=<token>)
+    if let Some(query) = req.uri().query() {
+        for part in query.split('&') {
+            if let Some(tok) = part.strip_prefix("pair=") {
+                if let Some(session) = state.lan.exchange_pair_token(tok) {
+                    let mut resp = Redirect::to("/").into_response();
+                    let cookie = format!("oru_lan_sess={session}; Path=/; HttpOnly; SameSite=Lax");
+                    if let Ok(val) = HeaderValue::from_str(&cookie) {
+                        resp.headers_mut().insert(header::SET_COOKIE, val);
+                    }
+                    return resp;
+                }
+            }
+        }
+    }
+
+    // Verify HttpOnly session cookie
+    if let Some(cookie_hdr) = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for pair in cookie_hdr.split(';') {
+            if let Some(sess) = pair.trim().strip_prefix("oru_lan_sess=") {
+                if state.lan.is_valid_session(sess) {
+                    return next.run(req).await;
+                }
+            }
+        }
+    }
+
+    (
+        StatusCode::UNAUTHORIZED,
+        "Oru Studio Mobile LAN Access requires the pairing URL from your desktop Studio.",
+    )
+        .into_response()
 }
 
 async fn serve_html() -> impl IntoResponse {
@@ -92,13 +186,18 @@ async fn api_workspace_info(State(st): State<StudioState>) -> impl IntoResponse 
     Json(json!({
         "workspace_dir": st.workspace_dir.as_ref(),
         "version": env!("CARGO_PKG_VERSION"),
+        "lan": st.lan.status(),
     }))
 }
 
 async fn api_list_books(State(st): State<StudioState>) -> Response {
     match list_books(&st.workspace_dir) {
         Ok(books) => (StatusCode::OK, Json(books)).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -122,7 +221,11 @@ async fn api_create_book(
         body.default_locale.as_deref(),
     ) {
         Ok(book) => (StatusCode::CREATED, Json(book)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -132,7 +235,11 @@ async fn api_get_book(
 ) -> Response {
     match load_book(&st.workspace_dir, &slug) {
         Ok(book) => (StatusCode::OK, Json(book)).into_response(),
-        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -144,49 +251,148 @@ async fn api_save_meta(
     meta.slug = slug;
     match save_book_meta(&st.workspace_dir, &meta) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
-async fn api_save_chapter(
+async fn api_save_entry(
     State(st): State<StudioState>,
     AxumPath(slug): AxumPath<String>,
-    Json(ch): Json<ChapterDoc>,
+    Json(entry): Json<EntryDoc>,
 ) -> Response {
-    match save_chapter(&st.workspace_dir, &slug, &ch) {
+    match save_entry(&st.workspace_dir, &slug, &entry) {
         Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
-async fn api_delete_chapter(
+async fn api_delete_entry(
     State(st): State<StudioState>,
-    AxumPath((slug, ch)): AxumPath<(String, String)>,
+    AxumPath((slug, entry)): AxumPath<(String, String)>,
 ) -> Response {
-    match delete_chapter(&st.workspace_dir, &slug, &ch) {
+    match delete_entry(&st.workspace_dir, &slug, &entry) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
-async fn api_save_note(
+async fn api_toggle_pin(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry)): AxumPath<(String, String)>,
+) -> Response {
+    match toggle_entry_pin(&st.workspace_dir, &slug, &entry) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AppendMessageBody {
+    #[serde(default = "default_text_kind")]
+    kind: String,
+    #[serde(default)]
+    body: String,
+    media_url: Option<String>,
+    media_name: Option<String>,
+}
+
+fn default_text_kind() -> String {
+    "text".to_string()
+}
+
+async fn api_append_message(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry)): AxumPath<(String, String)>,
+    Json(req): Json<AppendMessageBody>,
+) -> Response {
+    match append_message(
+        &st.workspace_dir,
+        &slug,
+        &entry,
+        req.kind,
+        req.body,
+        req.media_url,
+        req.media_name,
+    ) {
+        Ok(doc) => (StatusCode::CREATED, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateMessageBody {
+    body: String,
+}
+
+async fn api_update_message(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
+    Json(req): Json<UpdateMessageBody>,
+) -> Response {
+    match update_message(&st.workspace_dir, &slug, &entry, &msg_id, req.body) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_message(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
+) -> Response {
+    match delete_message(&st.workspace_dir, &slug, &entry, &msg_id) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AiExportQuery {
+    entry: Option<String>,
+}
+
+async fn api_ai_export(
     State(st): State<StudioState>,
     AxumPath(slug): AxumPath<String>,
-    Json(note): Json<NoteDoc>,
+    Query(q): Query<AiExportQuery>,
 ) -> Response {
-    match save_note(&st.workspace_dir, &slug, &note) {
-        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-async fn api_delete_note(
-    State(st): State<StudioState>,
-    AxumPath((slug, id)): AxumPath<(String, String)>,
-) -> Response {
-    match delete_note(&st.workspace_dir, &slug, &id) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    match load_book(&st.workspace_dir, &slug) {
+        Ok(book) => {
+            let md = export_ai_context(&book, q.entry.as_deref());
+            ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], md).into_response()
+        }
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -213,7 +419,11 @@ async fn api_upload_media(
     };
     match save_media(&st.workspace_dir, &slug, &body.filename, &bytes) {
         Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -223,150 +433,253 @@ async fn api_delete_media(
 ) -> Response {
     match delete_media(&st.workspace_dir, &slug, &filename) {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
-async fn api_render_preview(
+async fn serve_raw_media(
+    State(st): State<StudioState>,
+    AxumPath((slug, filename)): AxumPath<(String, String)>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    let Ok(file) = sanitize_media_filename(&filename) else {
+        return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
+    };
+    let path = st.workspace_dir.join(&slug).join("public/media").join(&file);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mime = oru_format::mime_for_path(&file);
+            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "media not found").into_response(),
+    }
+}
+
+async fn api_publish_book(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(req): Json<PublishRequest>,
+) -> Response {
+    match export_and_publish(&st.workspace_dir, &slug, &req) {
+        Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// Builds the live `.oru` archive locally (without bumping edition or remote sync) so the
+/// built-in `Oru-Viewer` pane streams the exact compiled `.oru` archive immediately!
+async fn api_build_for_viewer(
     State(st): State<StudioState>,
     AxumPath(slug): AxumPath<String>,
 ) -> Response {
-    let book = match load_book(&st.workspace_dir, &slug) {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    let req = PublishRequest {
+        mode: "instant".to_string(),
+        single_html: false,
+        sync_remote: false,
+        changelog: None,
     };
-    match renderer::render_instant_dist(&book) {
-        Ok(_) => (
+    match export_and_publish(&st.workspace_dir, &slug, &req) {
+        Ok(outcome) => (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
-                "preview_url": format!("/preview/{}/{}/index.html", book.meta.slug, book.meta.default_locale),
+                "entry": outcome.pack.audit.manifest.entry,
+                "manifest": outcome.pack.audit.manifest,
+                "sha256": outcome.pack.sha256,
+                "size_bytes": outcome.pack.size_bytes,
             })),
         )
             .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
+}
+
+async fn api_viewer_manifest(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    let oru_path = st
+        .workspace_dir
+        .join(&slug)
+        .join("out")
+        .join(format!("{slug}.oru"));
+    match OruArchive::open(&oru_path) {
+        Ok(arc) => (StatusCode::OK, Json(arc.manifest().clone())).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_viewer_get_kv(
+    State(st): State<StudioState>,
+    AxumPath((slug, key)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let g = st.viewer_kv.read().await;
+    let val = g.get(&slug).and_then(|m| m.get(&key)).cloned();
+    Json(json!({ "value": val }))
 }
 
 #[derive(Deserialize)]
-struct ExportBody {
-    /// `"instant"` (zero-Node built-in base renderer) or `"astro"` (full `astro build`).
-    #[serde(default = "default_mode")]
-    mode: String,
-    #[serde(default)]
-    single_html: bool,
-    feed_download_url: Option<String>,
-    changelog: Option<String>,
+struct KvVal {
+    value: serde_json::Value,
 }
 
-fn default_mode() -> String {
-    "instant".to_string()
-}
-
-async fn api_export_book(
+async fn api_viewer_set_kv(
     State(st): State<StudioState>,
-    AxumPath(slug): AxumPath<String>,
-    Json(body): Json<ExportBody>,
-) -> Response {
-    let book = match load_book(&st.workspace_dir, &slug) {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
-    };
-
-    let out_dir = book.path.join("out");
-    let _ = std::fs::create_dir_all(&out_dir);
-    let output_oru = out_dir.join(format!("{}.oru", book.meta.slug));
-    let single_html_out = body
-        .single_html
-        .then(|| out_dir.join(format!("{}.html", book.meta.slug)));
-
-    let pack_opts = PackOptions {
-        project_dir: book.path.clone(),
-        output_oru: output_oru.clone(),
-        skip_build: body.mode != "astro",
-        single_html_out,
-        allow_origins: book.meta.allowed_origins.clone(),
-        deterministic_timestamp: None,
-    };
-
-    let pack_res = if body.mode == "astro" {
-        pack_astro_project(&pack_opts)
-    } else {
-        match renderer::render_instant_dist(&book) {
-            Ok(dist_dir) => pack_dist_directory(&book.path, &dist_dir, &pack_opts),
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-                    .into_response()
-            }
-        }
-    };
-
-    let pack_res = match pack_res {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response()
-        }
-    };
-
-    let mut feed_path_out: Option<PathBuf> = None;
-    if let Some(url) = body.feed_download_url.filter(|u| !u.trim().is_empty()) {
-        let feed_path = out_dir.join("oru-feed.json");
-        if let Err(e) = feed_update(&FeedUpdateOptions {
-            feed_path: feed_path.clone(),
-            oru_path: output_oru,
-            download_url: url,
-            changelog: body.changelog,
-            force: true,
-        }) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("packaged .oru succeeded, but feed update failed: {e}") })),
-            )
-                .into_response();
-        }
-        feed_path_out = Some(feed_path);
-    }
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "pack": pack_res,
-            "feed_path": feed_path_out,
-        })),
-    )
-        .into_response()
+    AxumPath((slug, key)): AxumPath<(String, String)>,
+    Json(body): Json<KvVal>,
+) -> impl IntoResponse {
+    let mut g = st.viewer_kv.write().await;
+    g.entry(slug).or_default().insert(key, body.value);
+    Json(json!({ "ok": true }))
 }
 
-async fn serve_preview_file(
+async fn api_viewer_delete_kv(
+    State(st): State<StudioState>,
+    AxumPath((slug, key)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let mut g = st.viewer_kv.write().await;
+    if let Some(m) = g.get_mut(&slug) {
+        m.remove(&key);
+    }
+    Json(json!({ "ok": true }))
+}
+
+/// Built-in Oru Viewer zero-extract `.oru` streamer (`HTTP 206` Range + strict CSP + `window.oru` bridge).
+async fn serve_built_oru_entry(
     State(st): State<StudioState>,
     AxumPath((slug, req_path)): AxumPath<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
-    let Ok(slug) = workspace::sanitize_slug(&slug) else {
+    let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
-    if req_path.contains("..") || req_path.contains('\\') {
-        return (StatusCode::BAD_REQUEST, "unsafe path").into_response();
-    }
-    let dist_file = st.workspace_dir.join(&slug).join("dist").join(&req_path);
-    let target = if dist_file.is_file() {
-        dist_file
-    } else {
-        dist_file.join("index.html")
+    let oru_path = st
+        .workspace_dir
+        .join(&slug)
+        .join("out")
+        .join(format!("{slug}.oru"));
+    let Ok(archive) = OruArchive::open(&oru_path) else {
+        return (StatusCode::NOT_FOUND, "book .oru not built yet").into_response();
     };
-    match std::fs::read(&target) {
-        Ok(bytes) => {
-            let mime = oru_format::mime_for_path(&target.to_string_lossy());
-            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+
+    let lookup_path = if archive.manifest().cover.as_deref() == Some(req_path.as_str()) {
+        req_path.clone()
+    } else {
+        match resolve_site_path(&req_path) {
+            Ok(p) => p,
+            Err(_) => return (StatusCode::BAD_REQUEST, "unsafe path").into_response(),
         }
-        Err(_) => (StatusCode::NOT_FOUND, "preview file not built yet").into_response(),
+    };
+
+    let Some(meta) = archive.lookup(&lookup_path) else {
+        return (StatusCode::NOT_FOUND, "entry not found inside .oru").into_response();
+    };
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Ok((start, end)) = parse_http_range_header(range_val, meta.uncompressed_size) {
+            if let Ok(slice) = archive.read_range(&meta.path, start, Some(end)) {
+                let mut h = HeaderMap::new();
+                h.insert(header::CONTENT_TYPE, HeaderValue::from_static(slice.mime_type));
+                h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                h.insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!(
+                        "bytes {}-{}/{}",
+                        slice.start, slice.end_inclusive, slice.total_size
+                    ))
+                    .unwrap(),
+                );
+                h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+                return (StatusCode::PARTIAL_CONTENT, h, slice.bytes).into_response();
+            }
+        }
+        return (StatusCode::RANGE_NOT_SATISFIABLE, "invalid range").into_response();
     }
+
+    let Ok(payload) = archive.read_entry(&meta.path) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "archive read error").into_response();
+    };
+
+    let mut h = HeaderMap::new();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(payload.mime_type));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+
+    if payload.mime_type.starts_with("text/html") {
+        let csp = build_book_csp(archive.manifest(), true);
+        if let Ok(val) = HeaderValue::from_str(&csp) {
+            h.insert(header::CONTENT_SECURITY_POLICY, val);
+        }
+        let html = inject_guest_bridge_html(
+            &String::from_utf8_lossy(&payload.bytes),
+            "system",
+            false,
+            100,
+        );
+        return (StatusCode::OK, h, html).into_response();
+    }
+
+    (StatusCode::OK, h, payload.bytes).into_response()
+}
+
+async fn api_lan_status(State(st): State<StudioState>) -> impl IntoResponse {
+    Json(st.lan.status())
+}
+
+async fn api_lan_enable(State(st): State<StudioState>) -> Response {
+    let status = st.lan.enable();
+    let mut handle_guard = st.lan_server_handle.write().await;
+    if handle_guard.is_none() {
+        let addr = SocketAddr::from(([0, 0, 0, 0], status.port));
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => {
+                let lan_router = build_lan_router(st.clone());
+                let jh = tokio::spawn(async move {
+                    let _ = axum::serve(listener, lan_router).await;
+                });
+                *handle_guard = Some(jh.abort_handle());
+            }
+            Err(e) => {
+                st.lan.disable();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("failed to bind LAN port {}: {e}", status.port) })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    (StatusCode::OK, Json(status)).into_response()
+}
+
+async fn api_lan_disable(State(st): State<StudioState>) -> impl IntoResponse {
+    let status = st.lan.disable();
+    let mut handle_guard = st.lan_server_handle.write().await;
+    if let Some(h) = handle_guard.take() {
+        h.abort();
+    }
+    Json(status)
 }
 
 #[tokio::main]
@@ -381,43 +694,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = StudioState {
         workspace_dir: Arc::new(workspace_dir.clone()),
+        lan: Arc::new(LanAuthState::new(cli.lan_port)),
+        lan_server_handle: Arc::new(RwLock::new(None)),
+        viewer_kv: Arc::new(RwLock::new(HashMap::new())),
     };
+
+    if cli.lan {
+        let lan_status = state.lan.enable();
+        let lan_addr = SocketAddr::from(([0, 0, 0, 0], cli.lan_port));
+        let lan_listener = tokio::net::TcpListener::bind(lan_addr).await?;
+        let lan_router = build_lan_router(state.clone());
+        let jh = tokio::spawn(async move {
+            let _ = axum::serve(lan_listener, lan_router).await;
+        });
+        *state.lan_server_handle.write().await = Some(jh.abort_handle());
+        if let Some(url) = lan_status.pair_url {
+            println!("Mobile LAN Pairing URL: {url}");
+        }
+    }
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Oru Studio running at http://{addr}");
     println!("Managed workspace: {}", workspace_dir.display());
-    axum::serve(listener, build_router(state)).await?;
+    axum::serve(listener, build_app_router(state)).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oru_format::OruArchive;
     use tempfile::TempDir;
 
     #[tokio::test]
-    async fn studio_end_to_end_create_upload_media_and_export_oru() {
+    async fn messenger_notebook_builtin_viewer_subscription_sync_and_lan_auth_e2e() {
         let dir = TempDir::new().unwrap();
+        let publish_target = dir.path().join("published-feed-dir");
         let state = StudioState {
-            workspace_dir: Arc::new(dir.path().to_path_buf()),
+            workspace_dir: Arc::new(dir.path().join("workspace")),
+            lan: Arc::new(LanAuthState::new(0)),
+            lan_server_handle: Arc::new(RwLock::new(None)),
+            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
         };
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let lan_state = state.clone();
         tokio::spawn(async move {
-            axum::serve(listener, build_router(state)).await.unwrap();
+            axum::serve(listener, build_app_router(state)).await.unwrap();
         });
 
         let client = reqwest::Client::new();
 
-        // 1. Create a bilingual personal book.
+        // 1. Create a bilingual personal messenger-style notebook.
         let created: serde_json::Value = client
             .post(format!("http://{addr}/api/books"))
             .json(&json!({
-                "title": "دفترچه شخصی من",
-                "slug": "my-archive",
+                "title": "دفتر ثبت وقایع و پروژه‌ها",
+                "slug": "personal-wiki",
                 "author": "Seyal",
                 "default_locale": "fa"
             }))
@@ -427,15 +761,15 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(created["meta"]["slug"], "my-archive");
+        assert_eq!(created["meta"]["slug"], "personal-wiki");
 
-        // 2. Upload local voice memo (.opus) and image (.webp) into Local Media Vault (no R2!).
+        // 2. Upload voice memo + append captioned voice message + rich Callout & WikiLink into pinned entry.
         let b64 = base64::engine::general_purpose::STANDARD;
         client
-            .post(format!("http://{addr}/api/books/my-archive/media"))
+            .post(format!("http://{addr}/api/books/personal-wiki/media"))
             .json(&json!({
-                "filename": "voice-intro.opus",
-                "bytes_base64": b64.encode(b"OggS-fake-opus-voice-note")
+                "filename": "idea-voice.opus",
+                "bytes_base64": b64.encode(b"0123456789OggS-VOICE-DATA")
             }))
             .send()
             .await
@@ -444,10 +778,14 @@ mod tests {
             .unwrap();
 
         client
-            .post(format!("http://{addr}/api/books/my-archive/media"))
+            .post(format!(
+                "http://{addr}/api/books/personal-wiki/entries/journal-start/messages"
+            ))
             .json(&json!({
-                "filename": "diagram.webp",
-                "bytes_base64": b64.encode(b"RIFF0000WEBPVP8 ")
+                "kind": "voice",
+                "body": "کپشن ویس: توضیح معماری سابسکرایب و اتصال به [[english-notes|یادداشت انگلیسی]]",
+                "media_url": "media/idea-voice.opus",
+                "media_name": "idea-voice.opus"
             }))
             .send()
             .await
@@ -455,31 +793,30 @@ mod tests {
             .error_for_status()
             .unwrap();
 
-        // 3. Save a Persian chapter referencing the local voice & image.
+        // 3. Configure subscription URL + local_folder publish sync (V2Ray-style feed update).
+        let mut meta: StudioBookMeta = serde_json::from_value(created["meta"].clone()).unwrap();
+        meta.publish.public_base_url = "https://books.example.org/personal".into();
+        meta.publish.transport = "local_folder".into();
+        meta.publish.local_target_dir = publish_target.to_string_lossy().to_string();
+        meta.publish.auto_bump_edition = true;
+
         client
-            .post(format!("http://{addr}/api/books/my-archive/chapters"))
-            .json(&json!({
-                "slug": "lesson-2",
-                "title": "فصل ۲: صدا و تصویر آفلاین",
-                "locale": "fa",
-                "order": 2,
-                "body": "این یک ویس محلی است:\n\n![توضیح صوتی](media/voice-intro.opus)\n\n![نمودار](media/diagram.webp)",
-                "updated_at": ""
-            }))
+            .put(format!("http://{addr}/api/books/personal-wiki/meta"))
+            .json(&meta)
             .send()
             .await
             .unwrap()
             .error_for_status()
             .unwrap();
 
-        // 4. Export deterministic .oru + single-HTML + oru-feed.json via oru-maker-core!
-        let exported: serde_json::Value = client
-            .post(format!("http://{addr}/api/books/my-archive/export"))
+        // 4. One-click Export & Publish Subscription!
+        let pub_res: serde_json::Value = client
+            .post(format!("http://{addr}/api/books/personal-wiki/publish"))
             .json(&json!({
                 "mode": "instant",
                 "single_html": true,
-                "feed_download_url": "https://example.org/my-archive.oru",
-                "changelog": "Added voice note and diagram"
+                "sync_remote": true,
+                "changelog": "Added captioned voice memo"
             }))
             .send()
             .await
@@ -488,16 +825,104 @@ mod tests {
             .await
             .unwrap();
 
-        let oru_path = PathBuf::from(exported["pack"]["output_oru"].as_str().unwrap());
-        let arc = OruArchive::open(&oru_path).unwrap();
-        assert_eq!(arc.manifest().id, "org.oru.studio.my-archive");
-        assert!(arc.entries().get("site/media/voice-intro.opus").unwrap().is_stored);
-        assert!(arc.entries().get("site/media/diagram.webp").unwrap().is_stored);
-        assert!(!arc.entries().get("site/fa/lesson-2/index.html").unwrap().is_stored);
+        assert_eq!(pub_res["edition"], "0.1.1");
+        assert!(publish_target.join("personal-wiki.oru").is_file());
+        assert!(publish_target.join("oru-feed.json").is_file());
+        assert!(pub_res["subscribe_link"]
+            .as_str()
+            .unwrap()
+            .starts_with("oru://subscribe?url="));
 
-        let html = String::from_utf8(arc.read_entry("site/fa/lesson-2/index.html").unwrap().bytes).unwrap();
-        assert!(html.contains("<audio controls"));
-        assert!(html.contains("../../media/voice-intro.opus"));
-        assert!(html.contains("<img src=\"../../media/diagram.webp\""));
+        // 5. Verify Built-in Oru Viewer streams the exact .oru archive with CSP, window.oru, and HTTP 206!
+        let v_html = client
+            .get(format!(
+                "http://{addr}/viewer/personal-wiki/site/fa/journal-start/index.html"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(v_html.status(), StatusCode::OK);
+        assert!(v_html.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+        let html_body = v_html.text().await.unwrap();
+        assert!(html_body.contains("Object.defineProperty(window, 'oru'"));
+        assert!(html_body.contains("<audio controls"));
+        assert!(html_body.contains("oru-callout"));
+
+        let v_range = client
+            .get(format!(
+                "http://{addr}/viewer/personal-wiki/site/media/idea-voice.opus"
+            ))
+            .header(header::RANGE, "bytes=10-19")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(v_range.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(v_range.bytes().await.unwrap().as_ref(), b"OggS-VOICE");
+
+        // 6. Verify AI-ready Markdown export includes caption + media path cleanly.
+        let ai_md = client
+            .get(format!(
+                "http://{addr}/api/books/personal-wiki/ai-export?entry=journal-start"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(ai_md.contains("![idea-voice.opus](media/idea-voice.opus)"));
+        assert!(ai_md.contains("کپشن ویس"));
+
+        // 7. Verify Mobile LAN Auth Guard blocks unauthenticated requests (401) and accepts paired sessions!
+        let lan_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan_addr = lan_listener.local_addr().unwrap();
+        let lan_status = lan_state.lan.enable();
+        let token = lan_status
+            .pair_url
+            .as_deref()
+            .and_then(|u| u.split("pair=").nth(1))
+            .unwrap()
+            .to_string();
+        tokio::spawn(async move {
+            axum::serve(lan_listener, build_lan_router(lan_state))
+                .await
+                .unwrap();
+        });
+
+        let unauth = client
+            .get(format!("http://{lan_addr}/api/books"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let no_redir = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let pair_resp = no_redir
+            .get(format!("http://{lan_addr}/?pair={token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), StatusCode::SEE_OTHER);
+        let set_cookie = pair_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let authed = client
+            .get(format!("http://{lan_addr}/api/books"))
+            .header(header::COOKIE, set_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(authed.status(), StatusCode::OK);
     }
 }
