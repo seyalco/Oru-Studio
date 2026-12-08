@@ -65,10 +65,29 @@
 
             <div id="chatActive" class="chat-active" hidden>
               <header class="chat-header">
-                <div>
+                <div class="chat-header-title">
                   <strong id="activeEntryTitle"></strong>
                   <div class="sub" id="activeEntryMeta"></div>
                 </div>
+
+                <!-- TWO-MODE AUTHORING SWITCH: INSTANT EDITING vs TEXT-MAKER -->
+                <div class="edit-mode-switch" role="group" aria-label="Editing Mode">
+                  <button
+                    id="instantModeBtn"
+                    class="seg-btn active"
+                    type="button"
+                    data-edit-mode="instant"
+                    title="Fast messenger-style add, inline edit, and delete"
+                  >⚡ Instant</button>
+                  <button
+                    id="textMakerModeBtn"
+                    class="seg-btn"
+                    type="button"
+                    data-edit-mode="textmaker"
+                    title="Click any message to add rich interactive MDX components"
+                  >✨ Text-Maker</button>
+                </div>
+
                 <div class="chat-header-actions">
                   <button id="pinEntryBtn" class="ghost-btn" type="button" title="Pin / Unpin">📌</button>
                   <button id="copyAiBtn" class="ghost-btn" type="button" data-i18n="copyAi">Copy for AI</button>
@@ -77,45 +96,120 @@
                 </div>
               </header>
 
-              <div id="messageStream" class="message-stream"></div>
+              <!-- WORKSPACE BODY: MESSAGE STREAM + OPTIONAL DOCKED TEXT-MAKER MDX STUDIO -->
+              <div id="chatWorkspace" class="chat-workspace">
+                <div class="chat-stream-col">
+                  <div id="tmHintBanner" class="tm-hint-banner" hidden>
+                    <span>✨ <strong>Text-Maker Mode</strong> — Click any message below to enhance it with MDX components.</span>
+                    <button id="tmNewMsgBtn" class="chip-btn" type="button">+ New Message</button>
+                  </div>
 
-              <!-- RICH COMPONENT PALETTE (INSPIRED BY TEXT-MAKER) -->
-              <div id="componentBar" class="component-bar" hidden>
-                <button type="button" class="chip-btn" data-tpl="callout">💡 Callout</button>
-                <button type="button" class="chip-btn" data-tpl="quote">❝ Quote</button>
-                <button type="button" class="chip-btn" data-tpl="quiz">✅ Quiz</button>
-                <button type="button" class="chip-btn" data-tpl="spoiler">🫣 Spoiler</button>
-                <button type="button" class="chip-btn" data-tpl="code">⌨️ Code</button>
-                <button type="button" class="chip-btn" data-tpl="table">📊 Table</button>
-                <button type="button" class="chip-btn" data-tpl="wiki">🔗 Wiki Link</button>
-                <button type="button" class="chip-btn" data-tpl="embed">▶️ YouTube / Embed</button>
-              </div>
+                  <div id="messageStream" class="message-stream"></div>
 
-              <!-- PENDING VOICE / MEDIA ATTACHMENT PREVIEW -->
-              <div id="pendingAttachment" class="pending-bar" hidden>
-                <span id="pendingLabel"></span>
-                <button id="clearPendingBtn" class="ghost-btn danger" type="button">✕</button>
-              </div>
+                  <!-- PENDING VOICE / MEDIA ATTACHMENT PREVIEW -->
+                  <div id="pendingAttachment" class="pending-bar" hidden>
+                    <span id="pendingLabel"></span>
+                    <button id="clearPendingBtn" class="ghost-btn danger" type="button">✕</button>
+                  </div>
 
-              <!-- BOTTOM MESSENGER COMPOSER -->
-              <form id="composerForm" class="composer-bar">
-                <div class="composer-tools">
-                  <button id="recordVoiceBtn" class="icon-btn" type="button" title="Record Voice Note (with caption)">🎙️</button>
-                  <label class="icon-btn" for="mobileVoiceCapture" title="Capture Voice (Mobile LAN fallback)">🎤</label>
-                  <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
-                  <label class="icon-btn" for="attachMediaInput" title="Attach Photo / Video / File">📎</label>
-                  <input id="attachMediaInput" type="file" hidden />
-                  <button id="toggleCompBtn" class="icon-btn" type="button" title="Rich Publishing Components (Callout, Quiz, Quote...)">✨</button>
+                  <!-- BOTTOM MESSENGER COMPOSER (INSTANT EDITING FLOW) -->
+                  <form id="composerForm" class="composer-bar">
+                    <div class="composer-tools">
+                      <button id="recordVoiceBtn" class="icon-btn" type="button" title="Record Voice Note (with caption)">🎙️</button>
+                      <label class="icon-btn" for="mobileVoiceCapture" title="Capture Voice (Mobile LAN fallback)">🎤</label>
+                      <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
+                      <label class="icon-btn" for="attachMediaInput" title="Attach Photo / Video / File">📎</label>
+                      <input id="attachMediaInput" type="file" hidden />
+                    </div>
+
+                    <textarea
+                      id="composerInput"
+                      rows="1"
+                      placeholder="Write a message or voice caption... (Enter to send, Shift+Enter for newline)"
+                    ></textarea>
+
+                    <button class="primary-btn send-btn" type="submit" data-i18n="send">Send</button>
+                  </form>
                 </div>
 
-                <textarea
-                  id="composerInput"
-                  rows="2"
-                  placeholder="Write a note or add a caption for your voice memo / attachment... (Ctrl+Enter to send)"
-                ></textarea>
+                <!-- TEXT-MAKER MDX COMPONENT STUDIO DRAWER -->
+                <aside id="textMakerPane" class="textmaker-pane" hidden>
+                  <header class="tm-header">
+                    <div class="tm-title-group">
+                      <strong>✨ Text-Maker</strong>
+                      <span id="tmMsgBadge" class="sub">Select a message</span>
+                      <span id="tmDirtyDot" class="dirty-dot" hidden title="Unsaved changes">●</span>
+                    </div>
+                    <div class="row-gap">
+                      <button id="tmPrevBtn" class="ghost-btn compact-btn" type="button" title="Previous message">←</button>
+                      <button id="tmNextBtn" class="ghost-btn compact-btn" type="button" title="Next message">→</button>
+                      <div class="tm-view-switch" role="group" aria-label="Text-Maker View">
+                        <button type="button" class="seg-btn active" data-tm-view="split">Split</button>
+                        <button type="button" class="seg-btn" data-tm-view="write">MDX</button>
+                        <button type="button" class="seg-btn" data-tm-view="preview">Preview</button>
+                      </div>
+                      <button id="tmSaveBtn" class="primary-btn compact-btn" type="button" title="Save message (Ctrl+S)">Save</button>
+                      <button id="tmCloseBtn" class="ghost-btn compact-btn" type="button" title="Return to Instant Editing">✕</button>
+                    </div>
+                  </header>
 
-                <button class="primary-btn send-btn" type="submit" data-i18n="send">Send</button>
-              </form>
+                  <div id="tmEmpty" class="empty-center">
+                    <p class="muted">Click any message on the left to enhance it with interactive MDX components, or create a new message.</p>
+                    <button id="tmEmptyNewBtn" class="primary-btn" type="button">+ New Rich Message</button>
+                  </div>
+
+                  <div id="tmBody" class="tm-body" hidden>
+                    <!-- CATEGORIZED MDX COMPONENT PALETTE -->
+                    <div class="tm-palette">
+                      <div class="tm-cat-bar" id="tmCatBar">
+                        <button type="button" class="cat-pill active" data-cat="all">All</button>
+                        <button type="button" class="cat-pill" data-cat="cards">Cards</button>
+                        <button type="button" class="cat-pill" data-cat="structure">Structure</button>
+                        <button type="button" class="cat-pill" data-cat="interactive">Interactive</button>
+                        <button type="button" class="cat-pill" data-cat="code">Code &amp; Media</button>
+                        <button type="button" class="cat-pill" data-cat="inline">Inline</button>
+                      </div>
+                      <div class="tm-comp-grid" id="tmCompGrid"></div>
+                    </div>
+
+                    <!-- VISUAL COMPONENT BUILDER FORM (APPEARS WHEN A COMPONENT IS PICKED) -->
+                    <form id="tmBuilder" class="tm-builder" hidden>
+                      <div class="tm-builder-head">
+                        <strong id="tmBuilderTitle"></strong>
+                        <button id="tmBuilderCancel" class="tiny-btn" type="button">✕</button>
+                      </div>
+                      <div id="tmBuilderFields" class="tm-builder-fields"></div>
+                      <div class="row-gap">
+                        <button class="primary-btn compact-btn" type="submit">Insert MDX Component</button>
+                        <button id="tmBuilderCancel2" class="ghost-btn compact-btn" type="button">Cancel</button>
+                      </div>
+                    </form>
+
+                    <!-- SPLIT MDX EDITOR + LIVE RENDERED PREVIEW -->
+                    <div id="tmSplit" class="tm-split view-split">
+                      <div class="tm-editor-col">
+                        <div class="tm-col-label">
+                          <span>MDX Source</span>
+                          <span class="sub">Select text to wrap · Ctrl+S to save</span>
+                        </div>
+                        <textarea
+                          id="tmEditor"
+                          class="tm-editor"
+                          spellcheck="false"
+                          placeholder="Write Markdown or insert rich MDX components above..."
+                        ></textarea>
+                      </div>
+                      <div class="tm-preview-col">
+                        <div class="tm-col-label">
+                          <span>Live Preview</span>
+                          <span class="sub">Interactive .oru output</span>
+                        </div>
+                        <div id="tmPreview" class="tm-preview rich-content"></div>
+                      </div>
+                    </div>
+                  </div>
+                </aside>
+              </div>
             </div>
           </div>
         </div>
@@ -298,6 +392,12 @@
         </div>
       </form>
     </dialog>
+
+    <!-- FLOATING UNDO / STATUS TOAST (ZERO-FRICTION INSTANT DELETE) -->
+    <div id="undoToast" class="undo-toast" hidden>
+      <span id="undoToastText">Message deleted</span>
+      <button id="undoToastBtn" class="primary-btn compact-btn" type="button">Undo</button>
+    </div>
 
     <script type="module" src="/app.js"></script>
   </body>

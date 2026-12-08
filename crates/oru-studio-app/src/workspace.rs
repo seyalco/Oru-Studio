@@ -557,6 +557,33 @@ pub fn append_message(
     save_entry(workspace_dir, book_slug, &entry)
 }
 
+pub fn has_rich_components(body: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        ":::",
+        "<Callout",
+        "<QuoteFrame",
+        "<Takeaway",
+        "<KeyPoints",
+        "<Steps",
+        "<Timeline",
+        "<ProsCons",
+        "<Accordion",
+        "<Tabs",
+        "<Checklist",
+        "<Terminal",
+        "<Definition",
+        "<Spoiler",
+        "<Quiz",
+        "<Stat",
+        "<Progress",
+        "<Embed",
+        "<Highlight",
+        "<Badge",
+        "<Kbd>",
+    ];
+    MARKERS.iter().any(|m| body.contains(m))
+}
+
 pub fn update_message(
     workspace_dir: &Path,
     book_slug: &str,
@@ -571,6 +598,13 @@ pub fn update_message(
         .iter_mut()
         .find(|m| m.id == msg_id)
         .ok_or_else(|| StudioError::InvalidName(format!("message '{msg_id}' not found")))?;
+    if found.media_url.is_none() {
+        found.kind = if has_rich_components(&new_body) {
+            "component".to_string()
+        } else {
+            "text".to_string()
+        };
+    }
     found.body = new_body;
     found.updated_at = now;
     save_entry(workspace_dir, book_slug, &entry)

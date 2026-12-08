@@ -280,6 +280,14 @@ fn render_page_shell(
         document.querySelectorAll('.oru-spoiler').forEach((el) => {{
           el.addEventListener('click', () => el.classList.toggle('revealed'));
         }});
+        document.querySelectorAll('.oru-tabs').forEach((tabs) => {{
+          const btns = Array.from(tabs.querySelectorAll(':scope > .oru-tab-bar > .oru-tab-btn'));
+          const panels = Array.from(tabs.querySelectorAll(':scope > .oru-tab-panels > .oru-tab-panel'));
+          btns.forEach((btn, idx) => btn.addEventListener('click', () => {{
+            btns.forEach((b, j) => b.classList.toggle('active', j === idx));
+            panels.forEach((p, j) => p.hidden = j !== idx);
+          }}));
+        }});
         document.querySelectorAll('.oru-copy-btn').forEach((btn) => {{
           btn.addEventListener('click', async () => {{
             try {{
@@ -321,10 +329,33 @@ fn render_page_shell(
 }
 
 /// Renders Markdown + Oru Studio rich publishing components (`:::callout`, `:::quote`, `:::quiz`,
-/// `:::spoiler`, `:::table`, `:::embed`, `[[slug|Label]]` wiki links, fenced code, inline media).
+/// `:::spoiler`, `:::table`, `:::embed`, MDX components `<Callout>`, `<QuoteFrame>`, `<Takeaway>`,
+/// `<KeyPoints>`, `<Steps>`, `<Timeline>`, `<ProsCons>`, `<Accordion>`, `<Tabs>`, `<Checklist>`,
+/// `<Terminal>`, `<Definition>`, `<Stat />`, `<Progress />`, `<Quiz>`, `<Embed />`, inline
+/// `<Highlight>`, `<Badge>`, `<Kbd>`, `<Spoiler>`, `[[slug|Label]]` wiki links, fenced code, media).
 pub fn render_markdown(
     md: &str,
     to_root: &str,
+    slug_map: &HashMap<String, (String, String)>,
+) -> String {
+    let media_prefix = format!("{to_root}/media/");
+    render_markdown_impl(md, to_root, &media_prefix, slug_map)
+}
+
+/// Renders Markdown + MDX components for live Studio preview (resolving `media/*` to `/media/<book>/*`).
+pub fn render_markdown_for_studio(
+    md: &str,
+    book_slug: &str,
+    slug_map: &HashMap<String, (String, String)>,
+) -> String {
+    let media_prefix = format!("/media/{book_slug}/");
+    render_markdown_impl(md, "", &media_prefix, slug_map)
+}
+
+fn render_markdown_impl(
+    md: &str,
+    to_root: &str,
+    media_prefix: &str,
     slug_map: &HashMap<String, (String, String)>,
 ) -> String {
     let lines: Vec<&str> = md.lines().collect();
@@ -333,6 +364,408 @@ pub fn render_markdown(
 
     while i < lines.len() {
         let line = lines[i].trim_end();
+        let trimmed = line.trim();
+
+        // Consecutive self-closing <Stat ... /> cards grouped in a responsive grid
+        if trimmed.starts_with("<Stat") && trimmed.ends_with("/>") {
+            out.push_str("<div class=\"oru-stat-grid\">");
+            while i < lines.len() {
+                let l = lines[i].trim();
+                if l.starts_with("<Stat") && l.ends_with("/>") {
+                    let attrs = parse_mdx_attrs(l);
+                    let value = attrs.get("value").map(String::as_str).unwrap_or("—");
+                    let label = attrs.get("label").map(String::as_str).unwrap_or("");
+                    let note = attrs.get("note").map(String::as_str).unwrap_or("");
+                    let note_html = if note.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<div class=\"oru-stat-note\">{}</div>", escape_html(note))
+                    };
+                    out.push_str(&format!(
+                        "<div class=\"oru-stat\"><div class=\"oru-stat-val\">{}</div><div class=\"oru-stat-lbl\">{}</div>{note_html}</div>",
+                        escape_html(value),
+                        escape_html(label)
+                    ));
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push_str("</div>");
+            continue;
+        }
+
+        // Self-closing <Progress label="..." value="75" max="100" />
+        if trimmed.starts_with("<Progress") && trimmed.ends_with("/>") {
+            let attrs = parse_mdx_attrs(trimmed);
+            let label = attrs.get("label").map(String::as_str).unwrap_or("Progress");
+            let val: f64 = attrs
+                .get("value")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0);
+            let max: f64 = attrs
+                .get("max")
+                .and_then(|s| s.parse().ok())
+                .filter(|m: &f64| *m > 0.0)
+                .unwrap_or(100.0);
+            let pct = ((val / max) * 100.0).clamp(0.0, 100.0).round() as u32;
+            out.push_str(&format!(
+                "<div class=\"oru-progress\"><div class=\"oru-progress-head\"><span>{}</span><strong>{pct}%</strong></div><div class=\"oru-progress-track\"><div class=\"oru-progress-fill\" style=\"width:{pct}%\"></div></div></div>",
+                escape_html(label)
+            ));
+            i += 1;
+            continue;
+        }
+
+        // Self-closing <Embed src="..." title="..." />
+        if trimmed.starts_with("<Embed") && trimmed.ends_with("/>") {
+            let attrs = parse_mdx_attrs(trimmed);
+            let url = attrs.get("src").map(String::as_str).unwrap_or("");
+            let caption = attrs
+                .get("title")
+                .map(String::as_str)
+                .unwrap_or("External Embed");
+            out.push_str(&render_embed_html(url, caption));
+            i += 1;
+            continue;
+        }
+
+        // Block MDX components: <Callout>, <QuoteFrame>, <Takeaway>, <KeyPoints>, <Steps>,
+        // <Timeline>, <ProsCons>, <Accordion>, <Tabs>, <Checklist>, <Terminal>, <Definition>,
+        // <Spoiler>, <Quiz>
+        if let Some((tag, attrs, body_raw, next_i)) = try_parse_mdx_block(&lines, i) {
+            i = next_i;
+            match tag {
+                "Callout" => {
+                    let kind = attrs
+                        .get("type")
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| "note".to_string());
+                    let safe_kind = match kind.as_str() {
+                        "tip" | "warning" | "important" | "success" => kind.as_str(),
+                        _ => "note",
+                    };
+                    let icon = match safe_kind {
+                        "tip" => "💡",
+                        "warning" => "⚠️",
+                        "important" => "❗",
+                        "success" => "✅",
+                        _ => "ℹ️",
+                    };
+                    let title = attrs
+                        .get("title")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(safe_kind);
+                    let inner = render_markdown_impl(&body_raw, to_root, media_prefix, slug_map);
+                    out.push_str(&format!(
+                        "<aside class=\"oru-callout callout-{safe_kind}\"><div class=\"callout-title\">{icon} {}</div><div class=\"callout-body\">{inner}</div></aside>",
+                        escape_html(title)
+                    ));
+                }
+                "QuoteFrame" => {
+                    let variant = attrs
+                        .get("variant")
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| "glow".to_string());
+                    let safe_var = if variant == "minimal" { "minimal" } else { "glow" };
+                    let author = attrs.get("author").map(String::as_str).unwrap_or("");
+                    let cite = if author.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<cite>— {}</cite>", escape_html(author))
+                    };
+                    let inner = render_markdown_impl(&body_raw, to_root, media_prefix, slug_map);
+                    out.push_str(&format!(
+                        "<blockquote class=\"oru-quote quote-{safe_var}\"><div class=\"quote-body\">{inner}</div>{cite}</blockquote>"
+                    ));
+                }
+                "Takeaway" => {
+                    let title = attrs
+                        .get("title")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Key Takeaway");
+                    let inner = render_markdown_impl(&body_raw, to_root, media_prefix, slug_map);
+                    out.push_str(&format!(
+                        "<aside class=\"oru-takeaway\"><div class=\"takeaway-title\">🎯 {}</div><div class=\"takeaway-body\">{inner}</div></aside>",
+                        escape_html(title)
+                    ));
+                }
+                "KeyPoints" => {
+                    let title = attrs
+                        .get("title")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Key Points");
+                    let mut items = String::new();
+                    for raw_l in body_raw.lines() {
+                        let l = raw_l.trim();
+                        if l.is_empty() {
+                            continue;
+                        }
+                        let text = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l);
+                        items.push_str(&format!(
+                            "<li>{}</li>",
+                            render_inline(text, to_root, media_prefix, slug_map)
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "<section class=\"oru-keypoints\"><h4>📌 {}</h4><ul>{items}</ul></section>",
+                        escape_html(title)
+                    ));
+                }
+                "Steps" => {
+                    let title = attrs.get("title").map(String::as_str).unwrap_or("");
+                    let head = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<h4>🔢 {}</h4>", escape_html(title))
+                    };
+                    let mut items = String::new();
+                    let mut step_num = 0usize;
+                    for raw_l in body_raw.lines() {
+                        let l = raw_l.trim();
+                        if l.is_empty() {
+                            continue;
+                        }
+                        step_num += 1;
+                        let cleaned = strip_list_prefix(l);
+                        let (st_title, st_desc) = cleaned
+                            .split_once('|')
+                            .map(|(a, b)| (a.trim(), b.trim()))
+                            .unwrap_or((cleaned, ""));
+                        let desc_html = if st_desc.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "<div class=\"oru-step-desc\">{}</div>",
+                                render_inline(st_desc, to_root, media_prefix, slug_map)
+                            )
+                        };
+                        items.push_str(&format!(
+                            "<li><span class=\"oru-step-num\">{step_num}</span><div class=\"oru-step-body\"><strong>{}</strong>{desc_html}</div></li>",
+                            render_inline(st_title, to_root, media_prefix, slug_map)
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "<section class=\"oru-steps\">{head}<ol class=\"oru-steps-list\">{items}</ol></section>"
+                    ));
+                }
+                "Timeline" => {
+                    let title = attrs.get("title").map(String::as_str).unwrap_or("");
+                    let head = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<h4>⏳ {}</h4>", escape_html(title))
+                    };
+                    let mut items = String::new();
+                    for raw_l in body_raw.lines() {
+                        let l = raw_l.trim();
+                        if l.is_empty() {
+                            continue;
+                        }
+                        let cleaned = l.strip_prefix("- ").unwrap_or(l);
+                        let parts: Vec<&str> = cleaned.split('|').map(str::trim).collect();
+                        let date = parts.first().copied().unwrap_or("");
+                        let heading = parts.get(1).copied().unwrap_or("");
+                        let detail = parts.get(2).copied().unwrap_or("");
+                        items.push_str(&format!(
+                            "<div class=\"oru-tl-item\"><div class=\"oru-tl-date\">{}</div><div class=\"oru-tl-content\"><strong>{}</strong>{}</div></div>",
+                            escape_html(date),
+                            render_inline(heading, to_root, media_prefix, slug_map),
+                            if detail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "<p>{}</p>",
+                                    render_inline(detail, to_root, media_prefix, slug_map)
+                                )
+                            }
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "<section class=\"oru-timeline\">{head}<div class=\"oru-timeline-items\">{items}</div></section>"
+                    ));
+                }
+                "ProsCons" => {
+                    let title = attrs.get("title").map(String::as_str).unwrap_or("");
+                    let head = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<h4>⚖️ {}</h4>", escape_html(title))
+                    };
+                    let mut pros = String::new();
+                    let mut cons = String::new();
+                    for raw_l in body_raw.lines() {
+                        let l = raw_l.trim();
+                        if let Some(p) = l.strip_prefix("+ ") {
+                            pros.push_str(&format!(
+                                "<li>{}</li>",
+                                render_inline(p.trim(), to_root, media_prefix, slug_map)
+                            ));
+                        } else if let Some(c) = l.strip_prefix("- ") {
+                            cons.push_str(&format!(
+                                "<li>{}</li>",
+                                render_inline(c.trim(), to_root, media_prefix, slug_map)
+                            ));
+                        }
+                    }
+                    out.push_str(&format!(
+                        "<section class=\"oru-proscons\">{head}<div class=\"oru-proscons-grid\"><div class=\"oru-pros\"><strong>✓ Pros</strong><ul>{pros}</ul></div><div class=\"oru-cons\"><strong>✗ Cons</strong><ul>{cons}</ul></div></div></section>"
+                    ));
+                }
+                "Accordion" => {
+                    let title = attrs
+                        .get("title")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Details");
+                    let open_attr = if attrs.get("open").map(String::as_str) == Some("true") {
+                        " open"
+                    } else {
+                        ""
+                    };
+                    let inner = render_markdown_impl(&body_raw, to_root, media_prefix, slug_map);
+                    out.push_str(&format!(
+                        "<details class=\"oru-accordion\"{open_attr}><summary>{}</summary><div class=\"oru-accordion-body\">{inner}</div></details>",
+                        escape_html(title)
+                    ));
+                }
+                "Tabs" => {
+                    let tabs = parse_tabs_children(&body_raw);
+                    if !tabs.is_empty() {
+                        let mut bar = String::new();
+                        let mut panels = String::new();
+                        for (idx, (lbl, content)) in tabs.iter().enumerate() {
+                            let active = if idx == 0 { " active" } else { "" };
+                            let hidden = if idx == 0 { "" } else { " hidden" };
+                            bar.push_str(&format!(
+                                "<button type=\"button\" class=\"oru-tab-btn{active}\" role=\"tab\">{}</button>",
+                                escape_html(lbl)
+                            ));
+                            let inner = render_markdown_impl(content, to_root, media_prefix, slug_map);
+                            panels.push_str(&format!(
+                                "<div class=\"oru-tab-panel\"{hidden}>{inner}</div>"
+                            ));
+                        }
+                        out.push_str(&format!(
+                            "<div class=\"oru-tabs\"><div class=\"oru-tab-bar\" role=\"tablist\">{bar}</div><div class=\"oru-tab-panels\">{panels}</div></div>"
+                        ));
+                    }
+                }
+                "Checklist" => {
+                    let title = attrs.get("title").map(String::as_str).unwrap_or("");
+                    let head = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<h4>☑️ {}</h4>", escape_html(title))
+                    };
+                    let mut items = String::new();
+                    for raw_l in body_raw.lines() {
+                        let l = raw_l.trim();
+                        if l.is_empty() {
+                            continue;
+                        }
+                        let l = l.strip_prefix("- ").unwrap_or(l);
+                        let (checked, text) = if let Some(rest) = l
+                            .strip_prefix("[x] ")
+                            .or_else(|| l.strip_prefix("[X] "))
+                        {
+                            (true, rest)
+                        } else if let Some(rest) = l.strip_prefix("[ ] ") {
+                            (false, rest)
+                        } else {
+                            (false, l)
+                        };
+                        let chk = if checked { " checked" } else { "" };
+                        items.push_str(&format!(
+                            "<label class=\"oru-check-item\"><input type=\"checkbox\"{chk}/><span>{}</span></label>",
+                            render_inline(text, to_root, media_prefix, slug_map)
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "<section class=\"oru-checklist\">{head}<div class=\"oru-check-list\">{items}</div></section>"
+                    ));
+                }
+                "Terminal" => {
+                    let title = attrs
+                        .get("title")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("terminal");
+                    let raw_code = body_raw.trim();
+                    out.push_str(&format!(
+                        "<div class=\"oru-terminal\" dir=\"ltr\"><div class=\"oru-term-bar\"><span class=\"term-dots\"><i></i><i></i><i></i></span><span class=\"term-title\">{}</span><button type=\"button\" class=\"oru-copy-btn\" data-code=\"{}\">Copy</button></div><pre><code>{}</code></pre></div>",
+                        escape_html(title),
+                        escape_attr(raw_code),
+                        escape_html(raw_code)
+                    ));
+                }
+                "Definition" => {
+                    let term = attrs
+                        .get("term")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Term");
+                    let inner = render_markdown_impl(&body_raw, to_root, media_prefix, slug_map);
+                    out.push_str(&format!(
+                        "<dl class=\"oru-definition\"><dt>📖 {}</dt><dd>{inner}</dd></dl>",
+                        escape_html(term)
+                    ));
+                }
+                "Spoiler" => {
+                    let label = attrs
+                        .get("label")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Click to reveal");
+                    let inner = render_markdown_impl(&body_raw, to_root, media_prefix, slug_map);
+                    out.push_str(&format!(
+                        "<div class=\"oru-spoiler-box\"><strong>{}</strong><div class=\"oru-spoiler\">{inner}</div></div>",
+                        escape_html(label)
+                    ));
+                }
+                "Quiz" => {
+                    let qid = attrs
+                        .get("id")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("q");
+                    let question = attrs
+                        .get("question")
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Quiz");
+                    let correct_idx: usize = attrs
+                        .get("correct")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let mut opts_html = String::new();
+                    for raw_l in body_raw.lines() {
+                        let opt_line = raw_l.trim();
+                        if let Some(opt_rest) = opt_line.strip_prefix("- ") {
+                            let (label, exp) = opt_rest
+                                .split_once('|')
+                                .map(|(l, e)| (l.trim(), e.trim()))
+                                .unwrap_or((opt_rest.trim(), ""));
+                            opts_html.push_str(&format!(
+                                "<button type=\"button\" class=\"oru-quiz-opt\" data-exp=\"{}\">{}</button>",
+                                escape_attr(exp),
+                                escape_html(label)
+                            ));
+                        }
+                    }
+                    out.push_str(&format!(
+                        "<section class=\"oru-quiz\" data-quiz-id=\"{}\" data-correct=\"{correct_idx}\"><h3>{}</h3><div class=\"oru-quiz-opts\">{opts_html}</div><p class=\"oru-quiz-fb\"></p></section>",
+                        escape_attr(qid),
+                        escape_html(question)
+                    ));
+                }
+                _ => {}
+            }
+            continue;
+        }
 
         // Fenced code block
         if let Some(lang) = line.strip_prefix("```") {
@@ -378,7 +811,7 @@ pub fn render_markdown(
             out.push_str(&format!(
                 "<aside class=\"oru-callout callout-{safe_kind}\"><div class=\"callout-title\">{}</div><div>{}</div></aside>",
                 escape_html(if title.is_empty() { safe_kind } else { title }),
-                render_inline(&body_lines.join(" "), to_root, slug_map)
+                render_inline(&body_lines.join(" "), to_root, media_prefix, slug_map)
             ));
             continue;
         }
@@ -406,7 +839,7 @@ pub fn render_markdown(
             };
             out.push_str(&format!(
                 "<blockquote class=\"oru-quote quote-{safe_var}\"><p>{}</p>{cite}</blockquote>",
-                render_inline(&body_lines.join(" "), to_root, slug_map)
+                render_inline(&body_lines.join(" "), to_root, media_prefix, slug_map)
             ));
             continue;
         }
@@ -420,7 +853,7 @@ pub fn render_markdown(
                 if !r.is_empty() {
                     rows.push(
                         r.split('|')
-                            .map(|c| render_inline(c.trim(), to_root, slug_map))
+                            .map(|c| render_inline(c.trim(), to_root, media_prefix, slug_map))
                             .collect(),
                     );
                 }
@@ -509,40 +942,27 @@ pub fn render_markdown(
                 .map(|(u, c)| (u.trim(), c.trim()))
                 .unwrap_or((rest.trim(), "External Embed"));
             i += 1;
-            if url.contains("youtube.com/embed/") || url.contains("youtube-nocookie.com/embed/") {
-                out.push_str(&format!(
-                    "<figure class=\"media-box\"><iframe class=\"oru-embed-frame\" src=\"{}\" loading=\"lazy\" allowfullscreen></iframe><figcaption class=\"muted\">{}</figcaption></figure>",
-                    escape_attr(url),
-                    escape_html(caption)
-                ));
-            } else {
-                out.push_str(&format!(
-                    "<div class=\"file-pill\"><strong>{}</strong> · <a href=\"{}\">{}</a></div>",
-                    escape_html(caption),
-                    escape_attr(url),
-                    escape_html(url)
-                ));
-            }
+            out.push_str(&render_embed_html(url, caption));
             continue;
         }
 
-        if line.trim().is_empty() {
+        if trimmed.is_empty() {
             i += 1;
             continue;
         }
 
         if let Some(h3) = line.strip_prefix("### ") {
-            out.push_str(&format!("<h3>{}</h3>", render_inline(h3, to_root, slug_map)));
+            out.push_str(&format!("<h3>{}</h3>", render_inline(h3, to_root, media_prefix, slug_map)));
             i += 1;
             continue;
         }
         if let Some(h2) = line.strip_prefix("## ") {
-            out.push_str(&format!("<h2>{}</h2>", render_inline(h2, to_root, slug_map)));
+            out.push_str(&format!("<h2>{}</h2>", render_inline(h2, to_root, media_prefix, slug_map)));
             i += 1;
             continue;
         }
         if let Some(h1) = line.strip_prefix("# ") {
-            out.push_str(&format!("<h1>{}</h1>", render_inline(h1, to_root, slug_map)));
+            out.push_str(&format!("<h1>{}</h1>", render_inline(h1, to_root, media_prefix, slug_map)));
             i += 1;
             continue;
         }
@@ -551,7 +971,7 @@ pub fn render_markdown(
             out.push_str("<ul>");
             while i < lines.len() && lines[i].trim_start().starts_with("- ") {
                 let item = lines[i].trim_start().strip_prefix("- ").unwrap_or("");
-                out.push_str(&format!("<li>{}</li>", render_inline(item, to_root, slug_map)));
+                out.push_str(&format!("<li>{}</li>", render_inline(item, to_root, media_prefix, slug_map)));
                 i += 1;
             }
             out.push_str("</ul>");
@@ -566,7 +986,7 @@ pub fn render_markdown(
             }
             out.push_str(&format!(
                 "<blockquote>{}</blockquote>",
-                render_inline(&q.join(" "), to_root, slug_map)
+                render_inline(&q.join(" "), to_root, media_prefix, slug_map)
             ));
             continue;
         }
@@ -580,27 +1000,286 @@ pub fn render_markdown(
                 || l.starts_with(":::")
                 || l.starts_with("- ")
                 || l.starts_with("> ")
+                || is_mdx_block_start(l)
             {
                 break;
             }
             p_lines.push(l);
             i += 1;
         }
-        out.push_str(&format!(
-            "<p>{}</p>",
-            render_inline(&p_lines.join(" "), to_root, slug_map)
-        ));
+        if !p_lines.is_empty() {
+            out.push_str(&format!(
+                "<p>{}</p>",
+                render_inline(&p_lines.join(" "), to_root, media_prefix, slug_map)
+            ));
+        } else {
+            // Unrecognized line fallback to prevent infinite loop
+            out.push_str(&format!(
+                "<p>{}</p>",
+                render_inline(trimmed, to_root, media_prefix, slug_map)
+            ));
+            i += 1;
+        }
     }
 
     out
 }
 
+const MDX_BLOCK_TAGS: &[&str] = &[
+    "Callout",
+    "QuoteFrame",
+    "Takeaway",
+    "KeyPoints",
+    "Steps",
+    "Timeline",
+    "ProsCons",
+    "Accordion",
+    "Tabs",
+    "Checklist",
+    "Terminal",
+    "Definition",
+    "Spoiler",
+    "Quiz",
+];
+
+fn is_mdx_block_start(trimmed: &str) -> bool {
+    if (trimmed.starts_with("<Stat")
+        || trimmed.starts_with("<Progress")
+        || trimmed.starts_with("<Embed"))
+        && trimmed.ends_with("/>")
+    {
+        return true;
+    }
+    for &tag in MDX_BLOCK_TAGS {
+        if let Some(rest) = trimmed.strip_prefix(&format!("<{tag}")) {
+            if rest.is_empty()
+                || rest.starts_with(' ')
+                || rest.starts_with('>')
+                || rest.starts_with('\t')
+            {
+                // Keep inline <Spoiler> inside paragraphs if no closing tag or if followed by prose on same line
+                if tag == "Spoiler" {
+                    let close = "</Spoiler>";
+                    if let Some(end_pos) = trimmed.find(close) {
+                        if end_pos + close.len() < trimmed.len() {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn try_parse_mdx_block<'a>(
+    lines: &[&str],
+    start: usize,
+) -> Option<(&'static str, HashMap<String, String>, String, usize)> {
+    let first = lines[start].trim();
+    let matched_tag = MDX_BLOCK_TAGS.iter().copied().find(|&tag| {
+        first
+            .strip_prefix(&format!("<{tag}"))
+            .map(|r| r.starts_with(' ') || r.starts_with('>') || r.starts_with('\t'))
+            .unwrap_or(false)
+    })?;
+
+    // If inline <Spoiler>...</Spoiler> has trailing prose on the same line, let inline renderer handle it
+    let close_tag = format!("</{matched_tag}>");
+    if matched_tag == "Spoiler" {
+        if let Some(pos) = first.find(&close_tag) {
+            if pos + close_tag.len() < first.len() {
+                return None;
+            }
+        }
+    }
+
+    let gt_pos = first.find('>')?;
+    let open_header = &first[..=gt_pos];
+    if open_header.ends_with("/>") {
+        return None;
+    }
+    let attrs = parse_mdx_attrs(open_header);
+    let after_open = &first[gt_pos + 1..];
+
+    // Single-line <Tag ...>body</Tag>
+    if let Some(close_idx) = after_open.find(&close_tag) {
+        let body = after_open[..close_idx].trim().to_string();
+        return Some((matched_tag, attrs, body, start + 1));
+    }
+
+    // Multi-line block
+    let mut body_lines: Vec<&str> = Vec::new();
+    if !after_open.trim().is_empty() {
+        body_lines.push(after_open);
+    }
+    let mut idx = start + 1;
+    let mut found_close = false;
+    while idx < lines.len() {
+        let l = lines[idx];
+        if let Some(pos) = l.find(&close_tag) {
+            let before = &l[..pos];
+            if !before.trim().is_empty() {
+                body_lines.push(before);
+            }
+            idx += 1;
+            found_close = true;
+            break;
+        }
+        body_lines.push(l);
+        idx += 1;
+    }
+
+    if !found_close {
+        // Still render gracefully up to EOF so partial edits never crash preview
+        return Some((matched_tag, attrs, body_lines.join("\n"), idx));
+    }
+
+    Some((matched_tag, attrs, body_lines.join("\n"), idx))
+}
+
+fn parse_mdx_attrs(header: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let re = Regex::new(r#"([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([^}]*)\})"#)
+        .unwrap();
+    for cap in re.captures_iter(header) {
+        let key = cap[1].to_string();
+        let val = cap
+            .get(2)
+            .or_else(|| cap.get(3))
+            .or_else(|| cap.get(4))
+            .map(|m| m.as_str().trim().to_string())
+            .unwrap_or_default();
+        map.insert(key, val);
+    }
+    map
+}
+
+fn parse_tabs_children(body: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut tabs = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i].trim();
+        if l.starts_with("<Tab") && (l.contains('>') || l.contains("label=")) {
+            if let Some(gt) = l.find('>') {
+                let attrs = parse_mdx_attrs(&l[..=gt]);
+                let label = attrs
+                    .get("label")
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("Tab {}", tabs.len() + 1));
+                let after = &l[gt + 1..];
+                if let Some(end_pos) = after.find("</Tab>") {
+                    tabs.push((label, after[..end_pos].trim().to_string()));
+                    i += 1;
+                    continue;
+                }
+                let mut inner = Vec::new();
+                if !after.trim().is_empty() {
+                    inner.push(after);
+                }
+                i += 1;
+                while i < lines.len() {
+                    if let Some(pos) = lines[i].find("</Tab>") {
+                        if !lines[i][..pos].trim().is_empty() {
+                            inner.push(&lines[i][..pos]);
+                        }
+                        i += 1;
+                        break;
+                    }
+                    inner.push(lines[i]);
+                    i += 1;
+                }
+                tabs.push((label, inner.join("\n")));
+                continue;
+            }
+        }
+        i += 1;
+    }
+    tabs
+}
+
+fn strip_list_prefix(s: &str) -> &str {
+    if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        return rest.trim();
+    }
+    if let Some(dot) = s.find(". ") {
+        if dot > 0 && s[..dot].chars().all(|c| c.is_ascii_digit()) {
+            return s[dot + 2..].trim();
+        }
+    }
+    s
+}
+
+fn render_embed_html(url: &str, caption: &str) -> String {
+    if url.contains("youtube.com/embed/") || url.contains("youtube-nocookie.com/embed/") {
+        format!(
+            "<figure class=\"media-box\"><iframe class=\"oru-embed-frame\" src=\"{}\" loading=\"lazy\" allowfullscreen></iframe><figcaption class=\"muted\">{}</figcaption></figure>",
+            escape_attr(url),
+            escape_html(caption)
+        )
+    } else {
+        format!(
+            "<div class=\"file-pill\"><strong>{}</strong> · <a href=\"{}\" target=\"_blank\" rel=\"noopener\">{}</a></div>",
+            escape_html(caption),
+            escape_attr(url),
+            escape_html(url)
+        )
+    }
+}
+
 fn render_inline(
     text: &str,
     to_root: &str,
+    media_prefix: &str,
     slug_map: &HashMap<String, (String, String)>,
 ) -> String {
     let mut s = escape_html(text);
+
+    // Safe allowlisted inline MDX components (matched on escaped HTML so raw HTML/scripts remain inert)
+    // <Highlight color="yellow|green|blue|pink">...</Highlight>
+    let hl_re = Regex::new(r#"(?s)&lt;Highlight(?:\s+color=(?:&quot;|")?([a-zA-Z]+)(?:&quot;|")?)?\s*&gt;(.*?)&lt;/Highlight&gt;"#).unwrap();
+    s = hl_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let color = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_else(|| "yellow".into());
+            let safe_color = match color.as_str() {
+                "green" | "blue" | "pink" | "purple" => color.as_str(),
+                _ => "yellow",
+            };
+            format!("<mark class=\"oru-hl hl-{safe_color}\">{}</mark>", &caps[2])
+        })
+        .into_owned();
+
+    // <Badge tone="accent|success|warning|danger|muted">...</Badge>
+    let badge_re = Regex::new(r#"(?s)&lt;Badge(?:\s+tone=(?:&quot;|")?([a-zA-Z]+)(?:&quot;|")?)?\s*&gt;(.*?)&lt;/Badge&gt;"#).unwrap();
+    s = badge_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            let tone = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_else(|| "accent".into());
+            let safe_tone = match tone.as_str() {
+                "success" | "warning" | "danger" | "muted" => tone.as_str(),
+                _ => "accent",
+            };
+            format!("<span class=\"oru-badge badge-{safe_tone}\">{}</span>", &caps[2])
+        })
+        .into_owned();
+
+    // <Kbd>Ctrl+S</Kbd>
+    let kbd_re = Regex::new(r"(?s)&lt;Kbd\s*&gt;(.*?)&lt;/Kbd&gt;").unwrap();
+    s = kbd_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            format!("<kbd class=\"oru-kbd\" dir=\"ltr\">{}</kbd>", &caps[1])
+        })
+        .into_owned();
+
+    // Inline <Spoiler>hidden text</Spoiler>
+    let sp_re = Regex::new(r"(?s)&lt;Spoiler\s*&gt;(.*?)&lt;/Spoiler&gt;").unwrap();
+    s = sp_re
+        .replace_all(&s, |caps: &regex::Captures| {
+            format!("<span class=\"oru-spoiler oru-spoiler-inline\" title=\"Click to reveal\">{}</span>", &caps[1])
+        })
+        .into_owned();
 
     // Wiki internal cross-links: [[slug|Optional Label]]
     let wiki_re = Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]").unwrap();
@@ -610,8 +1289,14 @@ fn render_inline(
             let custom_label = caps.get(2).map(|m| m.as_str().trim());
             if let Some((target_loc, target_title)) = slug_map.get(target_slug) {
                 let label = custom_label.unwrap_or(target_title.as_str());
+                let href = if to_root.is_empty() {
+                    format!("#entry-{target_slug}")
+                } else {
+                    format!("{to_root}/{target_loc}/{target_slug}/index.html")
+                };
                 format!(
-                    "<a class=\"wiki-link\" href=\"{to_root}/{target_loc}/{target_slug}/index.html\" title=\"{}\">{}</a>",
+                    "<a class=\"wiki-link\" data-wiki-slug=\"{}\" href=\"{href}\" title=\"{}\">{}</a>",
+                    escape_attr(target_slug),
                     escape_attr(target_title),
                     escape_html(label)
                 )
@@ -628,8 +1313,8 @@ fn render_inline(
         .replace_all(&s, |caps: &regex::Captures| {
             let alt = &caps[1];
             let raw_src = &caps[2];
-            let src = if raw_src.starts_with("media/") {
-                format!("{to_root}/{raw_src}")
+            let src = if let Some(rest) = raw_src.strip_prefix("media/") {
+                format!("{media_prefix}{rest}")
             } else {
                 raw_src.to_string()
             };
@@ -670,6 +1355,16 @@ fn render_inline(
     let bold_re = Regex::new(r"\*\*([^*]+)\*\*").unwrap();
     s = bold_re
         .replace_all(&s, |caps: &regex::Captures| format!("<strong>{}</strong>", &caps[1]))
+        .into_owned();
+
+    let strike_re = Regex::new(r"~~([^~]+)~~").unwrap();
+    s = strike_re
+        .replace_all(&s, |caps: &regex::Captures| format!("<del>{}</del>", &caps[1]))
+        .into_owned();
+
+    let italic_re = Regex::new(r"\*([^*]+)\*").unwrap();
+    s = italic_re
+        .replace_all(&s, |caps: &regex::Captures| format!("<em>{}</em>", &caps[1]))
         .into_owned();
 
     s
@@ -830,7 +1525,154 @@ a {{ color: var(--accent); }}
 .media-box {{ margin: 0.9rem 0; }}
 .media-box img, .media-box video {{ max-inline-size: 100%; border-radius: 0.75rem; }}
 .oru-embed-frame {{ inline-size: 100%; aspect-ratio: 16 / 9; border: none; border-radius: 0.65rem; }}
+.oru-callout .callout-body > :first-child, .oru-quote .quote-body > :first-child, .oru-takeaway .takeaway-body > :first-child {{ margin-block-start: 0; }}
+.oru-callout .callout-body > :last-child, .oru-quote .quote-body > :last-child, .oru-takeaway .takeaway-body > :last-child {{ margin-block-end: 0; }}
+.callout-success {{ border-inline-start-color: #16a34a; }}
+.oru-quote.quote-minimal {{ background: transparent; border-inline-start-width: 3px; padding-block: 0.4rem; }}
+.oru-takeaway {{
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(16, 185, 129, 0.09));
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--accent);
+  border-radius: 0.85rem;
+  padding: 0.9rem 1.1rem;
+  margin-block: 0.75rem;
+}}
+.takeaway-title {{ font-weight: 700; margin-block-end: 0.35rem; }}
+.oru-keypoints, .oru-steps, .oru-timeline, .oru-proscons, .oru-checklist {{
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  padding: 0.9rem 1.05rem;
+  margin-block: 0.75rem;
+}}
+.oru-keypoints h4, .oru-steps h4, .oru-timeline h4, .oru-proscons h4, .oru-checklist h4 {{ margin: 0 0 0.55rem; font-size: 0.95rem; }}
+.oru-keypoints ul {{ margin: 0; padding-inline-start: 1.25rem; }}
+.oru-steps-list {{ list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.65rem; }}
+.oru-steps-list li {{ display: flex; gap: 0.7rem; align-items: flex-start; }}
+.oru-step-num {{
+  flex: 0 0 auto;
+  inline-size: 1.65rem;
+  block-size: 1.65rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.82rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-block-start: 0.1rem;
+}}
+.oru-step-desc {{ color: var(--muted); font-size: 0.88rem; margin-block-start: 0.15rem; }}
+.oru-timeline-items {{ display: flex; flex-direction: column; gap: 0.75rem; border-inline-start: 2px solid var(--accent); padding-inline-start: 0.95rem; }}
+.oru-tl-date {{ font-size: 0.78rem; font-weight: 700; color: var(--accent); }}
+.oru-tl-content p {{ margin: 0.15rem 0 0; color: var(--muted); font-size: 0.88rem; }}
+.oru-proscons-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem; }}
+.oru-pros, .oru-cons {{ background: var(--surface); border-radius: 0.65rem; padding: 0.7rem 0.85rem; border: 1px solid var(--border); }}
+.oru-pros {{ border-block-start: 3px solid #16a34a; }}
+.oru-cons {{ border-block-start: 3px solid #dc2626; }}
+.oru-pros ul, .oru-cons ul {{ margin: 0.4rem 0 0; padding-inline-start: 1.15rem; }}
+.oru-accordion {{
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.65rem 0.95rem;
+  margin-block: 0.7rem;
+}}
+.oru-accordion summary {{ cursor: pointer; font-weight: 600; }}
+.oru-accordion-body {{ margin-block-start: 0.55rem; padding-block-start: 0.5rem; border-block-start: 1px solid var(--border); }}
+.oru-tabs {{ border: 1px solid var(--border); border-radius: 0.75rem; overflow: hidden; margin-block: 0.75rem; background: var(--surface); }}
+.oru-tab-bar {{ display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.35rem; background: var(--surface-2); border-block-end: 1px solid var(--border); }}
+.oru-tab-btn {{ background: transparent; border: none; color: var(--muted); font: inherit; font-size: 0.85rem; padding: 0.35rem 0.75rem; border-radius: 0.5rem; cursor: pointer; }}
+.oru-tab-btn.active {{ background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }}
+.oru-tab-panel {{ padding: 0.85rem 1rem; }}
+.oru-check-list {{ display: flex; flex-direction: column; gap: 0.4rem; }}
+.oru-check-item {{ display: flex; align-items: center; gap: 0.55rem; cursor: pointer; }}
+.oru-check-item input:checked + span {{ text-decoration: line-through; opacity: 0.65; }}
+.oru-terminal {{ border-radius: 0.8rem; overflow: hidden; background: #090d16; color: #e2e8f0; margin-block: 0.8rem; border: 1px solid #1e293b; }}
+.oru-term-bar {{ display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.45rem 0.8rem; background: #111827; font-size: 0.78rem; color: #94a3b8; }}
+.term-dots {{ display: inline-flex; gap: 0.32rem; }}
+.term-dots i {{ display: inline-block; inline-size: 0.6rem; block-size: 0.6rem; border-radius: 999px; background: #475569; }}
+.term-dots i:nth-child(1) {{ background: #ef4444; }}
+.term-dots i:nth-child(2) {{ background: #f59e0b; }}
+.term-dots i:nth-child(3) {{ background: #22c55e; }}
+.oru-terminal pre {{ margin: 0; padding: 0.85rem 1rem; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.86rem; }}
+.oru-definition {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.8rem 1rem; margin-block: 0.75rem; }}
+.oru-definition dt {{ font-weight: 700; margin-block-end: 0.3rem; }}
+.oru-definition dd {{ margin: 0; color: var(--muted); }}
+.oru-stat-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.65rem; margin-block: 0.75rem; }}
+.oru-stat {{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.8rem 0.9rem; text-align: center; }}
+.oru-stat-val {{ font-size: 1.45rem; font-weight: 800; color: var(--accent); line-height: 1.2; }}
+.oru-stat-lbl {{ font-size: 0.82rem; font-weight: 600; margin-block-start: 0.2rem; }}
+.oru-stat-note {{ font-size: 0.74rem; color: var(--muted); margin-block-start: 0.15rem; }}
+.oru-progress {{ margin-block: 0.75rem; }}
+.oru-progress-head {{ display: flex; justify-content: space-between; font-size: 0.85rem; margin-block-end: 0.3rem; }}
+.oru-progress-track {{ block-size: 0.6rem; background: var(--surface-2); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }}
+.oru-progress-fill {{ block-size: 100%; background: var(--accent); border-radius: 999px; }}
+.oru-hl {{ padding: 0.05rem 0.32rem; border-radius: 0.3rem; color: inherit; }}
+.oru-hl.hl-yellow {{ background: rgba(250, 204, 21, 0.32); }}
+.oru-hl.hl-green {{ background: rgba(34, 197, 94, 0.25); }}
+.oru-hl.hl-blue {{ background: rgba(59, 130, 246, 0.25); }}
+.oru-hl.hl-pink {{ background: rgba(236, 72, 153, 0.25); }}
+.oru-hl.hl-purple {{ background: rgba(168, 85, 247, 0.25); }}
+.oru-badge {{ display: inline-block; font-size: 0.76rem; font-weight: 700; padding: 0.1rem 0.5rem; border-radius: 999px; vertical-align: middle; }}
+.oru-badge.badge-accent {{ background: rgba(99, 102, 241, 0.18); color: var(--accent); }}
+.oru-badge.badge-success {{ background: rgba(22, 163, 74, 0.18); color: #16a34a; }}
+.oru-badge.badge-warning {{ background: rgba(245, 158, 11, 0.2); color: #d97706; }}
+.oru-badge.badge-danger {{ background: rgba(220, 38, 38, 0.18); color: #dc2626; }}
+.oru-badge.badge-muted {{ background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }}
+.oru-kbd {{ display: inline-block; font-family: ui-monospace, monospace; font-size: 0.78rem; padding: 0.08rem 0.42rem; border-radius: 0.35rem; background: var(--surface-2); border: 1px solid var(--border); box-shadow: inset 0 -1px 0 var(--border); }}
+.oru-spoiler-inline {{ display: inline-block; padding: 0 0.3rem; border-radius: 0.3rem; background: var(--surface-2); }}
 .book-footer {{ margin-block-start: 2.2rem; padding-block-start: 1rem; border-block-start: 1px solid var(--border); }}
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_mdx_block_and_inline_components_safely() {
+        let mut slug_map = HashMap::new();
+        slug_map.insert("notes".into(), ("en".into(), "Notes".into()));
+
+        let md = r#"Intro with <Highlight color="green">key insight</Highlight>, <Badge tone="success">NEW</Badge>, and <Kbd>Ctrl+S</Kbd>.
+
+<Callout type="tip" title="Fast Flow">
+Use **Instant Editing** for speed and switch to **Text-Maker** for polish.
+</Callout>
+
+<ProsCons title="Comparison">
++ Zero-friction capture
+- Requires discipline
+</ProsCons>
+
+<Tabs>
+<Tab label="CLI">
+Run `oru-studio`
+</Tab>
+<Tab label="Shortcut">
+Press <Kbd>Enter</Kbd>
+</Tab>
+</Tabs>
+
+<Stat value="2x" label="Faster" note="Instant + Text-Maker" />
+<Progress label="Draft" value="80" max="100" />
+
+Unsafe raw <script>alert(1)</script> must stay escaped.
+"#;
+
+        let html = render_markdown_for_studio(md, "demo-book", &slug_map);
+        assert!(html.contains("class=\"oru-hl hl-green\""));
+        assert!(html.contains("class=\"oru-badge badge-success\""));
+        assert!(html.contains("<kbd class=\"oru-kbd\""));
+        assert!(html.contains("class=\"oru-callout callout-tip\""));
+        assert!(html.contains("class=\"oru-proscons\""));
+        assert!(html.contains("class=\"oru-tabs\""));
+        assert!(html.contains("class=\"oru-stat-grid\""));
+        assert!(html.contains("width:80%"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    }
 }

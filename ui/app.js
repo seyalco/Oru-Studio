@@ -46,6 +46,7 @@ const I18N = {
 const state = {
   lang: localStorage.getItem('oru-studio-lang') || 'en',
   theme: localStorage.getItem('oru-studio-theme') || 'dark',
+  editMode: localStorage.getItem('oru-studio-edit-mode') || 'instant', // 'instant' | 'textmaker'
   books: [],
   book: null,
   entrySlug: null,
@@ -55,7 +56,303 @@ const state = {
   recTimer: null,
   recSeconds: 0,
   viewerManifest: null,
+  // Instant inline edit & undo state
+  inlineEditId: null,
+  undoDelete: null, // { bookSlug, entrySnapshot, timer }
+  // Text-Maker MDX Studio state
+  tmMsgId: null,
+  tmDirty: false,
+  tmView: localStorage.getItem('oru-studio-tm-view') || 'split', // 'split' | 'write' | 'preview'
+  tmCategory: 'all',
+  tmActiveBuilder: null,
+  tmPreviewTimer: null,
+  tmSelStart: 0,
+  tmSelEnd: 0,
 };
+
+// Interactive MDX Component Catalog for Text-Maker Studio
+const TM_COMPONENTS = [
+  // CARDS
+  {
+    id: 'callout',
+    cat: 'cards',
+    icon: '💡',
+    label: 'Callout',
+    fields: [
+      { key: 'type', label: 'Style', type: 'select', options: ['tip', 'note', 'warning', 'important', 'success'], default: 'tip' },
+      { key: 'title', label: 'Title', type: 'text', default: 'Key Note' },
+      { key: 'body', label: 'Content (Markdown / inline MDX)', type: 'textarea', spanFull: true, default: 'Write your highlighted insight here.' },
+    ],
+    build: (v) => `<Callout type="${v.type}" title="${v.title}">\n${v.body}\n</Callout>`,
+  },
+  {
+    id: 'quote',
+    cat: 'cards',
+    icon: '❝',
+    label: 'QuoteFrame',
+    fields: [
+      { key: 'variant', label: 'Variant', type: 'select', options: ['glow', 'minimal'], default: 'glow' },
+      { key: 'author', label: 'Author / Source', type: 'text', default: 'Author' },
+      { key: 'body', label: 'Quote Text', type: 'textarea', spanFull: true, default: 'Insert a memorable quote or excerpt here.' },
+    ],
+    build: (v) => `<QuoteFrame variant="${v.variant}" author="${v.author}">\n${v.body}\n</QuoteFrame>`,
+  },
+  {
+    id: 'takeaway',
+    cat: 'cards',
+    icon: '🎯',
+    label: 'Takeaway',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', default: 'Key Takeaway' },
+      { key: 'body', label: 'Summary', type: 'textarea', spanFull: true, default: 'The single most important point to remember.' },
+    ],
+    build: (v) => `<Takeaway title="${v.title}">\n${v.body}\n</Takeaway>`,
+  },
+  {
+    id: 'definition',
+    cat: 'cards',
+    icon: '📖',
+    label: 'Definition',
+    fields: [
+      { key: 'term', label: 'Term', type: 'text', default: 'Concept' },
+      { key: 'body', label: 'Definition', type: 'textarea', spanFull: true, default: 'Clear, concise explanation of the term.' },
+    ],
+    build: (v) => `<Definition term="${v.term}">\n${v.body}\n</Definition>`,
+  },
+  {
+    id: 'stat',
+    cat: 'cards',
+    icon: '📊',
+    label: 'Stat',
+    fields: [
+      { key: 'value', label: 'Value', type: 'text', default: '99.9%' },
+      { key: 'label', label: 'Label', type: 'text', default: 'Offline Ready' },
+      { key: 'note', label: 'Footnote (optional)', type: 'text', default: 'Zero external servers' },
+    ],
+    build: (v) => `<Stat value="${v.value}" label="${v.label}" note="${v.note}" />`,
+  },
+  {
+    id: 'progress',
+    cat: 'cards',
+    icon: '📈',
+    label: 'Progress',
+    fields: [
+      { key: 'label', label: 'Label', type: 'text', default: 'Chapter Progress' },
+      { key: 'value', label: 'Current', type: 'text', default: '75' },
+      { key: 'max', label: 'Max', type: 'text', default: '100' },
+    ],
+    build: (v) => `<Progress label="${v.label}" value="${v.value}" max="${v.max}" />`,
+  },
+  // STRUCTURE
+  {
+    id: 'steps',
+    cat: 'structure',
+    icon: '🔢',
+    label: 'Steps',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', default: 'Step-by-Step Guide' },
+      { key: 'body', label: 'Steps (one per line: Title | Description)', type: 'textarea', spanFull: true, default: 'Capture quickly | Drop notes or voice memos in Instant mode\nPolish visually | Click any message in Text-Maker to add MDX blocks\nPublish .oru | Sync across all devices with one click' },
+    ],
+    build: (v) => `<Steps title="${v.title}">\n${v.body}\n</Steps>`,
+  },
+  {
+    id: 'keypoints',
+    cat: 'structure',
+    icon: '📌',
+    label: 'KeyPoints',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', default: 'Key Points' },
+      { key: 'body', label: 'Bullet Items (one per line)', type: 'textarea', spanFull: true, default: '- First key insight\n- Second key insight\n- Third key insight' },
+    ],
+    build: (v) => `<KeyPoints title="${v.title}">\n${v.body}\n</KeyPoints>`,
+  },
+  {
+    id: 'proscons',
+    cat: 'structure',
+    icon: '⚖️',
+    label: 'ProsCons',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', default: 'Trade-off Analysis' },
+      { key: 'body', label: 'Lines (+ for Pro, - for Con)', type: 'textarea', spanFull: true, default: '+ Fast local offline access\n+ Portable single-file archive\n- Requires initial setup' },
+    ],
+    build: (v) => `<ProsCons title="${v.title}">\n${v.body}\n</ProsCons>`,
+  },
+  {
+    id: 'timeline',
+    cat: 'structure',
+    icon: '⏳',
+    label: 'Timeline',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', default: 'Project Timeline' },
+      { key: 'body', label: 'Events (Date | Heading | Detail)', type: 'textarea', spanFull: true, default: 'Day 1 | Kickoff | Defined goals and recorded initial voice memo\nDay 3 | Prototype | Built first interactive .oru draft' },
+    ],
+    build: (v) => `<Timeline title="${v.title}">\n${v.body}\n</Timeline>`,
+  },
+  {
+    id: 'table',
+    cat: 'structure',
+    icon: '📊',
+    label: 'Table',
+    fields: [
+      { key: 'body', label: 'Rows (pipe-separated, first row is header)', type: 'textarea', spanFull: true, default: 'Mode | Best For | Speed\nInstant Editing | Quick chat capture & voice memos | Immediate\nText-Maker | Rich interactive MDX components | Visual' },
+    ],
+    build: (v) => `:::table\n${v.body}\n:::`,
+  },
+  // INTERACTIVE
+  {
+    id: 'accordion',
+    cat: 'interactive',
+    icon: '📂',
+    label: 'Accordion',
+    fields: [
+      { key: 'title', label: 'Summary / Question', type: 'text', default: 'Click to expand details' },
+      { key: 'body', label: 'Hidden Content', type: 'textarea', spanFull: true, default: 'Detailed explanation, notes, or nested Markdown go here.' },
+    ],
+    build: (v) => `<Accordion title="${v.title}">\n${v.body}\n</Accordion>`,
+  },
+  {
+    id: 'tabs',
+    cat: 'interactive',
+    icon: '🗂️',
+    label: 'Tabs',
+    fields: [
+      { key: 'tab1', label: 'Tab 1 Label', type: 'text', default: 'Overview' },
+      { key: 'body1', label: 'Tab 1 Content', type: 'textarea', default: 'Content for the first tab.' },
+      { key: 'tab2', label: 'Tab 2 Label', type: 'text', default: 'Details' },
+      { key: 'body2', label: 'Tab 2 Content', type: 'textarea', default: 'Content for the second tab.' },
+    ],
+    build: (v) => `<Tabs>\n<Tab label="${v.tab1}">\n${v.body1}\n</Tab>\n<Tab label="${v.tab2}">\n${v.body2}\n</Tab>\n</Tabs>`,
+  },
+  {
+    id: 'checklist',
+    cat: 'interactive',
+    icon: '☑️',
+    label: 'Checklist',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', default: 'Action Items' },
+      { key: 'body', label: 'Items ([x] done, [ ] todo)', type: 'textarea', spanFull: true, default: '[x] Record voice memo\n[ ] Add MDX callout\n[ ] Publish updated .oru' },
+    ],
+    build: (v) => `<Checklist title="${v.title}">\n${v.body}\n</Checklist>`,
+  },
+  {
+    id: 'spoiler',
+    cat: 'interactive',
+    icon: '🫣',
+    label: 'Spoiler Box',
+    fields: [
+      { key: 'label', label: 'Prompt Label', type: 'text', default: 'Click to reveal answer' },
+      { key: 'body', label: 'Hidden Content', type: 'textarea', spanFull: true, default: 'Hidden spoiler text goes here.' },
+    ],
+    build: (v) => `<Spoiler label="${v.label}">\n${v.body}\n</Spoiler>`,
+  },
+  {
+    id: 'quiz',
+    cat: 'interactive',
+    icon: '✅',
+    label: 'Quiz',
+    fields: [
+      { key: 'question', label: 'Question', type: 'text', spanFull: true, default: 'Which mode is best for rapid messenger-style capture?' },
+      { key: 'correct', label: 'Correct Option Index (0-based)', type: 'text', default: '0' },
+      { key: 'body', label: 'Options (- Option | Explanation)', type: 'textarea', spanFull: true, default: '- Instant Editing | Exactly! Press Enter to capture effortlessly.\n- Settings Panel | Settings are for book metadata.' },
+    ],
+    build: (v) => `<Quiz id="q-${Date.now().toString().slice(-4)}" question="${v.question}" correct="${v.correct || '0'}">\n${v.body}\n</Quiz>`,
+  },
+  // CODE & MEDIA
+  {
+    id: 'terminal',
+    cat: 'code',
+    icon: '🖥️',
+    label: 'Terminal',
+    fields: [
+      { key: 'title', label: 'Window Title', type: 'text', default: 'bash' },
+      { key: 'body', label: 'Commands / Output', type: 'textarea', spanFull: true, default: '$ oru-maker pack ./dist -o book.oru\n✓ Packed book.oru' },
+    ],
+    build: (v) => `<Terminal title="${v.title}">\n${v.body}\n</Terminal>`,
+  },
+  {
+    id: 'code',
+    cat: 'code',
+    icon: '⌨️',
+    label: 'Code Block',
+    fields: [
+      { key: 'lang', label: 'Language', type: 'text', default: 'rust' },
+      { key: 'body', label: 'Code', type: 'textarea', spanFull: true, default: 'fn main() {\n    println!("Hello .oru!");\n}' },
+    ],
+    build: (v) => `\`\`\`${v.lang}\n${v.body}\n\`\`\``,
+  },
+  {
+    id: 'wiki',
+    cat: 'code',
+    icon: '🔗',
+    label: 'Wiki Link',
+    fields: [
+      { key: 'slug', label: 'Target Entry', type: 'entry-select', default: '' },
+      { key: 'label', label: 'Display Label (optional)', type: 'text', default: '' },
+    ],
+    build: (v) => (v.label ? `[[${v.slug}|${v.label}]]` : `[[${v.slug}]]`),
+    inline: true,
+  },
+  {
+    id: 'embed',
+    cat: 'code',
+    icon: '▶️',
+    label: 'Embed',
+    fields: [
+      { key: 'src', label: 'Embed URL (e.g. YouTube embed)', type: 'text', spanFull: true, default: 'https://www.youtube-nocookie.com/embed/VIDEO_ID' },
+      { key: 'title', label: 'Caption', type: 'text', spanFull: true, default: 'Video Walkthrough' },
+    ],
+    build: (v) => `<Embed src="${v.src}" title="${v.title}" />`,
+  },
+  // INLINE POLISH
+  {
+    id: 'highlight',
+    cat: 'inline',
+    icon: '🖍️',
+    label: 'Highlight',
+    inline: true,
+    fields: [
+      { key: 'color', label: 'Color', type: 'select', options: ['yellow', 'green', 'blue', 'pink', 'purple'], default: 'yellow' },
+      { key: 'body', label: 'Highlighted Text', type: 'text', spanFull: true, default: 'important phrase' },
+    ],
+    build: (v) => `<Highlight color="${v.color}">${v.body}</Highlight>`,
+  },
+  {
+    id: 'badge',
+    cat: 'inline',
+    icon: '🏷️',
+    label: 'Badge',
+    inline: true,
+    fields: [
+      { key: 'tone', label: 'Tone', type: 'select', options: ['accent', 'success', 'warning', 'danger', 'muted'], default: 'accent' },
+      { key: 'body', label: 'Badge Text', type: 'text', spanFull: true, default: 'NEW' },
+    ],
+    build: (v) => `<Badge tone="${v.tone}">${v.body}</Badge>`,
+  },
+  {
+    id: 'kbd',
+    cat: 'inline',
+    icon: '⌨️',
+    label: 'Kbd',
+    inline: true,
+    quickWrap: (sel) => `<Kbd>${sel}</Kbd>`,
+    fields: [
+      { key: 'body', label: 'Key Shortcut', type: 'text', spanFull: true, default: 'Ctrl+S' },
+    ],
+    build: (v) => `<Kbd>${v.body}</Kbd>`,
+  },
+  {
+    id: 'inline-spoiler',
+    cat: 'inline',
+    icon: '🫣',
+    label: 'Inline Spoiler',
+    inline: true,
+    quickWrap: (sel) => `<Spoiler>${sel}</Spoiler>`,
+    fields: [
+      { key: 'body', label: 'Hidden Text', type: 'text', spanFull: true, default: 'secret text' },
+    ],
+    build: (v) => `<Spoiler>${v.body}</Spoiler>`,
+  },
+];
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
@@ -129,7 +426,98 @@ async function init() {
   }
 }
 
-async function loadBook(slug) {
+function getActiveEntry() {
+  return (state.book?.entries || []).find((e) => e.slug === state.entrySlug) || null;
+}
+
+function hasRichMarkers(body) {
+  return /:::|<(Callout|QuoteFrame|Takeaway|KeyPoints|Steps|Timeline|ProsCons|Accordion|Tabs|Checklist|Terminal|Definition|Spoiler|Quiz|Stat|Progress|Embed|Highlight|Badge|Kbd)\b/.test(body || '');
+}
+
+function hydrateRichContent(root) {
+  if (!root) return;
+  root.querySelectorAll('.oru-spoiler').forEach((el) => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      el.classList.toggle('revealed');
+    });
+  });
+  root.querySelectorAll('.oru-tabs').forEach((tabs) => {
+    const btns = Array.from(tabs.querySelectorAll(':scope > .oru-tab-bar > .oru-tab-btn'));
+    const panels = Array.from(tabs.querySelectorAll(':scope > .oru-tab-panels > .oru-tab-panel'));
+    btns.forEach((btn, idx) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        btns.forEach((b, j) => b.classList.toggle('active', j === idx));
+        panels.forEach((p, j) => { p.hidden = j !== idx; });
+      });
+    });
+  });
+  root.querySelectorAll('.oru-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(btn.dataset.code || '');
+        const t = btn.textContent;
+        btn.textContent = '✓';
+        setTimeout(() => { btn.textContent = t; }, 1100);
+      } catch {}
+    });
+  });
+  root.querySelectorAll('.oru-quiz').forEach((qroot) => {
+    const correct = Number(qroot.dataset.correct);
+    const fb = qroot.querySelector('.oru-quiz-fb');
+    const btns = Array.from(qroot.querySelectorAll('.oru-quiz-opt'));
+    btns.forEach((b, idx) => {
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        btns.forEach((o, j) => {
+          o.classList.remove('correct', 'wrong');
+          if (j === idx) o.classList.add(j === correct ? 'correct' : 'wrong');
+        });
+        if (fb) fb.textContent = (idx === correct ? '✓ ' : '✗ ') + (b.dataset.exp || '');
+      });
+    });
+  });
+  root.querySelectorAll('.oru-accordion summary, .oru-check-item').forEach((el) => {
+    el.addEventListener('click', (ev) => ev.stopPropagation());
+  });
+  root.querySelectorAll('a.wiki-link[data-wiki-slug]').forEach((a) => {
+    a.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const slug = a.getAttribute('data-wiki-slug');
+      if (slug) selectEntry(slug);
+    });
+  });
+}
+
+function showUndoToast(bookSlug, entrySnapshot, text = 'Message deleted') {
+  if (state.undoDelete?.timer) clearTimeout(state.undoDelete.timer);
+  const toast = document.getElementById('undoToast');
+  document.getElementById('undoToastText').textContent = text;
+  toast.hidden = false;
+  const timer = setTimeout(() => {
+    toast.hidden = true;
+    state.undoDelete = null;
+  }, 6000);
+  state.undoDelete = { bookSlug, entrySnapshot, timer };
+}
+
+document.getElementById('undoToastBtn').addEventListener('click', async () => {
+  if (!state.undoDelete) return;
+  const { bookSlug, entrySnapshot, timer } = state.undoDelete;
+  clearTimeout(timer);
+  state.undoDelete = null;
+  document.getElementById('undoToast').hidden = true;
+  await api(`/api/books/${encodeURIComponent(bookSlug)}/entries`, {
+    method: 'POST',
+    body: JSON.stringify(entrySnapshot),
+  });
+  await loadBook(bookSlug, { preserveScroll: true });
+});
+
+async function loadBook(slug, opts = {}) {
   if (!slug) return;
   state.book = await api(`/api/books/${encodeURIComponent(slug)}`);
   renderEntriesList();
@@ -138,9 +526,10 @@ async function loadBook(slug) {
     const nextEntry = state.entrySlug && state.book.entries.some((e) => e.slug === state.entrySlug)
       ? state.entrySlug
       : state.book.entries[0].slug;
-    selectEntry(nextEntry);
+    await selectEntry(nextEntry, opts);
   } else {
     state.entrySlug = null;
+    state.tmMsgId = null;
     document.getElementById('chatActive').hidden = true;
     document.getElementById('chatEmpty').hidden = false;
   }
@@ -173,9 +562,13 @@ function renderEntriesList() {
   }
 }
 
-function selectEntry(slug) {
+async function selectEntry(slug, opts = {}) {
+  if (state.tmDirty && state.tmMsgId && state.entrySlug && state.entrySlug !== slug) {
+    await saveTextMakerMessage({ reload: false });
+  }
   state.entrySlug = slug;
-  const entry = state.book.entries.find((e) => e.slug === slug);
+  state.inlineEditId = null;
+  const entry = getActiveEntry();
   if (!entry) return;
 
   document.getElementById('chatEmpty').hidden = true;
@@ -185,17 +578,292 @@ function selectEntry(slug) {
   document.getElementById('pinEntryBtn').textContent = entry.pinned ? '📌 Pinned' : '📌 Pin';
 
   renderEntriesList();
-  renderMessageStream(entry);
+  await renderMessageStream(entry, opts);
+  syncTextMakerWithEntry();
 }
 
-function renderMessageStream(entry) {
-  const stream = document.getElementById('messageStream');
-  stream.innerHTML = '';
-  const bookSlug = state.book.meta.slug;
+function applyEditMode(mode) {
+  state.editMode = mode === 'textmaker' ? 'textmaker' : 'instant';
+  localStorage.setItem('oru-studio-edit-mode', state.editMode);
 
-  for (const msg of entry.messages || []) {
+  const ws = document.getElementById('chatWorkspace');
+  const tmPane = document.getElementById('textMakerPane');
+  const tmHint = document.getElementById('tmHintBanner');
+  const composer = document.getElementById('composerForm');
+  const isTm = state.editMode === 'textmaker';
+
+  document.getElementById('instantModeBtn').classList.toggle('active', !isTm);
+  document.getElementById('textMakerModeBtn').classList.toggle('active', isTm);
+  ws.classList.toggle('textmaker-open', isTm);
+  tmPane.hidden = !isTm;
+  tmHint.hidden = !isTm;
+  composer.hidden = isTm;
+
+  if (isTm) {
+    state.inlineEditId = null;
+    syncTextMakerWithEntry();
+  } else {
+    closeTmBuilder();
+  }
+  highlightSelectedBubble();
+}
+
+function applyTmView(view) {
+  state.tmView = ['split', 'write', 'preview'].includes(view) ? view : 'split';
+  localStorage.setItem('oru-studio-tm-view', state.tmView);
+  const split = document.getElementById('tmSplit');
+  split.classList.remove('view-split', 'view-write', 'view-preview');
+  split.classList.add(`view-${state.tmView}`);
+  document.querySelectorAll('[data-tm-view]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tmView === state.tmView);
+  });
+}
+
+function highlightSelectedBubble() {
+  document.querySelectorAll('#messageStream .bubble').forEach((el) => {
+    el.classList.toggle('tm-selected', state.editMode === 'textmaker' && el.dataset.msgId === state.tmMsgId);
+  });
+}
+
+async function openMessageInTextMaker(msgId) {
+  if (state.tmDirty && state.tmMsgId && state.tmMsgId !== msgId) {
+    await saveTextMakerMessage({ reload: false });
+  }
+  state.tmMsgId = msgId;
+  if (state.editMode !== 'textmaker') {
+    applyEditMode('textmaker');
+  } else {
+    syncTextMakerWithEntry();
+    highlightSelectedBubble();
+  }
+}
+
+function syncTextMakerWithEntry() {
+  if (state.editMode !== 'textmaker') return;
+  const entry = getActiveEntry();
+  const msgs = entry?.messages || [];
+  if (!msgs.length) {
+    state.tmMsgId = null;
+    state.tmDirty = false;
+    document.getElementById('tmEmpty').hidden = false;
+    document.getElementById('tmBody').hidden = true;
+    document.getElementById('tmMsgBadge').textContent = 'No messages yet';
+    document.getElementById('tmDirtyDot').hidden = true;
+    return;
+  }
+
+  let idx = msgs.findIndex((m) => m.id === state.tmMsgId);
+  if (idx < 0) {
+    idx = msgs.length - 1;
+    state.tmMsgId = msgs[idx].id;
+  }
+  const msg = msgs[idx];
+  document.getElementById('tmEmpty').hidden = true;
+  document.getElementById('tmBody').hidden = false;
+  document.getElementById('tmMsgBadge').textContent = `#${idx + 1} of ${msgs.length} · ${msg.kind}`;
+  document.getElementById('tmPrevBtn').disabled = idx <= 0;
+  document.getElementById('tmNextBtn').disabled = idx >= msgs.length - 1;
+
+  const editor = document.getElementById('tmEditor');
+  editor.value = msg.body || '';
+  state.tmDirty = false;
+  document.getElementById('tmDirtyDot').hidden = true;
+  highlightSelectedBubble();
+  refreshTmLivePreview();
+}
+
+async function refreshTmLivePreview() {
+  if (!state.book) return;
+  const body = document.getElementById('tmEditor').value;
+  const preview = document.getElementById('tmPreview');
+  if (!body.trim()) {
+    preview.innerHTML = '<p class="muted">Live preview will appear here as you write or insert MDX components...</p>';
+    return;
+  }
+  try {
+    const res = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/render-preview`, {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    });
+    preview.innerHTML = res.html || '';
+    hydrateRichContent(preview);
+  } catch {
+    preview.textContent = body;
+  }
+}
+
+function scheduleTmPreview() {
+  clearTimeout(state.tmPreviewTimer);
+  state.tmPreviewTimer = setTimeout(refreshTmLivePreview, 140);
+}
+
+async function saveTextMakerMessage({ reload = true } = {}) {
+  if (!state.book || !state.entrySlug || !state.tmMsgId) return;
+  const body = document.getElementById('tmEditor').value;
+  const bookSlug = state.book.meta.slug;
+  await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(state.entrySlug)}/messages/${encodeURIComponent(state.tmMsgId)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ body }),
+  });
+  state.tmDirty = false;
+  document.getElementById('tmDirtyDot').hidden = true;
+  const saveBtn = document.getElementById('tmSaveBtn');
+  const prev = saveBtn.textContent;
+  saveBtn.textContent = '✓ Saved';
+  setTimeout(() => { saveBtn.textContent = prev; }, 1000);
+  if (reload) {
+    await loadBook(bookSlug, { preserveScroll: true });
+  }
+}
+
+async function createAndEditNewTmMessage() {
+  if (!state.book || !state.entrySlug) return;
+  if (state.tmDirty && state.tmMsgId) {
+    await saveTextMakerMessage({ reload: false });
+  }
+  const bookSlug = state.book.meta.slug;
+  const updatedEntry = await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(state.entrySlug)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'text', body: '' }),
+  });
+  const newest = updatedEntry.messages?.[updatedEntry.messages.length - 1];
+  if (newest) state.tmMsgId = newest.id;
+  await loadBook(bookSlug);
+  document.getElementById('tmEditor')?.focus();
+}
+
+function renderTmPalette() {
+  const grid = document.getElementById('tmCompGrid');
+  if (!grid) return;
+  const items = TM_COMPONENTS.filter((c) => state.tmCategory === 'all' || c.cat === state.tmCategory);
+  grid.innerHTML = '';
+  for (const comp of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `tm-comp-btn ${state.tmActiveBuilder?.id === comp.id ? 'active' : ''}`;
+    btn.innerHTML = `<span>${comp.icon}</span><span>${escapeHtml(comp.label)}</span>`;
+    btn.addEventListener('click', () => handleTmComponentPick(comp));
+    grid.appendChild(btn);
+  }
+}
+
+function insertIntoTmEditor(snippet, isInline = false) {
+  const ed = document.getElementById('tmEditor');
+  const start = state.tmSelStart ?? ed.selectionStart ?? ed.value.length;
+  const end = state.tmSelEnd ?? ed.selectionEnd ?? start;
+  const before = ed.value.slice(0, start);
+  const after = ed.value.slice(end);
+  const padBefore = !isInline && before.length > 0 && !before.endsWith('\n\n')
+    ? (before.endsWith('\n') ? '\n' : '\n\n')
+    : '';
+  const padAfter = !isInline && after.length > 0 && !after.startsWith('\n') ? '\n\n' : (!isInline ? '\n' : '');
+  const full = `${padBefore}${snippet}${padAfter}`;
+  ed.value = before + full + after;
+  const caret = before.length + full.length;
+  ed.focus();
+  ed.setSelectionRange(caret, caret);
+  state.tmSelStart = caret;
+  state.tmSelEnd = caret;
+  state.tmDirty = true;
+  document.getElementById('tmDirtyDot').hidden = false;
+  refreshTmLivePreview();
+}
+
+function handleTmComponentPick(comp) {
+  const ed = document.getElementById('tmEditor');
+  state.tmSelStart = ed.selectionStart ?? ed.value.length;
+  state.tmSelEnd = ed.selectionEnd ?? state.tmSelStart;
+  const selected = ed.value.slice(state.tmSelStart, state.tmSelEnd);
+
+  // One-click instant wrap when text is selected for quick inline components
+  if (selected.trim() && comp.quickWrap) {
+    insertIntoTmEditor(comp.quickWrap(selected), true);
+    closeTmBuilder();
+    return;
+  }
+
+  openTmBuilder(comp, selected);
+}
+
+function openTmBuilder(comp, selectedText = '') {
+  state.tmActiveBuilder = comp;
+  renderTmPalette();
+  const form = document.getElementById('tmBuilder');
+  const fieldsEl = document.getElementById('tmBuilderFields');
+  document.getElementById('tmBuilderTitle').textContent = `${comp.icon} Insert ${comp.label}`;
+  fieldsEl.innerHTML = '';
+
+  for (const f of comp.fields) {
+    const label = document.createElement('label');
+    if (f.spanFull) label.className = 'span-full';
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = f.label;
+    label.appendChild(titleSpan);
+
+    let ctrl;
+    if (f.type === 'select') {
+      ctrl = document.createElement('select');
+      ctrl.innerHTML = f.options.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join('');
+      ctrl.value = f.default || f.options[0];
+    } else if (f.type === 'entry-select') {
+      ctrl = document.createElement('select');
+      const entries = state.book?.entries || [];
+      ctrl.innerHTML = entries.map((e) => `<option value="${escapeHtml(e.slug)}">${escapeHtml(e.icon)} ${escapeHtml(e.title)} (${escapeHtml(e.slug)})</option>`).join('');
+      const other = entries.find((e) => e.slug !== state.entrySlug) || entries[0];
+      if (other) ctrl.value = other.slug;
+    } else if (f.type === 'textarea') {
+      ctrl = document.createElement('textarea');
+      ctrl.rows = 3;
+      ctrl.value = (f.key === 'body' && selectedText.trim()) ? selectedText : (f.default || '');
+    } else {
+      ctrl = document.createElement('input');
+      ctrl.type = 'text';
+      ctrl.value = ((f.key === 'body' || f.key === 'label') && selectedText.trim()) ? selectedText : (f.default || '');
+    }
+    ctrl.dataset.fieldKey = f.key;
+    label.appendChild(ctrl);
+    fieldsEl.appendChild(label);
+  }
+
+  form.hidden = false;
+  fieldsEl.querySelector('input, textarea, select')?.focus();
+}
+
+function closeTmBuilder() {
+  state.tmActiveBuilder = null;
+  document.getElementById('tmBuilder').hidden = true;
+  renderTmPalette();
+}
+
+async function renderMessageStream(entry, opts = {}) {
+  const stream = document.getElementById('messageStream');
+  const prevScroll = stream.scrollTop;
+  const bookSlug = state.book.meta.slug;
+  const msgs = entry.messages || [];
+
+  // Batch render all message bodies via the exact Rust MDX renderer for 100% parity
+  let renderedMap = {};
+  if (msgs.length) {
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(bookSlug)}/render-preview`, {
+        method: 'POST',
+        body: JSON.stringify({ items: msgs.map((m) => ({ id: m.id, body: m.body || '' })) }),
+      });
+      renderedMap = res.items || {};
+    } catch {
+      renderedMap = {};
+    }
+  }
+
+  stream.innerHTML = '';
+
+  for (const msg of msgs) {
     const el = document.createElement('article');
     el.className = 'bubble';
+    el.dataset.msgId = msg.id;
+    if (state.editMode === 'textmaker' && state.tmMsgId === msg.id) {
+      el.classList.add('tm-selected');
+    }
 
     let mediaHtml = '';
     if (msg.media_url) {
@@ -212,39 +880,128 @@ function renderMessageStream(entry) {
       }
     }
 
+    const bodyHtml = renderedMap[msg.id]
+      ? renderedMap[msg.id]
+      : (msg.body ? `<p>${escapeHtml(msg.body)}</p>` : '<p class="muted">(empty message)</p>');
+
     el.innerHTML = `
       ${mediaHtml}
-      <div class="bubble-body">${escapeHtml(msg.body)}</div>
+      <div class="bubble-body rich-content">${bodyHtml}</div>
       <div class="bubble-foot">
         <span>${escapeHtml(msg.created_at)} · ${escapeHtml(msg.kind)}</span>
         <div class="bubble-actions">
-          <button type="button" class="tiny-btn edit-msg">Edit</button>
-          <button type="button" class="tiny-btn danger del-msg">Delete</button>
+          <button type="button" class="tiny-btn edit-msg" title="Quick inline edit">✎ Edit</button>
+          <button type="button" class="tiny-btn accent-text tm-msg" title="Style with rich MDX components in Text-Maker">✨ Text-Maker</button>
+          <button type="button" class="tiny-btn danger del-msg" title="Instant delete (with Undo)">🗑</button>
         </div>
       </div>
     `;
 
-    el.querySelector('.edit-msg').addEventListener('click', async () => {
-      const updated = prompt('Edit message / caption:', msg.body);
-      if (updated === null) return;
-      await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify({ body: updated }),
-      });
-      await loadBook(bookSlug);
+    hydrateRichContent(el.querySelector('.bubble-body'));
+
+    // In Text-Maker mode, clicking anywhere on a bubble selects it into Text-Maker Studio!
+    el.addEventListener('click', (ev) => {
+      if (ev.target.closest('button, a, audio, video, textarea, input, summary')) return;
+      if (state.editMode === 'textmaker') {
+        openMessageInTextMaker(msg.id);
+      }
     });
 
-    el.querySelector('.del-msg').addEventListener('click', async () => {
-      if (!confirm('Delete this block?')) return;
+    // In Instant mode, double-clicking a bubble starts fast inline editing
+    el.querySelector('.bubble-body').addEventListener('dblclick', () => {
+      if (state.editMode === 'instant') {
+        startInlineEdit(el, entry, msg);
+      }
+    });
+
+    el.querySelector('.edit-msg').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      startInlineEdit(el, entry, msg);
+    });
+
+    el.querySelector('.tm-msg').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openMessageInTextMaker(msg.id);
+    });
+
+    el.querySelector('.del-msg').addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const entrySnapshot = structuredClone(entry);
+      if (state.tmMsgId === msg.id) state.tmMsgId = null;
       await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`, {
         method: 'DELETE',
       });
-      await loadBook(bookSlug);
+      showUndoToast(bookSlug, entrySnapshot, 'Message deleted');
+      await loadBook(bookSlug, { preserveScroll: true });
     });
 
     stream.appendChild(el);
   }
-  stream.scrollTop = stream.scrollHeight;
+
+  stream.scrollTop = opts.preserveScroll ? prevScroll : stream.scrollHeight;
+}
+
+function startInlineEdit(bubbleEl, entry, msg) {
+  const bookSlug = state.book.meta.slug;
+  const bodyEl = bubbleEl.querySelector('.bubble-body');
+  if (!bodyEl || bubbleEl.dataset.editing === '1') return;
+  bubbleEl.dataset.editing = '1';
+  state.inlineEditId = msg.id;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'inline-edit-wrap';
+  wrap.innerHTML = `
+    <textarea rows="3"></textarea>
+    <div class="inline-edit-actions">
+      <button type="button" class="tiny-btn accent-text promote-tm">✨ Open in Text-Maker</button>
+      <div class="row-gap">
+        <button type="button" class="ghost-btn compact-btn cancel-inline">Cancel</button>
+        <button type="button" class="primary-btn compact-btn save-inline">Save</button>
+      </div>
+    </div>
+  `;
+  const ta = wrap.querySelector('textarea');
+  ta.value = msg.body || '';
+  bodyEl.replaceWith(wrap);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+
+  const commit = async () => {
+    const updated = ta.value;
+    state.inlineEditId = null;
+    await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ body: updated }),
+    });
+    await loadBook(bookSlug, { preserveScroll: true });
+  };
+
+  const cancel = () => {
+    state.inlineEditId = null;
+    renderMessageStream(getActiveEntry() || entry, { preserveScroll: true });
+  };
+
+  wrap.querySelector('.save-inline').addEventListener('click', commit);
+  wrap.querySelector('.cancel-inline').addEventListener('click', cancel);
+  wrap.querySelector('.promote-tm').addEventListener('click', async () => {
+    if (ta.value !== (msg.body || '')) {
+      await api(`/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ body: ta.value }),
+      });
+      await loadBook(bookSlug, { preserveScroll: true });
+    }
+    await openMessageInTextMaker(msg.id);
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      cancel();
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      commit();
+    }
+  });
 }
 
 function setPendingAttachment(att) {
@@ -255,7 +1012,7 @@ function setPendingAttachment(att) {
     return;
   }
   bar.hidden = false;
-  document.getElementById('pendingLabel').textContent = `Ready to send (${att.kind}): ${att.media_name} — add a caption below and click Send!`;
+  document.getElementById('pendingLabel').textContent = `Ready to send (${att.kind}): ${att.media_name} — add a caption below and press Enter!`;
 }
 
 async function uploadMediaBlob(filename, blob, kindHint = 'file') {
@@ -337,31 +1094,7 @@ document.getElementById('attachMediaInput').addEventListener('change', async (ev
 
 document.getElementById('clearPendingBtn').addEventListener('click', () => setPendingAttachment(null));
 
-document.getElementById('toggleCompBtn').addEventListener('click', () => {
-  const bar = document.getElementById('componentBar');
-  bar.hidden = !bar.hidden;
-});
-
-document.querySelectorAll('[data-tpl]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const ta = document.getElementById('composerInput');
-    const otherEntry = (state.book?.entries || []).find((e) => e.slug !== state.entrySlug);
-    const sampleSlug = otherEntry ? otherEntry.slug : 'journal-start';
-    const map = {
-      callout: `:::callout tip | Key Note\nWrite your highlighted note here.\n:::\n`,
-      quote: `:::quote glow | Attribution\nInsert a memorable quote or reference here.\n:::\n`,
-      quiz: `:::quiz q-${Date.now().toString().slice(-3)} | Your interactive question? | 0\n- Correct answer | Well done! Explanation here.\n- Another option | Try again.\n:::\n`,
-      spoiler: `:::spoiler Click to reveal\nHidden answer or details go here.\n:::\n`,
-      code: `\`\`\`bash\noru-maker inspect ./book.oru\n\`\`\`\n`,
-      table: `:::table\nFeature | Traditional | Oru Studio\nVoice Notes | Separate app + manual rename | Direct capture + caption inside .oru\nSync | Manual copy | One-click subscription update\n:::\n`,
-      wiki: `See related entry: [[${sampleSlug}|Related Note]]`,
-      embed: `:::embed https://www.youtube-nocookie.com/embed/VIDEO_ID | Video Walkthrough\n`,
-    };
-    ta.value += (ta.value ? '\n' : '') + (map[btn.dataset.tpl] || '');
-    ta.focus();
-  });
-});
-
+// Instant Mode Composer: Enter sends immediately (Shift+Enter inserts newline), Paste attaches images
 document.getElementById('composerForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!state.book || !state.entrySlug) return;
@@ -370,7 +1103,7 @@ document.getElementById('composerForm').addEventListener('submit', async (e) => 
   const att = state.pendingMedia;
   if (!body && !att) return;
 
-  const kind = att ? att.kind : (body.includes(':::') ? 'component' : 'text');
+  const kind = att ? att.kind : (hasRichMarkers(body) ? 'component' : 'text');
   await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/messages`, {
     method: 'POST',
     body: JSON.stringify({
@@ -383,12 +1116,111 @@ document.getElementById('composerForm').addEventListener('submit', async (e) => 
   input.value = '';
   setPendingAttachment(null);
   await loadBook(state.book.meta.slug);
+  input.focus();
 });
 
 document.getElementById('composerInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     document.getElementById('composerForm').requestSubmit();
+  }
+});
+
+document.getElementById('composerInput').addEventListener('paste', async (e) => {
+  const items = e.clipboardData?.items;
+  if (!items || !state.book) return;
+  for (const item of items) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) {
+        const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        await uploadMediaBlob(`paste-${ts}.${ext}`, file, 'image');
+        break;
+      }
+    }
+  }
+});
+
+// Two-mode & Text-Maker Studio Controls
+document.querySelectorAll('[data-edit-mode]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    if (btn.dataset.editMode === 'instant' && state.tmDirty && state.tmMsgId) {
+      await saveTextMakerMessage({ reload: true });
+    }
+    applyEditMode(btn.dataset.editMode);
+  });
+});
+
+document.getElementById('tmCloseBtn').addEventListener('click', async () => {
+  if (state.tmDirty && state.tmMsgId) {
+    await saveTextMakerMessage({ reload: true });
+  }
+  applyEditMode('instant');
+});
+
+document.getElementById('tmSaveBtn').addEventListener('click', () => saveTextMakerMessage({ reload: true }));
+document.getElementById('tmNewMsgBtn').addEventListener('click', createAndEditNewTmMessage);
+document.getElementById('tmEmptyNewBtn').addEventListener('click', createAndEditNewTmMessage);
+
+document.getElementById('tmPrevBtn').addEventListener('click', () => {
+  const msgs = getActiveEntry()?.messages || [];
+  const idx = msgs.findIndex((m) => m.id === state.tmMsgId);
+  if (idx > 0) openMessageInTextMaker(msgs[idx - 1].id);
+});
+
+document.getElementById('tmNextBtn').addEventListener('click', () => {
+  const msgs = getActiveEntry()?.messages || [];
+  const idx = msgs.findIndex((m) => m.id === state.tmMsgId);
+  if (idx >= 0 && idx < msgs.length - 1) openMessageInTextMaker(msgs[idx + 1].id);
+});
+
+document.querySelectorAll('[data-tm-view]').forEach((btn) => {
+  btn.addEventListener('click', () => applyTmView(btn.dataset.tmView));
+});
+
+document.querySelectorAll('#tmCatBar .cat-pill').forEach((pill) => {
+  pill.addEventListener('click', () => {
+    state.tmCategory = pill.dataset.cat;
+    document.querySelectorAll('#tmCatBar .cat-pill').forEach((p) => p.classList.toggle('active', p === pill));
+    renderTmPalette();
+  });
+});
+
+document.getElementById('tmBuilderCancel').addEventListener('click', closeTmBuilder);
+document.getElementById('tmBuilderCancel2').addEventListener('click', closeTmBuilder);
+
+document.getElementById('tmBuilder').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!state.tmActiveBuilder) return;
+  const vals = {};
+  document.querySelectorAll('#tmBuilderFields [data-field-key]').forEach((el) => {
+    vals[el.dataset.fieldKey] = el.value.trim();
+  });
+  const snippet = state.tmActiveBuilder.build(vals);
+  insertIntoTmEditor(snippet, Boolean(state.tmActiveBuilder.inline));
+  closeTmBuilder();
+});
+
+document.getElementById('tmEditor').addEventListener('input', () => {
+  state.tmDirty = true;
+  document.getElementById('tmDirtyDot').hidden = false;
+  scheduleTmPreview();
+});
+
+document.getElementById('tmEditor').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveTextMakerMessage({ reload: true });
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const ed = e.target;
+    const s = ed.selectionStart;
+    const end = ed.selectionEnd;
+    ed.value = ed.value.slice(0, s) + '  ' + ed.value.slice(end);
+    ed.setSelectionRange(s + 2, s + 2);
+    state.tmDirty = true;
+    document.getElementById('tmDirtyDot').hidden = false;
   }
 });
 
@@ -463,7 +1295,7 @@ function populateForms() {
   document.getElementById('setAuthor').value = m.author || '';
   document.getElementById('setEdition').value = m.edition || '0.1.0';
   document.getElementById('setAccent').value = m.accent_color || '#4f46e5';
-  document.getElementById('setLocale').value = m.default_locale || 'fa';
+  document.getElementById('setLocale').value = m.default_locale || 'en';
   document.getElementById('setOrigins').value = (m.allowed_origins || []).join(', ');
 
   const p = m.publish || {};
@@ -690,6 +1522,9 @@ document.getElementById('bookSettingsForm').addEventListener('submit', async (e)
 
 applyLang(state.lang);
 applyTheme(state.theme);
+renderTmPalette();
+applyTmView(state.tmView);
+applyEditMode(state.editMode);
 init();
 
 // Graceful desktop lifecycle: keep server alive while any Studio tab is open,

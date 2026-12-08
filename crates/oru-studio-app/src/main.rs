@@ -140,6 +140,7 @@ fn build_app_router(state: StudioState) -> Router {
             put(api_update_message).delete(api_delete_message),
         )
         .route("/api/books/{slug}/ai-export", get(api_ai_export))
+        .route("/api/books/{slug}/render-preview", post(api_render_preview))
         .route(
             "/api/books/{slug}/media",
             post(api_upload_media).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
@@ -469,6 +470,60 @@ async fn api_ai_export(
         )
             .into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct RenderPreviewItem {
+    id: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct RenderPreviewReq {
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    items: Vec<RenderPreviewItem>,
+}
+
+async fn api_render_preview(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(req): Json<RenderPreviewReq>,
+) -> Response {
+    let book = match load_book(&st.workspace_dir, &slug) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    };
+    let mut slug_map: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    for e in &book.entries {
+        slug_map.insert(e.slug.clone(), (e.locale.clone(), e.title.clone()));
+    }
+
+    let html = req
+        .body
+        .as_deref()
+        .map(|b| renderer::render_markdown_for_studio(b, &book.meta.slug, &slug_map));
+    let mut rendered_items = serde_json::Map::new();
+    for item in &req.items {
+        let h = renderer::render_markdown_for_studio(&item.body, &book.meta.slug, &slug_map);
+        rendered_items.insert(item.id.clone(), serde_json::Value::String(h));
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "html": html.unwrap_or_default(),
+            "items": rendered_items,
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1199,5 +1254,99 @@ mod tests {
                 panic!("unrelated TCP listener must not be misidentified as Oru Studio");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn text_maker_render_preview_and_mdx_update_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        create_book(
+            tmp.path(),
+            "MDX Flow",
+            Some("mdx-flow"),
+            Some("Tester"),
+            Some("en"),
+        )
+        .unwrap();
+
+        let state = StudioState {
+            workspace_dir: Arc::new(tmp.path().to_path_buf()),
+            lan: Arc::new(LanAuthState::new(0)),
+            lan_server_handle: Arc::new(RwLock::new(None)),
+            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
+            lifecycle: Arc::new(LifecycleState::new()),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, build_app_router(state)).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Instant mode: append plain text message
+        let appended: serde_json::Value = client
+            .post(format!("{base}/api/books/mdx-flow/entries/english-notes/messages"))
+            .json(&json!({ "kind": "text", "body": "Quick raw thought" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let msg_id = appended["messages"].as_array().unwrap().last().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. Text-Maker mode: upgrade message with rich MDX components
+        let rich_body = r#"Polished with <Highlight color="blue">MDX</Highlight> <Badge tone="success">PRO</Badge>
+
+<Callout type="tip" title="Text-Maker">
+Rendered identically in Studio and compiled .oru!
+</Callout>"#;
+        let updated: serde_json::Value = client
+            .put(format!(
+                "{base}/api/books/mdx-flow/entries/english-notes/messages/{msg_id}"
+            ))
+            .json(&json!({ "body": rich_body }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let updated_msg = updated["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == msg_id)
+            .unwrap();
+        assert_eq!(updated_msg["kind"], "component");
+
+        // 3. Live render-preview endpoint (single + batch)
+        let preview: serde_json::Value = client
+            .post(format!("{base}/api/books/mdx-flow/render-preview"))
+            .json(&json!({
+                "body": rich_body,
+                "items": [
+                    { "id": msg_id, "body": rich_body },
+                    { "id": "xss", "body": "<script>alert(1)</script>" }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let html = preview["html"].as_str().unwrap();
+        assert!(html.contains("oru-callout callout-tip"));
+        assert!(html.contains("oru-hl hl-blue"));
+        assert!(html.contains("oru-badge badge-success"));
+        let xss_html = preview["items"]["xss"].as_str().unwrap();
+        assert!(!xss_html.contains("<script>"));
+        assert!(xss_html.contains("&lt;script&gt;"));
     }
 }
