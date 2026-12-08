@@ -59,6 +59,10 @@ struct Cli {
     /// Enable token-gated Mobile LAN Access immediately on startup.
     #[arg(long)]
     lan: bool,
+
+    /// Do not automatically open Oru Studio in the default web browser on launch.
+    #[arg(long)]
+    no_browser: bool,
 }
 
 #[derive(Clone)]
@@ -714,11 +718,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cli.port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("Oru Studio running at http://{addr}");
+    let url = format!("http://{addr}");
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // Single-instance desktop UX: if Oru Studio is already running on this port,
+            // open the existing session in the user's browser cleanly instead of failing.
+            println!("Oru Studio is already running at {url}");
+            if !cli.no_browser {
+                open_browser(&url);
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+
+    println!("Oru Studio running at {url}");
     println!("Managed workspace: {}", workspace_dir.display());
+    if !cli.no_browser {
+        let open_url = url.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            open_browser(&open_url);
+        });
+    }
     axum::serve(listener, build_app_router(state)).await?;
     Ok(())
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
 }
 
 #[cfg(test)]

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Oru Studio
+Name[fa]=اورو استودیو
+GenericName=Interactive Book & Personal Wiki Studio
+GenericName[fa]=استودیو کتاب تعاملی و ویکی شخصی
+Comment=Create offline .oru interactive books, captioned voice notebooks, and subscription feeds
+Comment[fa]=ساخت کتابچه‌های تعاملی آفلاین .oru، دفترچه ویس و آرشیو شخصی با لینک سابسکرایب
+Exec=/usr/bin/oru-studio
+TryExec=/usr/bin/oru-studio
+Icon=oru-studio
+Terminal=false
+Categories=Office;Education;Utility;
+Keywords=oru;astro;wiki;notebook;ebook;voice;markdown;
+StartupNotify=false

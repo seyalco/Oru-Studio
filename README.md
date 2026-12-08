@@ -48,14 +48,25 @@ flowchart LR
 
 ---
 
-## Quick Start (v0.1)
+## Download & Install (Application Menu Shortcuts Included)
+
+Pre-built native packages are published on **[GitHub Releases](https://github.com/seyalco/Oru-Studio/releases)** with `SHA256SUMS.txt` and automatically register **Oru Studio** in your OS application menu:
+
+| Platform | Package | How to Install |
+| :--- | :--- | :--- |
+| **Linux (Debian / Ubuntu / Mint)** | `oru-studio_<ver>_linux_amd64.deb` | `sudo apt install ./oru-studio_*_linux_amd64.deb` *(adds **Oru Studio** to your Application Menu automatically)* |
+| **Linux (Fedora / RHEL / openSUSE)** | `oru-studio-<ver>-1.x86_64.rpm` | `sudo dnf install ./oru-studio-*.x86_64.rpm` *(adds **Oru Studio** to your Application Menu automatically)* |
+| **Linux (Portable Archive)** | `oru-studio-<ver>-linux-amd64.tar.gz` | Extract and run `./scripts/install-launcher.sh` to install the Application Menu shortcut (`--uninstall` to remove) |
+| **macOS** | `oru-studio-<ver>-macos-arm64.zip` | Extract and drag **Oru Studio.app** to **Applications** |
+| **Windows** | `oru-studio-<ver>-windows-amd64-setup.exe` | Run the installer *(adds Start Menu & optional Desktop shortcuts)* |
+
+Launching **Oru Studio** from the Application Menu automatically starts the local studio server (`127.0.0.1:3350`) and opens it in your default browser; launching it again while already running re-opens the active Studio tab cleanly. Pass `--no-browser` for headless CLI launch.
+
+### Build & Install Launcher From Source
 
 ```bash
-# Run the standalone desktop Studio (defaults to ~/OruBooks workspace on http://127.0.0.1:3350)
-cargo run -p oru-studio-app
-
-# Or point at a custom workspace folder
-cargo run -p oru-studio-app -- --workspace /path/to/my-books --port 3350
+cargo build --release --bin oru-studio
+./scripts/install-launcher.sh ./target/release/oru-studio
 ```
 
 ---

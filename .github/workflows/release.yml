@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.1.0)'
+        required: true
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  linux-packages:
+    name: Linux Native Packages (.deb, .rpm, .tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine release version
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          echo "ORU_VERSION=$VER" >> "$GITHUB_ENV"
+      - name: Build release binary
+        run: cargo build --release --bin oru-studio
+      - name: Install nfpm
+        run: |
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/latest/download/nfpm_2.41.2_Linux_x86_64.tar.gz -o /tmp/nfpm.tar.gz || \
+          curl -fsSL https://install.goreleaser.com/github.com/goreleaser/nfpm.sh | sh -s -- -b /usr/local/bin
+          if [ -f /tmp/nfpm.tar.gz ]; then sudo tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm; fi
+      - name: Build .deb, .rpm, and portable .tar.gz with desktop launcher
+        run: |
+          mkdir -p dist-release
+          export ARCH=amd64 VERSION="$ORU_VERSION" BIN_PATH="target/release/oru-studio"
+          nfpm package -f packaging/nfpm.yaml -p deb -t "dist-release/oru-studio_${ORU_VERSION}_linux_amd64.deb"
+          nfpm package -f packaging/nfpm.yaml -p rpm -t "dist-release/oru-studio-${ORU_VERSION}-1.x86_64.rpm"
+
+          STAGE="dist-release/oru-studio-${ORU_VERSION}-linux-amd64"
+          mkdir -p "$STAGE/branding" "$STAGE/scripts"
+          cp target/release/oru-studio "$STAGE/"
+          cp LICENSE README.md "$STAGE/"
+          cp branding/oru-studio.svg branding/oru-studio.png "$STAGE/branding/"
+          cp scripts/install-launcher.sh "$STAGE/scripts/"
+          chmod +x "$STAGE/oru-studio" "$STAGE/scripts/install-launcher.sh"
+          tar -C dist-release -czf "dist-release/oru-studio-${ORU_VERSION}-linux-amd64.tar.gz" "oru-studio-${ORU_VERSION}-linux-amd64"
+          rm -rf "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-release/*
+
+  macos-bundle:
+    name: macOS App Bundle (.zip)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine release version
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          echo "ORU_VERSION=$VER" >> "$GITHUB_ENV"
+      - name: Build release binary & Oru Studio.app
+        run: |
+          cargo build --release --bin oru-studio
+          APP="dist-release/Oru Studio.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/release/oru-studio "$APP/Contents/MacOS/oru-studio"
+          chmod +x "$APP/Contents/MacOS/oru-studio"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Oru Studio</string>
+            <key>CFBundleDisplayName</key><string>Oru Studio</string>
+            <key>CFBundleIdentifier</key><string>net.seyalcraft.oru.studio</string>
+            <key>CFBundleVersion</key><string>${ORU_VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${ORU_VERSION}</string>
+            <key>CFBundleExecutable</key><string>oru-studio</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict></plist>
+          EOF
+          (cd dist-release && zip -r "oru-studio-${ORU_VERSION}-macos-arm64.zip" "Oru Studio.app")
+          rm -rf "$APP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist-release/*.zip
+
+  windows-installer:
+    name: Windows Installer (.exe + .zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine release version
+        shell: bash
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          echo "ORU_VERSION=$VER" >> "$GITHUB_ENV"
+      - name: Build release binary & Inno Setup installer
+        shell: pwsh
+        run: |
+          cargo build --release --bin oru-studio
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Compress-Archive -Path target\release\oru-studio.exe, LICENSE, README.md -DestinationPath "dist-release\oru-studio-$env:ORU_VERSION-windows-amd64.zip" -Force
+          if (Get-Command iscc -ErrorAction SilentlyContinue) {
+            iscc packaging\windows\oru-studio.iss
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/*
+
+  publish-release:
+    needs: [linux-packages, macos-bundle, windows-installer]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --title "Oru Studio ${GITHUB_REF_NAME}" \
+            --generate-notes
