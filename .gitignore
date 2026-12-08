@@ -1,0 +1,24 @@
+# Rust / Cargo
+target/
+**/*.rs.bk
+
+# Node / Astro
+node_modules/
+dist/
+.astro/
+
+# Local Studio outputs & workspace scratch
+out/
+*.oru
+*.part
+.env
+.env.*
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*~
+*.swp

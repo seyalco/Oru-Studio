@@ -1,0 +1,23 @@
+[package]
+name = "oru-maker-core"
+description = "Core packaging, Astro project inspection, offline auditing, deterministic .oru / single-HTML bundling, and static subscription feed publishing engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+oru-format.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+walkdir.workspace = true
+regex.workspace = true
+base64.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

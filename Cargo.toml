@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/oru-format",
+    "crates/oru-maker-core",
+    "crates/oru-studio-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/seyalco/Oru-Studio"
+homepage = "https://github.com/seyalco/Oru-Studio"
+authors = ["Seyal Zavira <seyal@seyalcraft.net>"]
+
+[workspace.dependencies]
+oru-format = { path = "crates/oru-format" }
+oru-maker-core = { path = "crates/oru-maker-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+walkdir = "2"
+regex = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

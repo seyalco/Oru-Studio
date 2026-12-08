@@ -1,0 +1,18 @@
+[package]
+name = "oru-format"
+description = "Canonical .oru v1 container specification, manifest/feed schemas, zero-extract random-access reader, and CSP policy builder."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

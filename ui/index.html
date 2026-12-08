@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Oru Studio — Personal Interactive Book Studio</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="studio-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="badge">Oru</span>
+          <div>
+            <strong>Oru Studio</strong>
+            <div class="sub" id="workspacePath">~/OruBooks</div>
+          </div>
+        </div>
+
+        <button id="newBookToggle" class="primary-btn full" type="button" data-i18n="newBook">+ New Book</button>
+
+        <form id="newBookForm" class="new-book-form" hidden>
+          <input id="nbTitle" type="text" required placeholder="Book Title / عنوان کتاب" />
+          <input id="nbSlug" type="text" placeholder="folder-slug (optional)" dir="ltr" />
+          <input id="nbAuthor" type="text" placeholder="Author / نویسنده" />
+          <select id="nbLocale">
+            <option value="fa">فارسی (RTL)</option>
+            <option value="en">English (LTR)</option>
+          </select>
+          <button class="primary-btn full" type="submit" data-i18n="create">Create</button>
+        </form>
+
+        <div class="sidebar-label" data-i18n="yourBooks">Your Books</div>
+        <div id="booksList" class="books-list"></div>
+
+        <div class="sidebar-footer">
+          <button id="langToggle" class="ghost-btn" type="button">FA / EN</button>
+          <button id="themeToggle" class="ghost-btn" type="button">◐</button>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <div id="emptyStudio" class="empty-hero">
+          <h1>Oru Studio</h1>
+          <p class="muted" data-i18n="emptyHint">Create your first interactive .oru book or personal archive from the sidebar — no Node.js or cloud buckets required.</p>
+        </div>
+
+        <div id="bookWorkspace" class="book-workspace" hidden>
+          <header class="book-topbar">
+            <div>
+              <h2 id="activeBookTitle"></h2>
+              <div class="sub" id="activeBookMeta"></div>
+            </div>
+            <nav class="section-tabs">
+              <button class="sec-tab active" data-sec="chapters" data-i18n="tabChapters">Chapters</button>
+              <button class="sec-tab" data-sec="notes" data-i18n="tabNotes">Notes / Threads</button>
+              <button class="sec-tab" data-sec="media" data-i18n="tabMedia">Media Vault</button>
+              <button class="sec-tab" data-sec="preview" data-i18n="tabPreview">Live Preview</button>
+              <button class="sec-tab" data-sec="export" data-i18n="tabExport">Export .oru</button>
+              <button class="sec-tab" data-sec="settings" data-i18n="tabSettings">Book Settings</button>
+            </nav>
+          </header>
+
+          <!-- CHAPTERS -->
+          <section id="sec-chapters" class="sec active">
+            <div class="split-2">
+              <div class="list-col">
+                <button id="addChapterBtn" class="ghost-btn full" type="button" data-i18n="addChapter">+ New Chapter</button>
+                <div id="chaptersList" class="items-list"></div>
+              </div>
+              <form id="chapterForm" class="editor-col">
+                <div class="field-row">
+                  <input id="chTitle" type="text" required placeholder="Chapter Title" />
+                  <input id="chSlug" type="text" required placeholder="chapter-slug" dir="ltr" />
+                  <select id="chLocale">
+                    <option value="fa">فارسی (fa)</option>
+                    <option value="en">English (en)</option>
+                  </select>
+                  <input id="chOrder" type="number" value="1" min="1" style="max-inline-size:5rem;" />
+                </div>
+
+                <div class="insert-bar">
+                  <button type="button" class="chip-btn" data-insert="quiz">+ Quiz</button>
+                  <button type="button" class="chip-btn" data-insert="spoiler">+ Spoiler</button>
+                  <button type="button" class="chip-btn" data-insert="code">+ Code</button>
+                  <button type="button" class="chip-btn" data-insert="embed">+ YouTube / Link</button>
+                </div>
+
+                <textarea id="chBody" rows="16" placeholder="Write Markdown chapters here..."></textarea>
+
+                <div class="action-row">
+                  <button class="primary-btn" type="submit" data-i18n="saveChapter">Save Chapter</button>
+                  <button id="deleteChapterBtn" class="ghost-btn danger" type="button" data-i18n="delete">Delete</button>
+                  <span id="chapterStatus" class="sub"></span>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <!-- SHORT NOTES / THREADS -->
+          <section id="sec-notes" class="sec">
+            <form id="noteForm" class="card stack">
+              <h3 data-i18n="newNote">Quick Note / Thread Entry</h3>
+              <div class="field-row">
+                <input id="noteTitle" type="text" required placeholder="Title / عنوان یادداشت" />
+                <input id="noteTags" type="text" placeholder="tags, comma, separated" dir="ltr" />
+                <select id="noteLocale">
+                  <option value="fa">فارسی (fa)</option>
+                  <option value="en">English (en)</option>
+                </select>
+              </div>
+              <textarea id="noteBody" rows="4" required placeholder="Write a quick personal note, insight, or archive entry..."></textarea>
+              <div>
+                <button class="primary-btn" type="submit" data-i18n="saveNote">Add Note</button>
+              </div>
+            </form>
+            <div id="notesList" class="notes-grid"></div>
+          </section>
+
+          <!-- LOCAL MEDIA VAULT (NO CLOUD R2 REQUIRED) -->
+          <section id="sec-media" class="sec">
+            <div class="card">
+              <h3 data-i18n="mediaVaultTitle">Local Media Vault (Bundled Offline Inside .oru)</h3>
+              <p class="muted" data-i18n="mediaVaultHint">Upload voice notes (.opus, .mp3, .m4a), images (.webp, .png, .jpg, .svg), videos (.mp4, .webm), or attachments. Files stay inside your book's public/media/ folder and pack directly into .oru with zero-extract streaming.</p>
+              <label class="primary-btn" for="mediaUploadInput" style="display:inline-block;" data-i18n="uploadMedia">+ Upload Voice / Image / Video</label>
+              <input id="mediaUploadInput" type="file" multiple hidden />
+              <span id="mediaStatus" class="sub" style="margin-inline-start:0.75rem;"></span>
+            </div>
+            <div id="mediaGrid" class="media-grid"></div>
+          </section>
+
+          <!-- LIVE PREVIEW -->
+          <section id="sec-preview" class="sec preview-sec">
+            <div class="action-row" style="margin-block-end:0.65rem;">
+              <button id="refreshPreviewBtn" class="primary-btn" type="button" data-i18n="refreshPreview">Refresh Preview</button>
+              <a id="openPreviewTab" class="ghost-btn" target="_blank" rel="noopener">Open in Browser Tab ↗</a>
+            </div>
+            <iframe id="previewFrame" class="preview-frame"></iframe>
+          </section>
+
+          <!-- EXPORT .ORU -->
+          <section id="sec-export" class="sec">
+            <form id="exportForm" class="card stack">
+              <h3 data-i18n="exportTitle">Export Interactive .oru Archive</h3>
+              <label>
+                <span data-i18n="buildMode">Build Engine</span>
+                <select id="expMode">
+                  <option value="instant">Instant Zero-Node Base Renderer (Fast · Recommended)</option>
+                  <option value="astro">Full Custom Astro Build (Runs astro build via Oru-Maker-Core)</option>
+                </select>
+              </label>
+              <label class="check-row">
+                <input id="expSingleHtml" type="checkbox" checked />
+                <span data-i18n="alsoSingleHtml">Also export standalone single-file .html handout</span>
+              </label>
+              <label>
+                <span>Optional: Update Static Subscription Feed (`oru-feed.json`) Download URL</span>
+                <input id="expFeedUrl" type="url" dir="ltr" placeholder="https://example.org/books/my-book.oru" />
+              </label>
+              <label>
+                <span>Release Changelog (optional)</span>
+                <input id="expChangelog" type="text" placeholder="Added Chapter 2 & voice notes" />
+              </label>
+              <div>
+                <button class="primary-btn" type="submit" data-i18n="exportNow">Build &amp; Export .oru</button>
+              </div>
+              <pre id="exportOutput" class="export-log" dir="ltr">Ready to export via Oru-Maker-Core.</pre>
+            </form>
+          </section>
+
+          <!-- BOOK SETTINGS -->
+          <section id="sec-settings" class="sec">
+            <form id="metaForm" class="card stack">
+              <h3 data-i18n="bookSettings">Book Identity &amp; Permissions</h3>
+              <label><span>Title</span><input id="metaTitle" type="text" required /></label>
+              <label><span>Subtitle</span><input id="metaSubtitle" type="text" /></label>
+              <label><span>Description</span><textarea id="metaDesc" rows="2"></textarea></label>
+              <div class="field-row">
+                <label><span>Author</span><input id="metaAuthor" type="text" /></label>
+                <label><span>Edition</span><input id="metaEdition" type="text" dir="ltr" /></label>
+                <label><span>Accent Color</span><input id="metaAccent" type="color" /></label>
+                <label>
+                  <span>Default Locale</span>
+                  <select id="metaLocale">
+                    <option value="fa">فارسی (fa)</option>
+                    <option value="en">English (en)</option>
+                  </select>
+                </label>
+              </div>
+              <label>
+                <span>Approved External Embed Origins (comma-separated https:// origins, e.g. https://www.youtube-nocookie.com)</span>
+                <input id="metaOrigins" type="text" dir="ltr" placeholder="https://www.youtube-nocookie.com" />
+              </label>
+              <div class="action-row">
+                <button class="primary-btn" type="submit" data-i18n="saveSettings">Save Settings</button>
+                <span id="metaStatus" class="sub"></span>
+              </div>
+            </form>
+          </section>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
