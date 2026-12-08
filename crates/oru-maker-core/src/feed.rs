@@ -23,6 +23,8 @@ pub struct FeedUpdateOptions {
     pub download_url: String,
     pub changelog: Option<String>,
     pub force: bool,
+    pub sync_manifest_url: Option<String>,
+    pub sync_manifest_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +110,8 @@ pub fn feed_update(opts: &FeedUpdateOptions) -> Result<OruFeed> {
         download_url: opts.download_url.clone(),
         size_bytes,
         sha256,
+        sync_manifest_url: opts.sync_manifest_url.clone(),
+        sync_manifest_sha256: opts.sync_manifest_sha256.clone(),
     };
     new_item.validate()?;
 
@@ -259,6 +263,8 @@ mod tests {
             download_url: "https://example.org/book.oru".into(),
             changelog: Some("Initial release".into()),
             force: false,
+            sync_manifest_url: None,
+            sync_manifest_sha256: None,
         })
         .unwrap();
         assert_eq!(updated.items.len(), 1);

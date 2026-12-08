@@ -1303,6 +1303,8 @@ function populateForms() {
   document.getElementById('pubTransport').value = p.transport || 'none';
   document.getElementById('pubRcloneRemote').value = p.rclone_remote || '';
   document.getElementById('pubLocalDir').value = p.local_target_dir || '';
+  document.getElementById('pubDeltaSync').checked = p.delta_sync !== false;
+  document.getElementById('pubUploadFullOru').checked = p.upload_full_oru !== false;
   document.getElementById('pubAutoBump').checked = p.auto_bump_edition !== false;
   updateTransportVisibility();
 }
@@ -1325,6 +1327,8 @@ document.getElementById('publishConfigForm').addEventListener('submit', async (e
       transport: document.getElementById('pubTransport').value,
       rclone_remote: document.getElementById('pubRcloneRemote').value.trim(),
       local_target_dir: document.getElementById('pubLocalDir').value.trim(),
+      delta_sync: document.getElementById('pubDeltaSync').checked,
+      upload_full_oru: document.getElementById('pubUploadFullOru').checked,
       auto_bump_edition: document.getElementById('pubAutoBump').checked,
     },
   };

@@ -41,6 +41,12 @@ pub struct FeedItem {
     pub download_url: String,
     pub size_bytes: u64,
     pub sha256: String,
+    /// Optional content-addressed delta sync manifest (`oru-sync.json`) URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_manifest_url: Option<String>,
+    /// Optional SHA-256 of `oru-sync.json` for strict integrity verification before delta download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_manifest_sha256: Option<String>,
 }
 
 impl OruFeed {

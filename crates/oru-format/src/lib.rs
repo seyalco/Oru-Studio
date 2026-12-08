@@ -5,6 +5,7 @@ pub mod archive;
 pub mod csp;
 pub mod feed;
 pub mod manifest;
+pub mod sync;
 
 pub use archive::{
     mime_for_path, parse_http_range_header, CompressionClass, EntryMeta, EntryPayload, OruArchive,
@@ -15,6 +16,10 @@ pub use feed::{FeedAuthor, FeedItem, OruFeed, ORU_FEED_VERSION};
 pub use manifest::{
     Author, GeneratorInfo, LocaleEntry, Manifest, Permissions, ReadingMode, SearchConfig,
     SubscriptionHint, TocEntry, ORU_FORMAT_VERSION,
+};
+pub use sync::{
+    classify_sync_category, normalize_public_download_url, AssetSyncRule, OmittedAsset,
+    SyncAssetCategory, SyncFileEntry, SyncManifest, SyncPolicy, ORU_SYNC_VERSION,
 };
 
 use thiserror::Error;

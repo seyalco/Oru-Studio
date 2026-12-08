@@ -5,6 +5,7 @@ pub mod audit;
 pub mod feed;
 pub mod packager;
 pub mod scaffold;
+pub mod sync;
 
 pub use astro::{inspect_astro_project, run_astro_build, AstroProjectInfo, PackageManager};
 pub use audit::{
@@ -19,6 +20,7 @@ pub use packager::{
     InspectReport, PackOptions, PackResult, SingleHtmlResult,
 };
 pub use scaffold::{scaffold_template, TemplateKind};
+pub use sync::{export_sync_tree, SyncExportReport};
 
 use thiserror::Error;
 

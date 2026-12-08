@@ -1141,6 +1141,16 @@ mod tests {
         assert_eq!(pub_res["edition"], "0.1.1");
         assert!(publish_target.join("personal-wiki.oru").is_file());
         assert!(publish_target.join("oru-feed.json").is_file());
+        assert!(publish_target.join("oru-sync.json").is_file());
+        assert!(publish_target.join("objects").is_dir());
+        let published_feed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(publish_target.join("oru-feed.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            published_feed["items"][0]["sync_manifest_url"],
+            "https://books.example.org/personal/oru-sync.json"
+        );
         assert!(pub_res["subscribe_link"]
             .as_str()
             .unwrap()

@@ -38,23 +38,45 @@ pub enum StudioError {
 
 pub type Result<T> = std::result::Result<T, StudioError>;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishConfig {
-    /// Public HTTPS base URL where `<slug>.oru` and `oru-feed.json` are served (e.g. `https://books.example.org/my-notebook`).
+    /// Public HTTPS base URL where `<slug>.oru`, `oru-sync.json`, `objects/`, and `oru-feed.json` are served.
     #[serde(default)]
     pub public_base_url: String,
     /// Sync backend: `"none"` | `"rclone"` | `"local_folder"`.
     #[serde(default = "default_transport")]
     pub transport: String,
-    /// rclone destination remote (e.g. `r2:my-bucket/books` or `sftp:books/public`).
+    /// rclone destination remote (e.g. `dropbox:OruBooks/notebook`, `gdrive:OruBooks/notebook`, `r2:bucket/notebook`).
     #[serde(default)]
     pub rclone_remote: String,
-    /// Local directory target (e.g. a Syncthing, Nextcloud, or GitHub Pages folder).
+    /// Local directory target (e.g. Dropbox folder, Google Drive folder, Syncthing, Nextcloud, GitHub Pages docs/).
     #[serde(default)]
     pub local_target_dir: String,
     /// Automatically increment the patch version (`0.1.0` -> `0.1.1`) on each publish.
     #[serde(default = "default_true")]
     pub auto_bump_edition: bool,
+    /// Export content-addressed delta sync tree (`oru-sync.json` + `objects/<ab>/<sha256>`) so
+    /// authors only upload changed blobs and Oru Viewer only downloads changed & filtered assets.
+    #[serde(default = "default_true")]
+    pub delta_sync: bool,
+    /// Also upload the monolithic `<slug>.oru` alongside delta objects. Disable for huge books
+    /// when you want purely incremental uploads to Dropbox / Google Drive / R2 / Syncthing.
+    #[serde(default = "default_true")]
+    pub upload_full_oru: bool,
+}
+
+impl Default for PublishConfig {
+    fn default() -> Self {
+        Self {
+            public_base_url: String::new(),
+            transport: default_transport(),
+            rclone_remote: String::new(),
+            local_target_dir: String::new(),
+            auto_bump_edition: true,
+            delta_sync: true,
+            upload_full_oru: true,
+        }
+    }
 }
 
 fn default_transport() -> String {
@@ -70,6 +92,15 @@ impl PublishConfig {
         let base = self.public_base_url.trim().trim_end_matches('/');
         if base.starts_with("https://") || base.starts_with("http://") {
             Some(format!("{base}/oru-feed.json"))
+        } else {
+            None
+        }
+    }
+
+    pub fn sync_manifest_url(&self) -> Option<String> {
+        let base = self.public_base_url.trim().trim_end_matches('/');
+        if base.starts_with("https://") || base.starts_with("http://") {
+            Some(format!("{base}/oru-sync.json"))
         } else {
             None
         }

@@ -260,13 +260,23 @@
             </label>
 
             <label id="rcloneField">
-              <span>rclone Remote Destination</span>
-              <input id="pubRcloneRemote" type="text" dir="ltr" placeholder="r2:my-books-bucket/my-notebook" />
+              <span>rclone Remote Destination (Dropbox, Google Drive, R2, S3, Nextcloud, SFTP...)</span>
+              <input id="pubRcloneRemote" type="text" dir="ltr" placeholder="dropbox:OruBooks/my-notebook or gdrive:OruBooks/my-notebook or r2:bucket/my-notebook" />
             </label>
 
             <label id="localDirField">
-              <span>Local Synced Folder Path</span>
-              <input id="pubLocalDir" type="text" dir="ltr" placeholder="/home/user/Syncthing/OruPublic/my-notebook" />
+              <span>Local Synced Folder Path (Dropbox Folder, Google Drive Folder, Syncthing, Nextcloud, GitHub Pages)</span>
+              <input id="pubLocalDir" type="text" dir="ltr" placeholder="/home/user/Dropbox/Public/my-notebook" />
+            </label>
+
+            <label class="check-row">
+              <input id="pubDeltaSync" type="checkbox" checked />
+              <span>Enable Content-Addressed Delta Sync (`oru-sync.json` + `objects/` — only changed files upload &amp; download)</span>
+            </label>
+
+            <label class="check-row">
+              <input id="pubUploadFullOru" type="checkbox" checked />
+              <span>Also upload full monolithic `.oru` archive (uncheck for delta-only uploads on large books)</span>
             </label>
 
             <label class="check-row">
