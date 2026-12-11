@@ -1,0 +1,370 @@
+// Global Command Palette (Ctrl+K), Book Vault Switcher, New/Edit Topic Modal, Move Message Modal, Context Menu.
+
+import { api, escapeHtml, showConfirmDialog, showToast } from './api.js';
+import { getActiveEntry, state, TOPIC_COLORS } from './state.js';
+
+let callbacks = {};
+let selectedTopicColor = TOPIC_COLORS[0];
+
+export function initPaletteAndModals(cbs) {
+  callbacks = cbs;
+
+  // Vault switcher modal
+  document.getElementById('vaultSwitcherBtn').addEventListener('click', openVaultModal);
+  document.getElementById('sidebarBookTitle').addEventListener('click', openVaultModal);
+  document.getElementById('closeVaultModal').addEventListener('click', () => document.getElementById('vaultModal').close());
+  document.getElementById('openNewBookFromVault').addEventListener('click', () => {
+    document.getElementById('vaultModal').close();
+    document.getElementById('newBookDialog').showModal();
+  });
+
+  // New book dialog
+  document.getElementById('cancelNewBook').addEventListener('click', () => document.getElementById('newBookDialog').close());
+  document.getElementById('newBookForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const created = await api('/api/books', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: document.getElementById('nbTitle').value.trim(),
+        slug: document.getElementById('nbSlug').value.trim() || null,
+        author: document.getElementById('nbAuthor').value.trim() || null,
+        default_locale: document.getElementById('nbLocale').value,
+      }),
+    });
+    document.getElementById('newBookDialog').close();
+    document.getElementById('newBookForm').reset();
+    state.book = created;
+    state.entrySlug = null;
+    await callbacks.reloadBooks(created.meta.slug);
+    showToast(`Created book "${created.meta.title}"`);
+  });
+
+  // Topic modal (Create & Edit)
+  document.getElementById('newTopicBtn').addEventListener('click', () => openTopicModal(null));
+  document.getElementById('emptyCreateTopicBtn').addEventListener('click', () => openTopicModal(null));
+  document.getElementById('editTopicBtn').addEventListener('click', () => openTopicModal(getActiveEntry()));
+  document.getElementById('chatHeaderId').addEventListener('click', () => openTopicModal(getActiveEntry()));
+  document.getElementById('cancelTopicModal').addEventListener('click', () => document.getElementById('topicModal').close());
+
+  document.getElementById('tmDeleteTopicBtn').addEventListener('click', async () => {
+    const slug = document.getElementById('tmEditSlug').value;
+    if (!slug || !state.book) return;
+    const ok = await showConfirmDialog(
+      'Delete Topic?',
+      'This removes the topic and all its notes from this book. You can recreate it later, but messages will be deleted.',
+      'Delete Topic',
+      true
+    );
+    if (!ok) return;
+    await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(slug)}`, {
+      method: 'DELETE',
+    });
+    document.getElementById('topicModal').close();
+    if (state.entrySlug === slug) state.entrySlug = null;
+    await callbacks.reloadCurrentBook();
+    showToast('Topic deleted');
+  });
+
+  document.getElementById('topicModalForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.book) return;
+    const editSlug = document.getElementById('tmEditSlug').value.trim();
+    const title = document.getElementById('tmTitle').value.trim();
+    const icon = document.getElementById('tmIcon').value.trim() || '📓';
+    const folder = document.getElementById('tmFolder').value || null;
+    const parent_slug = document.getElementById('tmParent').value || null;
+    const locale = document.getElementById('tmLocale').value || 'en';
+    const tags = document
+      .getElementById('tmTags')
+      .value.split(',')
+      .map((t) => t.trim().replace(/^#/, ''))
+      .filter(Boolean);
+
+    if (editSlug) {
+      await api(
+        `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(editSlug)}/meta`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            title,
+            icon,
+            locale,
+            folder,
+            parent_slug,
+            color: selectedTopicColor,
+            tags,
+          }),
+        }
+      );
+      document.getElementById('topicModal').close();
+      await callbacks.reloadCurrentBook({ preserveScroll: true });
+      showToast(`Updated "${title}"`);
+    } else {
+      const slug = `topic-${Date.now().toString(36)}`;
+      const created = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries`, {
+        method: 'POST',
+        body: JSON.stringify({
+          slug,
+          title,
+          locale,
+          pinned: false,
+          icon,
+          folder,
+          parent_slug,
+          color: selectedTopicColor,
+          archived: false,
+          tags,
+          messages: [],
+          created_at: '',
+          updated_at: '',
+        }),
+      });
+      document.getElementById('topicModal').close();
+      state.entrySlug = created.slug;
+      await callbacks.reloadCurrentBook();
+      showToast(`Created topic "${title}"`);
+      document.getElementById('composerInput')?.focus();
+    }
+  });
+
+  // Move message modal
+  document.getElementById('cancelMoveModal').addEventListener('click', () => document.getElementById('moveMsgModal').close());
+  document.getElementById('moveMsgForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.book || !state.entrySlug || !state.moveMsgId) return;
+    const target = document.getElementById('moveTargetSelect').value;
+    if (!target) return;
+    await api(
+      `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/messages/${encodeURIComponent(state.moveMsgId)}/move`,
+      { method: 'POST', body: JSON.stringify({ target_entry: target }) }
+    );
+    state.moveMsgId = null;
+    document.getElementById('moveMsgModal').close();
+    await callbacks.reloadCurrentBook({ preserveScroll: true });
+    showToast('Moved note to target topic');
+  });
+
+  // Command Palette (Ctrl+K)
+  document.getElementById('openPaletteBtn').addEventListener('click', openCommandPalette);
+  const pInput = document.getElementById('paletteInput');
+  pInput.addEventListener('input', renderPaletteResults);
+  pInput.addEventListener('keydown', (e) => {
+    const items = Array.from(document.querySelectorAll('#paletteResults .palette-item'));
+    if (!items.length) return;
+    const idx = items.findIndex((el) => el.classList.contains('active'));
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = (idx + 1) % items.length;
+      items.forEach((el, j) => el.classList.toggle('active', j === next));
+      items[next].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = (idx - 1 + items.length) % items.length;
+      items.forEach((el, j) => el.classList.toggle('active', j === prev));
+      items[prev].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      (items[idx >= 0 ? idx : 0] || items[0]).click();
+    }
+  });
+
+  // Close floating context menu on any outside click
+  document.addEventListener('click', () => {
+    const cm = document.getElementById('contextMenu');
+    if (cm && !cm.hidden) cm.hidden = true;
+  });
+}
+
+export function openVaultModal() {
+  const list = document.getElementById('vaultList');
+  list.innerHTML = '';
+  for (const b of state.books || []) {
+    const active = state.book?.meta?.slug === b.slug;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `insp-item`;
+    if (active) btn.style.borderColor = 'var(--accent)';
+    btn.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>${active ? '● ' : ''}${escapeHtml(b.title)}</strong>
+        <span class="sub">v${escapeHtml(b.edition)}</span>
+      </div>
+      <span class="sub">${escapeHtml(b.slug)} · ${escapeHtml(b.default_locale)}</span>
+    `;
+    btn.addEventListener('click', async () => {
+      document.getElementById('vaultModal').close();
+      state.entrySlug = null;
+      await callbacks.loadBook(b.slug);
+    });
+    list.appendChild(btn);
+  }
+  document.getElementById('vaultModal').showModal();
+}
+
+export function openTopicModal(entry = null) {
+  if (!state.book) return;
+  const isEdit = Boolean(entry);
+  document.getElementById('topicModalHeading').textContent = isEdit ? 'Edit Topic Settings' : 'Create New Topic';
+  document.getElementById('tmEditSlug').value = isEdit ? entry.slug : '';
+  document.getElementById('tmTitle').value = isEdit ? entry.title : '';
+  document.getElementById('tmIcon').value = isEdit ? entry.icon || '📓' : '📓';
+  document.getElementById('tmLocale').value = isEdit ? entry.locale || 'en' : state.book.meta.default_locale || 'en';
+  document.getElementById('tmTags').value = isEdit ? (entry.tags || []).join(', ') : '';
+  document.getElementById('tmDeleteTopicBtn').hidden = !isEdit;
+
+  const folders = state.book.meta.folders?.length ? state.book.meta.folders : ['Journal', 'Projects', 'Ideas'];
+  const fSel = document.getElementById('tmFolder');
+  fSel.innerHTML =
+    '<option value="">(No Folder)</option>' +
+    folders.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join('');
+  fSel.value = isEdit
+    ? entry.folder || ''
+    : state.activeFolder !== 'All' && state.activeFolder !== 'Pinned'
+      ? state.activeFolder
+      : folders[0] || '';
+
+  const pSel = document.getElementById('tmParent');
+  const otherTopics = (state.book.entries || []).filter((e) => !isEdit || e.slug !== entry.slug);
+  pSel.innerHTML =
+    '<option value="">(Top-level Topic)</option>' +
+    otherTopics.map((e) => `<option value="${escapeHtml(e.slug)}">${escapeHtml(e.icon)} ${escapeHtml(e.title)}</option>`).join('');
+  pSel.value = isEdit ? entry.parent_slug || '' : '';
+
+  selectedTopicColor = (isEdit && entry.color) || TOPIC_COLORS[0];
+  const sw = document.getElementById('tmColorSwatches');
+  sw.innerHTML = '';
+  for (const col of TOPIC_COLORS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `swatch-btn ${col === selectedTopicColor ? 'active' : ''}`;
+    b.style.background = col;
+    b.addEventListener('click', () => {
+      selectedTopicColor = col;
+      sw.querySelectorAll('.swatch-btn').forEach((x) => x.classList.toggle('active', x === b));
+    });
+    sw.appendChild(b);
+  }
+
+  document.getElementById('topicModal').showModal();
+  document.getElementById('tmTitle').focus();
+}
+
+export function openMoveMessageModal(msgId) {
+  if (!state.book) return;
+  state.moveMsgId = msgId;
+  const sel = document.getElementById('moveTargetSelect');
+  const targets = (state.book.entries || []).filter((e) => e.slug !== state.entrySlug);
+  if (!targets.length) {
+    showToast('Create another topic first to move notes.');
+    return;
+  }
+  sel.innerHTML = targets
+    .map((e) => `<option value="${escapeHtml(e.slug)}">${escapeHtml(e.icon)} ${escapeHtml(e.title)}</option>`)
+    .join('');
+  document.getElementById('moveMsgModal').showModal();
+}
+
+export function showContextMenu(x, y, actions) {
+  const cm = document.getElementById('contextMenu');
+  cm.innerHTML = '';
+  for (const act of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if (act.danger) btn.className = 'danger';
+    btn.textContent = act.label;
+    btn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      cm.hidden = true;
+      await act.onClick();
+    });
+    cm.appendChild(btn);
+  }
+  cm.style.left = `${Math.min(x, window.innerWidth - 200)}px`;
+  cm.style.top = `${Math.min(y, window.innerHeight - 240)}px`;
+  cm.hidden = false;
+}
+
+export function openCommandPalette() {
+  const dlg = document.getElementById('paletteModal');
+  const inp = document.getElementById('paletteInput');
+  inp.value = '';
+  dlg.showModal();
+  inp.focus();
+  renderPaletteResults();
+}
+
+async function renderPaletteResults() {
+  const q = (document.getElementById('paletteInput').value || '').trim();
+  const box = document.getElementById('paletteResults');
+  box.innerHTML = '';
+
+  const quickCommands = [
+    { icon: '➕', title: 'New Topic', sub: 'Create a new topic or diary stream', run: () => openTopicModal(null) },
+    { icon: '📚', title: 'Switch Book Vault', sub: 'Open or create another .oru notebook', run: () => openVaultModal() },
+    { icon: '📅', title: 'Open Daily Journal & Calendar', sub: 'View thoughts grouped by day', run: () => callbacks.switchMode('journal') },
+    { icon: '🗂️', title: 'Open Media & Voice Vault', sub: 'Browse all voice memos, photos & files', run: () => callbacks.switchMode('media') },
+    { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
+    { icon: '☁️', title: 'Publish & Delta Sync', sub: 'Export .oru + incremental sync + Mobile LAN', run: () => callbacks.switchMode('publish') },
+  ];
+
+  const rows = [];
+
+  if (!q) {
+    for (const e of (state.book?.entries || []).slice(0, 8)) {
+      rows.push({
+        icon: e.icon || '📓',
+        title: e.title,
+        sub: `${e.folder || 'Topic'} · ${e.messages.length} notes`,
+        badge: 'Topic',
+        run: () => callbacks.jumpToTopic(e.slug),
+      });
+    }
+    for (const c of quickCommands) {
+      rows.push({ ...c, badge: 'Command' });
+    }
+  } else {
+    const ql = q.toLowerCase();
+    for (const c of quickCommands) {
+      if (c.title.toLowerCase().includes(ql) || c.sub.toLowerCase().includes(ql)) {
+        rows.push({ ...c, badge: 'Command' });
+      }
+    }
+    if (state.book) {
+      try {
+        const hits = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/search?q=${encodeURIComponent(q)}`);
+        for (const h of hits) {
+          rows.push({
+            icon: h.entry_icon || '📓',
+            title: h.kind === 'topic' ? h.entry_title : `${h.entry_title}`,
+            sub: h.snippet || h.folder || '',
+            badge: h.kind === 'topic' ? 'Topic' : 'Note',
+            run: () => callbacks.jumpToTopic(h.entry_slug, h.message_id),
+          });
+        }
+      } catch {}
+    }
+  }
+
+  if (!rows.length) {
+    box.innerHTML = '<div class="muted" style="padding:1rem;text-align:center;">No matching topics, notes, or commands.</div>';
+    return;
+  }
+
+  rows.forEach((r, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `palette-item ${idx === 0 ? 'active' : ''}`;
+    btn.innerHTML = `
+      <div class="palette-item-main">
+        <strong>${escapeHtml(r.icon)} ${escapeHtml(r.title)}</strong>
+        <span>${escapeHtml(r.sub)}</span>
+      </div>
+      <span class="sub">${escapeHtml(r.badge)}</span>
+    `;
+    btn.addEventListener('click', () => {
+      document.getElementById('paletteModal').close();
+      r.run();
+    });
+    box.appendChild(btn);
+  });
+}

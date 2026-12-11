@@ -317,6 +317,11 @@ pub fn audit_and_prepare_site(
             engine: "pagefind".to_string(),
             path: "site/pagefind".to_string(),
         })
+    } else if site_files.contains("search-index.json") {
+        Some(SearchConfig {
+            engine: "oru-json".to_string(),
+            path: "site/search-index.json".to_string(),
+        })
     } else {
         None
     };

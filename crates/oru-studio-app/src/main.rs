@@ -1,6 +1,7 @@
 //! Oru Studio — Standalone Messenger-Style Personal Wiki, Voice/Media Notebook, Built-in Oru
 //! Viewer, Subscription Publisher (`rclone` / local folder), and Secure Mobile LAN Companion.
 
+mod desktop_window;
 mod lan;
 mod publish;
 mod renderer;
@@ -14,6 +15,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use clap::Parser;
+use desktop_window::NativeWindowOutcome;
 use lan::LanAuthState;
 use oru_format::{
     build_book_csp, inject_guest_bridge_html, parse_http_range_header, resolve_site_path,
@@ -31,20 +33,33 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock};
 use workspace::{
-    append_message, create_book, delete_entry, delete_media, delete_message, export_ai_context,
-    list_books, load_book, sanitize_media_filename, sanitize_slug, save_book_meta, save_entry,
-    save_media, toggle_entry_pin, update_message, EntryDoc, StudioBookMeta,
+    append_message_rich, compute_backlinks, create_book, delete_entry, delete_media,
+    delete_message, export_ai_context, list_books, load_book, move_message_to_entry,
+    sanitize_media_filename, sanitize_slug, save_book_meta, save_entry, save_media, search_book,
+    toggle_entry_pin, toggle_message_pin, toggle_message_star, update_entry_meta, update_message,
+    EntryDoc, EntryMetaPatch, MessageAttachment, StudioBookMeta,
 };
 
 const STUDIO_HTML: &str = include_str!("../../../ui/index.html");
 const STUDIO_CSS: &str = include_str!("../../../ui/styles.css");
+const STUDIO_CSS_TOKENS: &str = include_str!("../../../ui/styles/tokens.css");
+const STUDIO_CSS_LAYOUT: &str = include_str!("../../../ui/styles/layout.css");
+const STUDIO_CSS_COMPONENTS: &str = include_str!("../../../ui/styles/components.css");
+const STUDIO_CSS_RICH: &str = include_str!("../../../ui/styles/rich.css");
 const STUDIO_JS: &str = include_str!("../../../ui/app.js");
+const STUDIO_MOD_API: &str = include_str!("../../../ui/modules/api.js");
+const STUDIO_MOD_STATE: &str = include_str!("../../../ui/modules/state.js");
+const STUDIO_MOD_PALETTE: &str = include_str!("../../../ui/modules/palette.js");
+const STUDIO_MOD_INSPECTOR: &str = include_str!("../../../ui/modules/inspector.js");
+const STUDIO_MOD_TEXTMAKER: &str = include_str!("../../../ui/modules/textmaker.js");
+const STUDIO_MOD_STREAM: &str = include_str!("../../../ui/modules/stream.js");
+const STUDIO_MOD_VIEWS: &str = include_str!("../../../ui/modules/views.js");
 
 #[derive(Parser)]
 #[command(
     name = "oru-studio",
     version,
-    about = "Oru Studio — Messenger-style personal wiki, voice notebook, built-in Oru Viewer, and .oru subscription publisher."
+    about = "Oru Studio — Native desktop personal topic wiki, voice diary, built-in Oru Viewer, and .oru delta publisher."
 )]
 struct Cli {
     /// Managed workspace directory holding book folders (defaults to ~/OruBooks).
@@ -63,11 +78,15 @@ struct Cli {
     #[arg(long)]
     lan: bool,
 
-    /// Do not automatically open Oru Studio in the default web browser on launch.
+    /// Open Oru Studio in the system web browser instead of a standalone native desktop window.
+    #[arg(long)]
+    web: bool,
+
+    /// Headless mode: do not open a native desktop window or web browser on launch.
     #[arg(long)]
     no_browser: bool,
 
-    /// Keep running in the background even after all browser tabs are closed.
+    /// Keep running in the background even after browser tabs are closed (used with --web).
     #[arg(long)]
     keep_alive: bool,
 }
@@ -126,18 +145,35 @@ fn build_app_router(state: StudioState) -> Router {
     Router::new()
         .route("/", get(serve_html))
         .route("/styles.css", get(serve_css))
+        .route("/styles/{file}", get(serve_style_layer))
         .route("/app.js", get(serve_js))
+        .route("/modules/{file}", get(serve_js_module))
         .route("/api/workspace", get(api_workspace_info))
         .route("/api/books", get(api_list_books).post(api_create_book))
         .route("/api/books/{slug}", get(api_get_book))
         .route("/api/books/{slug}/meta", put(api_save_meta))
+        .route("/api/books/{slug}/backlinks", get(api_backlinks))
+        .route("/api/books/{slug}/search", get(api_search_book))
         .route("/api/books/{slug}/entries", post(api_save_entry))
         .route("/api/books/{slug}/entries/{entry}", delete(api_delete_entry))
+        .route("/api/books/{slug}/entries/{entry}/meta", put(api_update_entry_meta))
         .route("/api/books/{slug}/entries/{entry}/pin", post(api_toggle_pin))
         .route("/api/books/{slug}/entries/{entry}/messages", post(api_append_message))
         .route(
             "/api/books/{slug}/entries/{entry}/messages/{msg_id}",
             put(api_update_message).delete(api_delete_message),
+        )
+        .route(
+            "/api/books/{slug}/entries/{entry}/messages/{msg_id}/pin",
+            post(api_toggle_message_pin),
+        )
+        .route(
+            "/api/books/{slug}/entries/{entry}/messages/{msg_id}/star",
+            post(api_toggle_message_star),
+        )
+        .route(
+            "/api/books/{slug}/entries/{entry}/messages/{msg_id}/move",
+            post(api_move_message),
         )
         .route("/api/books/{slug}/ai-export", get(api_ai_export))
         .route("/api/books/{slug}/render-preview", post(api_render_preview))
@@ -231,11 +267,40 @@ async fn serve_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STUDIO_CSS)
 }
 
+async fn serve_style_layer(AxumPath(file): AxumPath<String>) -> Response {
+    let body = match file.as_str() {
+        "tokens.css" => STUDIO_CSS_TOKENS,
+        "layout.css" => STUDIO_CSS_LAYOUT,
+        "components.css" => STUDIO_CSS_COMPONENTS,
+        "rich.css" => STUDIO_CSS_RICH,
+        _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], body).into_response()
+}
+
 async fn serve_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
         STUDIO_JS,
     )
+}
+
+async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
+    let body = match file.as_str() {
+        "api.js" => STUDIO_MOD_API,
+        "state.js" => STUDIO_MOD_STATE,
+        "palette.js" => STUDIO_MOD_PALETTE,
+        "inspector.js" => STUDIO_MOD_INSPECTOR,
+        "textmaker.js" => STUDIO_MOD_TEXTMAKER,
+        "stream.js" => STUDIO_MOD_STREAM,
+        "views.js" => STUDIO_MOD_VIEWS,
+        _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 
 async fn api_workspace_info(State(st): State<StudioState>) -> impl IntoResponse {
@@ -378,6 +443,55 @@ async fn api_toggle_pin(
     }
 }
 
+async fn api_update_entry_meta(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry)): AxumPath<(String, String)>,
+    Json(patch): Json<EntryMetaPatch>,
+) -> Response {
+    match update_entry_meta(&st.workspace_dir, &slug, &entry, patch) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_backlinks(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    match load_book(&st.workspace_dir, &slug) {
+        Ok(book) => (StatusCode::OK, Json(compute_backlinks(&book))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+async fn api_search_book(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    match load_book(&st.workspace_dir, &slug) {
+        Ok(book) => (StatusCode::OK, Json(search_book(&book, &query.q))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct AppendMessageBody {
     #[serde(default = "default_text_kind")]
@@ -386,6 +500,12 @@ struct AppendMessageBody {
     body: String,
     media_url: Option<String>,
     media_name: Option<String>,
+    #[serde(default)]
+    reply_to: Option<String>,
+    #[serde(default)]
+    audio_duration_ms: Option<u64>,
+    #[serde(default)]
+    attachments: Vec<MessageAttachment>,
 }
 
 fn default_text_kind() -> String {
@@ -397,7 +517,7 @@ async fn api_append_message(
     AxumPath((slug, entry)): AxumPath<(String, String)>,
     Json(req): Json<AppendMessageBody>,
 ) -> Response {
-    match append_message(
+    match append_message_rich(
         &st.workspace_dir,
         &slug,
         &entry,
@@ -405,8 +525,63 @@ async fn api_append_message(
         req.body,
         req.media_url,
         req.media_name,
+        req.reply_to,
+        req.audio_duration_ms,
+        req.attachments,
     ) {
         Ok(doc) => (StatusCode::CREATED, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_toggle_message_pin(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
+) -> Response {
+    match toggle_message_pin(&st.workspace_dir, &slug, &entry, &msg_id) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_toggle_message_star(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
+) -> Response {
+    match toggle_message_star(&st.workspace_dir, &slug, &entry, &msg_id) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MoveMessageBody {
+    target_entry: String,
+}
+
+async fn api_move_message(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
+    Json(req): Json<MoveMessageBody>,
+) -> Response {
+    match move_message_to_entry(&st.workspace_dir, &slug, &entry, &msg_id, &req.target_entry) {
+        Ok((from_doc, to_doc)) => (
+            StatusCode::OK,
+            Json(json!({ "from": from_doc, "to": to_doc })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -813,8 +988,7 @@ async fn api_lan_disable(State(st): State<StudioState>) -> impl IntoResponse {
     Json(status)
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let workspace_dir = cli.workspace.unwrap_or_else(|| {
         dirs::home_dir()
@@ -823,12 +997,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     std::fs::create_dir_all(&workspace_dir)?;
 
-    let (listener, actual_port) = match bind_loopback_or_detect_existing(cli.port).await? {
+    let app_data_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| workspace_dir.clone())
+        .join("oru-studio");
+    let _ = std::fs::create_dir_all(&app_data_dir);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    let (listener, actual_port) = match rt.block_on(bind_loopback_or_detect_existing(cli.port))? {
         BindResult::ExistingStudio(existing_port) => {
             let url = format!("http://127.0.0.1:{existing_port}");
             println!("Oru Studio is already running at {url}");
             if !cli.no_browser {
-                open_browser(&url);
+                if cli.web {
+                    open_browser(&url);
+                } else {
+                    match desktop_window::run_native_window(&url, "Oru Studio", &app_data_dir) {
+                        NativeWindowOutcome::ClosedByUser => {}
+                        NativeWindowOutcome::Unavailable(_) => open_browser(&url),
+                    }
+                }
             }
             return Ok(());
         }
@@ -844,37 +1034,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if cli.lan {
-        let _ = state.lan.enable();
-        let (lan_listener, lan_port) = bind_lan_with_fallback(cli.lan_port).await?;
-        state.lan.set_bound_port(lan_port);
-        let lan_status = state.lan.status();
-        let lan_router = build_lan_router(state.clone());
-        let jh = tokio::spawn(async move {
-            let _ = axum::serve(lan_listener, lan_router).await;
+        rt.block_on(async {
+            let _ = state.lan.enable();
+            if let Ok((lan_listener, lan_port)) = bind_lan_with_fallback(cli.lan_port).await {
+                state.lan.set_bound_port(lan_port);
+                let lan_status = state.lan.status();
+                let lan_router = build_lan_router(state.clone());
+                let jh = tokio::spawn(async move {
+                    let _ = axum::serve(lan_listener, lan_router).await;
+                });
+                *state.lan_server_handle.write().await = Some(jh.abort_handle());
+                if let Some(url) = lan_status.pair_url {
+                    println!("Mobile LAN Pairing URL: {url}");
+                }
+            }
         });
-        *state.lan_server_handle.write().await = Some(jh.abort_handle());
-        if let Some(url) = lan_status.pair_url {
-            println!("Mobile LAN Pairing URL: {url}");
-        }
     }
 
     let url = format!("http://127.0.0.1:{actual_port}");
     println!("Oru Studio running at {url}");
     println!("Managed workspace: {}", workspace_dir.display());
-    if !cli.no_browser {
-        let open_url = url.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            open_browser(&open_url);
-        });
+
+    let shutdown_state = state.clone();
+    let server_state = state.clone();
+    let server_handle = rt.spawn(async move {
+        let _ = axum::serve(listener, build_app_router(server_state))
+            .with_graceful_shutdown(async move {
+                wait_for_shutdown_signal(shutdown_state).await;
+            })
+            .await;
+    });
+
+    // Default desktop launch: open a true standalone native OS window on the main thread!
+    if !cli.no_browser && !cli.web {
+        match desktop_window::run_native_window(&url, "Oru Studio", &app_data_dir) {
+            NativeWindowOutcome::ClosedByUser => {
+                println!("Oru Studio window closed — shutting down cleanly and releasing port {actual_port}.");
+                state.lifecycle.trigger_shutdown();
+                let _ = rt.block_on(server_handle);
+                return Ok(());
+            }
+            NativeWindowOutcome::Unavailable(reason) => {
+                eprintln!("Native desktop window unavailable ({reason}); opening in browser instead.");
+                open_browser(&url);
+            }
+        }
+    } else if cli.web && !cli.no_browser {
+        open_browser(&url);
     }
 
-    // Auto-shutdown watchdog: when launched as a desktop browser app (not --no-browser / --keep-alive),
-    // cleanly exit and free the port shortly after the user closes all Studio tabs (while tolerating
-    // quick page reloads and staying alive whenever Mobile LAN is active).
+    // Browser-mode auto-shutdown watchdog (active when not --no-browser and not --keep-alive).
     if !cli.no_browser && !cli.keep_alive {
         let watch_state = state.clone();
-        tokio::spawn(async move {
+        rt.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(2));
             loop {
                 interval.tick().await;
@@ -902,12 +1114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let shutdown_state = state.clone();
-    axum::serve(listener, build_app_router(state))
-        .with_graceful_shutdown(async move {
-            wait_for_shutdown_signal(shutdown_state).await;
-        })
-        .await?;
+    let _ = rt.block_on(server_handle);
     Ok(())
 }
 
@@ -1358,5 +1565,139 @@ Rendered identically in Studio and compiled .oru!
         let xss_html = preview["items"]["xss"].as_str().unwrap();
         assert!(!xss_html.contains("<script>"));
         assert!(xss_html.contains("&lt;script&gt;"));
+    }
+
+    #[tokio::test]
+    async fn topic_folders_replies_pins_backlinks_and_search_e2e() {
+        let tmp = tempfile::tempdir().unwrap();
+        create_book(
+            tmp.path(),
+            "Personal Diary",
+            Some("diary-vault"),
+            Some("Author"),
+            Some("en"),
+        )
+        .unwrap();
+
+        let state = StudioState {
+            workspace_dir: Arc::new(tmp.path().to_path_buf()),
+            lan: Arc::new(LanAuthState::new(0)),
+            lan_server_handle: Arc::new(RwLock::new(None)),
+            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
+            lifecycle: Arc::new(LifecycleState::new()),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, build_app_router(state)).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Update topic metadata (folder, color, parent sub-topic, tags)
+        let patched: serde_json::Value = client
+            .put(format!("{base}/api/books/diary-vault/entries/english-notes/meta"))
+            .json(&json!({
+                "title": "Deep Work Log",
+                "folder": "Projects",
+                "parent_slug": "journal-start",
+                "color": "#10b981",
+                "tags": ["focus", "diary"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(patched["title"], "Deep Work Log");
+        assert_eq!(patched["folder"], "Projects");
+        assert_eq!(patched["parent_slug"], "journal-start");
+
+        // 2. Append a message with reply_to + wiki-link, then pin & star it
+        let appended: serde_json::Value = client
+            .post(format!("{base}/api/books/diary-vault/entries/english-notes/messages"))
+            .json(&json!({
+                "kind": "text",
+                "body": "Milestone note referencing [[journal-start|Guide]] with unique token QUASAR99",
+                "reply_to": "m-en-1"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let msg_id = appended["messages"].as_array().unwrap().last().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let pinned_doc: serde_json::Value = client
+            .post(format!("{base}/api/books/diary-vault/entries/english-notes/messages/{msg_id}/pin"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(pinned_doc["messages"].as_array().unwrap().iter().any(|m| m["id"] == msg_id && m["pinned"] == true));
+
+        let starred_doc: serde_json::Value = client
+            .post(format!("{base}/api/books/diary-vault/entries/english-notes/messages/{msg_id}/star"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(starred_doc["messages"].as_array().unwrap().iter().any(|m| m["id"] == msg_id && m["starred"] == true));
+
+        // 3. Verify Backlinks graph resolves english-notes -> journal-start
+        let backlinks: serde_json::Value = client
+            .get(format!("{base}/api/books/diary-vault/backlinks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(backlinks["journal-start"].as_array().unwrap().iter().any(|b| b["source_slug"] == "english-notes"));
+
+        // 4. Verify global full-text Search finds QUASAR99
+        let hits: serde_json::Value = client
+            .get(format!("{base}/api/books/diary-vault/search?q=QUASAR99"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(hits.as_array().unwrap().iter().any(|h| h["message_id"] == msg_id));
+
+        // 5. Verify built-in .oru includes search-index.json & manifest.search!
+        let built: serde_json::Value = client
+            .post(format!("{base}/api/books/diary-vault/build-viewer"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(built["manifest"]["search"]["path"], "site/search-index.json");
+
+        // 6. Verify move-message transfers note cleanly to journal-start
+        let moved: serde_json::Value = client
+            .post(format!("{base}/api/books/diary-vault/entries/english-notes/messages/{msg_id}/move"))
+            .json(&json!({ "target_entry": "journal-start" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(moved["to"]["messages"].as_array().unwrap().iter().any(|m| m["id"] == msg_id));
     }
 }

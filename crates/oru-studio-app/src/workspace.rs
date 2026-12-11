@@ -130,25 +130,56 @@ pub struct StudioBookMeta {
     pub reading_mode: ReadingMode,
     #[serde(default)]
     pub allowed_origins: Vec<String>,
+    #[serde(default = "default_folders")]
+    pub folders: Vec<String>,
     #[serde(default)]
     pub publish: PublishConfig,
     pub updated_at: String,
 }
 
-/// One message / rich block inside a Messenger-style Entry timeline.
+fn default_folders() -> Vec<String> {
+    vec![
+        "Journal".to_string(),
+        "Projects".to_string(),
+        "Ideas".to_string(),
+    ]
+}
+
+/// Additional attachment attached to an entry message (supports multi-file posts while keeping
+/// `media_url` / `media_name` 100% backwards-compatible).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageAttachment {
+    pub kind: String,
+    pub media_url: String,
+    pub media_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+}
+
+/// One message / rich block inside a Messenger-style Topic timeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryMessage {
     pub id: String,
     /// `"text"` | `"voice"` | `"image"` | `"video"` | `"file"` | `"component"`
     #[serde(default = "default_msg_kind")]
     pub kind: String,
-    /// Markdown / Oru publishing directive content (or caption for voice/image/video/file).
+    /// Markdown / MDX publishing content (or caption for voice/image/video/file).
     pub body: String,
     /// Optional relative media path inside `public/media/` (e.g. `media/voice-20261208.opus`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_name: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -157,7 +188,7 @@ fn default_msg_kind() -> String {
     "text".to_string()
 }
 
-/// A Messenger-like Entry / Wiki Topic containing chronological rich messages & voice/media notes.
+/// A Messenger-like Topic / Personal Diary Thread containing chronological rich messages & voice/media notes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryDoc {
     pub slug: String,
@@ -167,11 +198,56 @@ pub struct EntryDoc {
     pub pinned: bool,
     #[serde(default = "default_icon")]
     pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub messages: Vec<EntryMessage>,
     pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct EntryMetaPatch {
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub locale: Option<String>,
+    pub folder: Option<Option<String>>,
+    pub parent_slug: Option<Option<String>>,
+    pub color: Option<Option<String>>,
+    pub archived: Option<bool>,
+    pub pinned: Option<bool>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BacklinkRef {
+    pub source_slug: String,
+    pub source_title: String,
+    pub source_icon: String,
+    pub message_id: String,
+    pub snippet: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub kind: String, // "topic" | "message"
+    pub entry_slug: String,
+    pub entry_title: String,
+    pub entry_icon: String,
+    pub folder: Option<String>,
+    pub message_id: Option<String>,
+    pub snippet: String,
     pub updated_at: String,
 }
 
@@ -324,6 +400,7 @@ pub fn create_book(
         accent_color: "#4f46e5".to_string(),
         reading_mode: ReadingMode::Continuous,
         allowed_origins: Vec::new(),
+        folders: default_folders(),
         publish: PublishConfig::default(),
         updated_at: now.clone(),
     };
@@ -375,6 +452,11 @@ export default defineConfig({
             locale: "fa".to_string(),
             pinned: true,
             icon: "📌".to_string(),
+            folder: Some("Journal".to_string()),
+            parent_slug: None,
+            color: Some("#6366f1".to_string()),
+            archived: false,
+            order: Some(0),
             tags: vec!["شروع".into(), "راهنما".into()],
             messages: vec![
                 EntryMessage {
@@ -383,6 +465,11 @@ export default defineConfig({
                     body: "به **Oru Studio** خوش آمدید! هر مدخل اینجا مثل یک مکالمه یا پروژه در پیام‌رسان است؛ با این تفاوت که به‌جای متن ساده، می‌توانید **ویس با کپشن**، **باکس‌های نکته**، **نقل‌قول**، **کوییز**، **اسپویلر** و **لینک ویکی داخلی** (`[[english-notes|یادداشت انگلیسی]]`) ثبت کنید.".into(),
                     media_url: None,
                     media_name: None,
+                    pinned: true,
+                    starred: false,
+                    reply_to: None,
+                    audio_duration_ms: None,
+                    attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                 },
@@ -392,6 +479,11 @@ export default defineConfig({
                     body: ":::callout tip | ضبط مستقیم ویس و کپشن\nروی دکمه میکروفون در نوار پایین کلیک کنید، ویس بگیرید، کپشن بنویسید و بفرستید؛ فایل صوتی خودکار در `public/media/` ذخیره و درون فایل `.oru` بسته‌بندی می‌شود.\n:::".into(),
                     media_url: None,
                     media_name: None,
+                    pinned: false,
+                    starred: true,
+                    reply_to: None,
+                    audio_duration_ms: None,
+                    attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                 },
@@ -401,6 +493,11 @@ export default defineConfig({
                     body: ":::quiz q-intro | چطور این دفترچه را در گوشی خود سینک و مطالعه کنیم؟ | 1\n- فایل را هر بار دستی با کابل کپی کنیم | این روش وقت‌گیر است.\n- لینک سابسکرایب تعریف کرده و با یک کلیک rclone/خروجی بگیریم | دقیقاً! در Oru Viewer با یک کلیک Update Subscription فایل .oru شما امن و خودکار آپدیت می‌شود.\n:::".into(),
                     media_url: None,
                     media_name: None,
+                    pinned: false,
+                    starred: false,
+                    reply_to: None,
+                    audio_duration_ms: None,
+                    attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                 },
@@ -420,14 +517,24 @@ export default defineConfig({
             locale: "en".to_string(),
             pinned: false,
             icon: "🧭".to_string(),
+            folder: Some("Projects".to_string()),
+            parent_slug: None,
+            color: Some("#10b981".to_string()),
+            archived: false,
+            order: Some(1),
             tags: vec!["notes".into(), "wiki".into()],
             messages: vec![
                 EntryMessage {
                     id: "m-en-1".into(),
                     kind: "text".into(),
-                    body: "Capture voice memos with captions, images, callouts, quotes, tables, and quizzes in a chronological stream—just like a messenger, yet cleanly structured as a personal wiki and portable `.oru` book.".into(),
+                    body: "Capture voice memos with captions, images, callouts, quotes, tables, and quizzes in a chronological stream—just like a messenger, yet cleanly structured as a personal wiki and portable `.oru` book. Cross-link any topic with `[[journal-start|Welcome Guide]]`.".into(),
                     media_url: None,
                     media_name: None,
+                    pinned: false,
+                    starred: false,
+                    reply_to: None,
+                    audio_duration_ms: None,
+                    attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                 },
@@ -437,6 +544,11 @@ export default defineConfig({
                     body: ":::quote glow | Oru Studio Philosophy\nKeep your raw notebook private and hackable on your desktop; share or sync compiled `.oru` editions anywhere via a single subscription URL.\n:::".into(),
                     media_url: None,
                     media_name: None,
+                    pinned: false,
+                    starred: true,
+                    reply_to: Some("m-en-1".into()),
+                    audio_duration_ms: None,
+                    attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                 },
@@ -564,7 +676,51 @@ pub fn toggle_entry_pin(workspace_dir: &Path, book_slug: &str, entry_slug: &str)
     save_entry(workspace_dir, book_slug, &entry)
 }
 
-pub fn append_message(
+pub fn update_entry_meta(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    patch: EntryMetaPatch,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    if let Some(t) = patch.title.filter(|s| !s.trim().is_empty()) {
+        entry.title = t.trim().to_string();
+    }
+    if let Some(i) = patch.icon.filter(|s| !s.trim().is_empty()) {
+        entry.icon = i.trim().to_string();
+    }
+    if let Some(l) = patch.locale.filter(|s| !s.trim().is_empty()) {
+        entry.locale = l.trim().to_string();
+    }
+    if let Some(f) = patch.folder {
+        entry.folder = f.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(p) = patch.parent_slug {
+        entry.parent_slug = p
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != &entry.slug);
+    }
+    if let Some(c) = patch.color {
+        entry.color = c.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(a) = patch.archived {
+        entry.archived = a;
+    }
+    if let Some(pin) = patch.pinned {
+        entry.pinned = pin;
+    }
+    if let Some(tags) = patch.tags {
+        entry.tags = tags
+            .into_iter()
+            .map(|t| t.trim().trim_start_matches('#').to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+    }
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_message_rich(
     workspace_dir: &Path,
     book_slug: &str,
     entry_slug: &str,
@@ -572,6 +728,9 @@ pub fn append_message(
     body: String,
     media_url: Option<String>,
     media_name: Option<String>,
+    reply_to: Option<String>,
+    audio_duration_ms: Option<u64>,
+    attachments: Vec<MessageAttachment>,
 ) -> Result<EntryDoc> {
     let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
     let now = now_rfc3339();
@@ -581,11 +740,205 @@ pub fn append_message(
         body,
         media_url,
         media_name,
+        pinned: false,
+        starred: false,
+        reply_to: reply_to.filter(|s| !s.trim().is_empty()),
+        audio_duration_ms,
+        attachments,
         created_at: now.clone(),
         updated_at: now,
     };
     entry.messages.push(msg);
     save_entry(workspace_dir, book_slug, &entry)
+}
+
+#[allow(dead_code)]
+pub fn append_message(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    kind: String,
+    body: String,
+    media_url: Option<String>,
+    media_name: Option<String>,
+) -> Result<EntryDoc> {
+    append_message_rich(
+        workspace_dir,
+        book_slug,
+        entry_slug,
+        kind,
+        body,
+        media_url,
+        media_name,
+        None,
+        None,
+        Vec::new(),
+    )
+}
+
+pub fn toggle_message_pin(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    msg_id: &str,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    let found = entry
+        .messages
+        .iter_mut()
+        .find(|m| m.id == msg_id)
+        .ok_or_else(|| StudioError::InvalidName(format!("message '{msg_id}' not found")))?;
+    found.pinned = !found.pinned;
+    found.updated_at = now_rfc3339();
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+pub fn toggle_message_star(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    msg_id: &str,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    let found = entry
+        .messages
+        .iter_mut()
+        .find(|m| m.id == msg_id)
+        .ok_or_else(|| StudioError::InvalidName(format!("message '{msg_id}' not found")))?;
+    found.starred = !found.starred;
+    found.updated_at = now_rfc3339();
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+pub fn move_message_to_entry(
+    workspace_dir: &Path,
+    book_slug: &str,
+    from_slug: &str,
+    msg_id: &str,
+    to_slug: &str,
+) -> Result<(EntryDoc, EntryDoc)> {
+    if from_slug == to_slug {
+        let doc = load_entry(workspace_dir, book_slug, from_slug)?;
+        return Ok((doc.clone(), doc));
+    }
+    let mut from_entry = load_entry(workspace_dir, book_slug, from_slug)?;
+    let pos = from_entry
+        .messages
+        .iter()
+        .position(|m| m.id == msg_id)
+        .ok_or_else(|| StudioError::InvalidName(format!("message '{msg_id}' not found")))?;
+    let mut msg = from_entry.messages.remove(pos);
+    msg.reply_to = None;
+    msg.updated_at = now_rfc3339();
+
+    let mut to_entry = load_entry(workspace_dir, book_slug, to_slug)?;
+    to_entry.messages.push(msg);
+
+    let saved_from = save_entry(workspace_dir, book_slug, &from_entry)?;
+    let saved_to = save_entry(workspace_dir, book_slug, &to_entry)?;
+    Ok((saved_from, saved_to))
+}
+
+/// Scans `[[target-slug|Optional Label]]` references across all topics to build a Zim/Obsidian
+/// backlinks graph (`target_slug -> Vec<BacklinkRef>`).
+pub fn compute_backlinks(book: &StudioBookDetail) -> BTreeMap<String, Vec<BacklinkRef>> {
+    let re = regex::Regex::new(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]").unwrap();
+    let mut map: BTreeMap<String, Vec<BacklinkRef>> = BTreeMap::new();
+    for entry in &book.entries {
+        for msg in &entry.messages {
+            let mut seen_targets = std::collections::BTreeSet::new();
+            for cap in re.captures_iter(&msg.body) {
+                let target = cap[1].trim().to_string();
+                if target.is_empty() || target == entry.slug || !seen_targets.insert(target.clone())
+                {
+                    continue;
+                }
+                let snippet: String = msg
+                    .body
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .chars()
+                    .take(140)
+                    .collect();
+                map.entry(target).or_default().push(BacklinkRef {
+                    source_slug: entry.slug.clone(),
+                    source_title: entry.title.clone(),
+                    source_icon: entry.icon.clone(),
+                    message_id: msg.id.clone(),
+                    snippet,
+                    created_at: msg.created_at.clone(),
+                });
+            }
+        }
+    }
+    map
+}
+
+/// Fast case-insensitive search across topics, tags, message bodies, voice captions, and attachment names.
+pub fn search_book(book: &StudioBookDetail, query: &str) -> Vec<SearchHit> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for entry in &book.entries {
+        let title_match = entry.title.to_lowercase().contains(&q)
+            || entry.tags.iter().any(|t| t.to_lowercase().contains(&q))
+            || entry
+                .folder
+                .as_deref()
+                .map(|f| f.to_lowercase().contains(&q))
+                .unwrap_or(false);
+        if title_match {
+            hits.push(SearchHit {
+                kind: "topic".into(),
+                entry_slug: entry.slug.clone(),
+                entry_title: entry.title.clone(),
+                entry_icon: entry.icon.clone(),
+                folder: entry.folder.clone(),
+                message_id: None,
+                snippet: entry
+                    .tags
+                    .iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                updated_at: entry.updated_at.clone(),
+            });
+        }
+        for msg in &entry.messages {
+            let body_match = msg.body.to_lowercase().contains(&q);
+            let media_match = msg
+                .media_name
+                .as_deref()
+                .map(|m| m.to_lowercase().contains(&q))
+                .unwrap_or(false)
+                || msg
+                    .attachments
+                    .iter()
+                    .any(|a| a.media_name.to_lowercase().contains(&q));
+            if body_match || media_match {
+                let snippet: String = if !msg.body.trim().is_empty() {
+                    msg.body.chars().take(160).collect()
+                } else {
+                    msg.media_name.clone().unwrap_or_else(|| "Media attachment".into())
+                };
+                hits.push(SearchHit {
+                    kind: "message".into(),
+                    entry_slug: entry.slug.clone(),
+                    entry_title: entry.title.clone(),
+                    entry_icon: entry.icon.clone(),
+                    folder: entry.folder.clone(),
+                    message_id: Some(msg.id.clone()),
+                    snippet,
+                    updated_at: msg.updated_at.clone(),
+                });
+            }
+        }
+    }
+    hits.truncate(60);
+    hits
 }
 
 pub fn has_rich_components(body: &str) -> bool {

@@ -2,14 +2,14 @@
 //! Components (`:::callout`, `:::quote`, `:::quiz`, `:::spoiler`, `:::table`, `:::embed`,
 //! `[[wiki-link]]`, copyable code blocks, and inline voice/image/video cards).
 
-use crate::workspace::{EntryDoc, EntryMessage, Result, StudioBookDetail};
+use crate::workspace::{compute_backlinks, EntryDoc, EntryMessage, Result, StudioBookDetail};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Renders `book` into `<book_dir>/dist/` with relative asset paths, Messenger-style entry sidebar,
-/// chronological voice/media/rich-component timelines, wiki cross-links, dark/light themes, and
-/// copied `public/media/` ready for `oru_maker_core::pack_dist_directory`.
+/// Renders `book` into `<book_dir>/dist/` with relative asset paths, two-column Topic Sidebar,
+/// client-side offline full-text `search-index.json`, Date dividers, Backlinks, Pinned/Reply
+/// quotes, custom voice speed controls, image lightbox, dark/light themes, and copied `public/media/`.
 pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
     let dist = book.path.join("dist");
     if dist.exists() {
@@ -30,17 +30,60 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
         }
     }
 
-    // Build slug -> (locale, title) map for [[wiki-link]] resolution across entries.
+    // Build slug -> (locale, title) map for [[wiki-link]] resolution and backlinks graph.
     let mut slug_map: HashMap<String, (String, String)> = HashMap::new();
     let mut by_locale: BTreeMap<String, Vec<&EntryDoc>> = BTreeMap::new();
+    let mut search_docs: Vec<serde_json::Value> = Vec::new();
     for e in &book.entries {
+        if e.archived {
+            continue;
+        }
         slug_map.insert(e.slug.clone(), (e.locale.clone(), e.title.clone()));
         by_locale.entry(e.locale.clone()).or_default().push(e);
+        search_docs.push(serde_json::json!({
+            "kind": "topic",
+            "slug": e.slug,
+            "locale": e.locale,
+            "title": e.title,
+            "icon": e.icon,
+            "folder": e.folder,
+            "tags": e.tags,
+            "path": format!("{}/{}/index.html", e.locale, e.slug),
+            "text": e.title,
+        }));
+        for m in &e.messages {
+            let text_val = if !m.body.trim().is_empty() {
+                m.body.chars().take(280).collect::<String>()
+            } else {
+                m.media_name.clone().unwrap_or_default()
+            };
+            if !text_val.is_empty() {
+                search_docs.push(serde_json::json!({
+                    "kind": "message",
+                    "slug": e.slug,
+                    "locale": e.locale,
+                    "title": e.title,
+                    "icon": e.icon,
+                    "folder": e.folder,
+                    "tags": e.tags,
+                    "path": format!("{}/{}/index.html#{}", e.locale, e.slug, m.id),
+                    "message_id": m.id,
+                    "text": text_val,
+                }));
+            }
+        }
     }
     if by_locale.is_empty() {
         by_locale.insert(book.meta.default_locale.clone(), Vec::new());
     }
 
+    // Write offline search index (`dist/search-index.json` -> `site/search-index.json`)
+    std::fs::write(
+        dist.join("search-index.json"),
+        serde_json::to_vec(&search_docs)?,
+    )?;
+
+    let backlinks_map = compute_backlinks(book);
     let locales: Vec<String> = by_locale.keys().cloned().collect();
     std::fs::write(dist.join("style.css"), book_stylesheet(&book.meta.accent_color))?;
 
@@ -62,7 +105,39 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
         std::fs::create_dir_all(&loc_dir)?;
         let dir = locale_dir(loc);
 
-        // Locale landing page (`dist/<loc>/index.html`) showing messenger-style pinned & recent entries.
+        // Build reusable sidebar nav HTML for this locale
+        let build_sidebar = |active_slug: Option<&str>, to_loc_root: &str| -> String {
+            let mut sb = format!(
+                "<aside class=\"book-sidebar\" id=\"bookSidebar\">\
+                   <div class=\"sb-search\"><input type=\"search\" id=\"oruSearchInput\" placeholder=\"{}\" autocomplete=\"off\"/><div id=\"oruSearchResults\" class=\"sb-results\" hidden></div></div>\
+                   <nav class=\"sb-topics\">",
+                if loc == "fa" { "جستجو در کتاب..." } else { "Search book..." }
+            );
+            for e in entries {
+                let is_active = active_slug == Some(e.slug.as_str());
+                let active_cls = if is_active { " active" } else { "" };
+                let pin = if e.pinned { "📌 " } else { "" };
+                let folder_tag = e
+                    .folder
+                    .as_deref()
+                    .map(|f| format!("<span class=\"sb-folder\">{}</span>", escape_html(f)))
+                    .unwrap_or_default();
+                sb.push_str(&format!(
+                    "<a class=\"sb-topic{active_cls}\" href=\"{to_loc_root}/{}/index.html\">\
+                       <span class=\"sb-topic-title\">{pin}{} {}</span>\
+                       <span class=\"sb-topic-meta\">{folder_tag}<span class=\"muted\">{}</span></span>\
+                     </a>",
+                    e.slug,
+                    escape_html(&e.icon),
+                    escape_html(&e.title),
+                    e.messages.len()
+                ));
+            }
+            sb.push_str("</nav></aside>");
+            sb
+        };
+
+        // Locale landing page (`dist/<loc>/index.html`) showing folder-grouped topic cards.
         let mut landing = format!(
             "<section class=\"hero\"><h1>{}</h1><p class=\"muted\">{}</p></section>",
             escape_html(&book.meta.title),
@@ -71,10 +146,15 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
         landing.push_str("<div class=\"entry-cards\">");
         for e in entries {
             let pin = if e.pinned { "<span class=\"pin-badge\">📌</span> " } else { "" };
+            let folder_pill = e
+                .folder
+                .as_deref()
+                .map(|f| format!("<span class=\"folder-pill\">{}</span>", escape_html(f)))
+                .unwrap_or_default();
             let preview_snippet = e
                 .messages
                 .last()
-                .map(|m| m.body.chars().take(120).collect::<String>())
+                .map(|m| m.body.chars().take(130).collect::<String>())
                 .unwrap_or_default();
             let tags_html: String = e
                 .tags
@@ -84,15 +164,15 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
                 .join(" ");
             landing.push_str(&format!(
                 "<a class=\"entry-card\" href=\"./{}/index.html\">\
-                   <div class=\"entry-card-top\"><strong>{pin}{} {}</strong><span class=\"muted\">{} {}</span></div>\
-                   <p class=\"muted\">{}</p>\
+                   <div class=\"entry-card-top\"><strong>{pin}{} {}</strong><span class=\"muted\">{folder_pill} {} {}</span></div>\
+                   <p class=\"muted\" dir=\"auto\">{}</p>\
                    <div class=\"entry-card-foot\">{tags_html}</div>\
                  </a>",
                 e.slug,
                 escape_html(&e.icon),
                 escape_html(&e.title),
                 e.messages.len(),
-                if loc == "fa" { "پیام" } else { "blocks" },
+                if loc == "fa" { "یادداشت" } else { "notes" },
                 escape_html(&preview_snippet)
             ));
         }
@@ -103,7 +183,9 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
             loc,
             dir,
             "../style.css",
+            "..",
             &locale_switcher_links(&locales, loc, ".."),
+            &build_sidebar(None, "."),
             &landing,
             None,
         );
@@ -114,8 +196,13 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
             let e_dir = loc_dir.join(&e.slug);
             std::fs::create_dir_all(&e_dir)?;
 
+            let folder_pill = e
+                .folder
+                .as_deref()
+                .map(|f| format!("<span class=\"folder-pill\">{}</span> ", escape_html(f)))
+                .unwrap_or_default();
             let mut timeline = format!(
-                "<div class=\"entry-head\"><h1>{} {}</h1><div class=\"muted\">{}</div></div><div class=\"timeline\">",
+                "<div class=\"entry-head\"><h1>{} {}</h1><div class=\"muted\">{folder_pill}{}</div></div>",
                 escape_html(&e.icon),
                 escape_html(&e.title),
                 e.tags
@@ -125,17 +212,68 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
                     .join(" ")
             );
 
+            // Pinned messages summary banner
+            let pinned_msgs: Vec<&EntryMessage> = e.messages.iter().filter(|m| m.pinned).collect();
+            if !pinned_msgs.is_empty() {
+                timeline.push_str("<div class=\"pinned-strip\"><strong>📌 Pinned:</strong> ");
+                for pm in &pinned_msgs {
+                    let snip: String = pm.body.chars().take(70).collect();
+                    timeline.push_str(&format!(
+                        "<a class=\"pin-link\" href=\"#{}\">{}</a> ",
+                        escape_attr(&pm.id),
+                        escape_html(if snip.is_empty() { "Pinned note" } else { &snip })
+                    ));
+                }
+                timeline.push_str("</div>");
+            }
+
+            // Map message IDs -> snippets for reply quotes
+            let msg_lookup: HashMap<&str, &EntryMessage> =
+                e.messages.iter().map(|m| (m.id.as_str(), m)).collect();
+
+            timeline.push_str("<div class=\"timeline\">");
+            let mut last_date = String::new();
             for msg in &e.messages {
-                timeline.push_str(&render_message_bubble(msg, "../..", &slug_map));
+                let day_key: String = msg.created_at.chars().take(10).collect();
+                if !day_key.is_empty() && day_key != last_date {
+                    timeline.push_str(&format!(
+                        "<div class=\"date-divider\"><span>{}</span></div>",
+                        escape_html(&day_key)
+                    ));
+                    last_date = day_key;
+                }
+                timeline.push_str(&render_message_bubble(msg, "../..", &slug_map, &msg_lookup));
             }
             timeline.push_str("</div>");
+
+            // Backlinks footer ("Referenced By")
+            if let Some(bls) = backlinks_map.get(&e.slug) {
+                if !bls.is_empty() {
+                    timeline.push_str("<section class=\"backlinks-box\"><h3>🔗 Referenced By</h3><ul>");
+                    for bl in bls {
+                        let target_loc = slug_map
+                            .get(&bl.source_slug)
+                            .map(|(l, _)| l.as_str())
+                            .unwrap_or(loc.as_str());
+                        timeline.push_str(&format!(
+                            "<li><a href=\"../../{target_loc}/{}/index.html#{}\">{} {}</a><span class=\"muted\"> — {}</span></li>",
+                            bl.source_slug,
+                            escape_attr(&bl.message_id),
+                            escape_html(&bl.source_icon),
+                            escape_html(&bl.source_title),
+                            escape_html(&bl.snippet)
+                        ));
+                    }
+                    timeline.push_str("</ul></section>");
+                }
+            }
 
             let back_nav = format!(
                 "<a href=\"../index.html\">← {}</a>",
                 if loc == "fa" {
-                    "بازگشت به فهرست مدخل‌ها"
+                    "بازگشت به فهرست موضوعات"
                 } else {
-                    "Back to All Entries"
+                    "Back to All Topics"
                 }
             );
             let page_html = render_page_shell(
@@ -143,7 +281,9 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
                 loc,
                 dir,
                 "../../style.css",
+                "../..",
                 &locale_switcher_links(&locales, loc, "../.."),
+                &build_sidebar(Some(&e.slug), ".."),
                 &timeline,
                 Some(&back_nav),
             );
@@ -154,42 +294,73 @@ pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
     Ok(dist)
 }
 
+fn render_single_media(kind: &str, url: &str, name: Option<&str>, to_root: &str) -> String {
+    let resolved = if url.starts_with("media/") {
+        format!("{to_root}/{url}")
+    } else {
+        url.to_string()
+    };
+    let label = escape_html(name.unwrap_or(url));
+    let ext = Path::new(url)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "opus" | "mp3" | "m4a" | "ogg" | "wav" | "webm" if kind == "voice" => format!(
+            "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
+        ),
+        "opus" | "mp3" | "m4a" | "ogg" | "wav" => format!(
+            "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
+        ),
+        "mp4" | "webm" | "mkv" => format!(
+            "<figure class=\"media-box\"><video controls preload=\"metadata\" src=\"{resolved}\"></video><figcaption>{label}</figcaption></figure>"
+        ),
+        "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" | "svg" => format!(
+            "<figure class=\"media-box\"><img class=\"oru-zoomable\" src=\"{resolved}\" alt=\"{label}\" loading=\"lazy\"/><figcaption>{label}</figcaption></figure>"
+        ),
+        _ => format!(
+            "<div class=\"file-pill\"><a href=\"{resolved}\" download>📎 {label}</a></div>"
+        ),
+    }
+}
+
 fn render_message_bubble(
     msg: &EntryMessage,
     to_root: &str,
     slug_map: &HashMap<String, (String, String)>,
+    msg_lookup: &HashMap<&str, &EntryMessage>,
 ) -> String {
+    let mut reply_html = String::new();
+    if let Some(ref rid) = msg.reply_to {
+        let quote_snip: String = msg_lookup
+            .get(rid.as_str())
+            .map(|m| m.body.chars().take(100).collect())
+            .unwrap_or_else(|| "Original note".into());
+        reply_html = format!(
+            "<a class=\"reply-quote\" href=\"#{}\">↩ {}</a>",
+            escape_attr(rid),
+            escape_html(&quote_snip)
+        );
+    }
+
     let mut media_html = String::new();
     if let Some(url) = &msg.media_url {
-        let resolved = if url.starts_with("media/") {
-            format!("{to_root}/{url}")
-        } else {
-            url.clone()
-        };
-        let label = escape_html(msg.media_name.as_deref().unwrap_or(url.as_str()));
-        let ext = Path::new(url)
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-
-        media_html = match ext.as_str() {
-            "opus" | "mp3" | "m4a" | "ogg" | "wav" | "webm" if msg.kind == "voice" => format!(
-                "<div class=\"voice-bubble\"><div class=\"voice-label\">🎙️ {label}</div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
-            ),
-            "opus" | "mp3" | "m4a" | "ogg" | "wav" => format!(
-                "<div class=\"voice-bubble\"><div class=\"voice-label\">🎙️ {label}</div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
-            ),
-            "mp4" | "webm" | "mkv" => format!(
-                "<figure class=\"media-box\"><video controls preload=\"metadata\" src=\"{resolved}\"></video><figcaption>{label}</figcaption></figure>"
-            ),
-            "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" | "svg" => format!(
-                "<figure class=\"media-box\"><img src=\"{resolved}\" alt=\"{label}\" loading=\"lazy\"/><figcaption>{label}</figcaption></figure>"
-            ),
-            _ => format!(
-                "<div class=\"file-pill\"><a href=\"{resolved}\" download>📎 {label}</a></div>"
-            ),
-        };
+        media_html.push_str(&render_single_media(
+            &msg.kind,
+            url,
+            msg.media_name.as_deref(),
+            to_root,
+        ));
+    }
+    for att in &msg.attachments {
+        media_html.push_str(&render_single_media(
+            &att.kind,
+            &att.media_url,
+            Some(&att.media_name),
+            to_root,
+        ));
     }
 
     let body_html = if msg.body.trim().is_empty() {
@@ -198,8 +369,15 @@ fn render_message_bubble(
         render_markdown(&msg.body, to_root, slug_map)
     };
 
+    let badges = format!(
+        "{}{}",
+        if msg.pinned { "📌 " } else { "" },
+        if msg.starred { "⭐ " } else { "" }
+    );
+    let star_cls = if msg.starred { " starred" } else { "" };
+
     format!(
-        "<article class=\"msg-bubble\" id=\"{}\">{media_html}<div class=\"msg-body\">{body_html}</div><footer class=\"msg-meta\">{}</footer></article>",
+        "<article class=\"msg-bubble{star_cls}\" id=\"{}\">{reply_html}{media_html}<div class=\"msg-body\" dir=\"auto\">{body_html}</div><footer class=\"msg-meta\">{badges}{}</footer></article>",
         escape_attr(&msg.id),
         escape_html(&msg.created_at)
     )
@@ -230,16 +408,20 @@ fn locale_switcher_links(locales: &[String], current: &str, to_root: &str) -> St
         .join(" ")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_page_shell(
     title: &str,
     lang: &str,
     dir: &str,
     css_href: &str,
+    to_root: &str,
     locale_links: &str,
+    sidebar_html: &str,
     body_html: &str,
     footer_nav: Option<&str>,
 ) -> String {
-    let theme_label = if lang == "fa" { "تغییر تم" } else { "Theme" };
+    let theme_label = if lang == "fa" { "تم" } else { "Theme" };
+    let menu_label = if lang == "fa" { "☰ موضوعات" } else { "☰ Topics" };
     let footer_block = footer_nav
         .map(|n| format!("<footer class=\"book-footer\">{n}</footer>"))
         .unwrap_or_default();
@@ -254,19 +436,27 @@ fn render_page_shell(
     <link rel="stylesheet" href="{css_href}" />
   </head>
   <body>
-    <main class="book-main">
-      <header class="book-header">
-        <strong>{}</strong>
-        <nav class="book-actions">
-          {locale_links}
-          <button type="button" class="oru-theme-btn" id="oruThemeBtn">{theme_label}</button>
-        </nav>
-      </header>
-      {body_html}
-      {footer_block}
-    </main>
+    <div class="book-shell">
+      {sidebar_html}
+      <main class="book-main">
+        <header class="book-header">
+          <div class="book-header-left">
+            <button type="button" class="oru-theme-btn sb-toggle" id="sbToggleBtn">{menu_label}</button>
+            <strong>{}</strong>
+          </div>
+          <nav class="book-actions">
+            {locale_links}
+            <button type="button" class="oru-theme-btn" id="oruThemeBtn">{theme_label}</button>
+          </nav>
+        </header>
+        {body_html}
+        {footer_block}
+      </main>
+    </div>
+    <div id="oruLightbox" class="oru-lightbox" hidden><img id="oruLightboxImg" alt=""/></div>
     <script>
       (() => {{
+        const TO_ROOT = "{to_root}";
         const applyTheme = (t) => document.documentElement.setAttribute('data-theme', t);
         if (window.oru?.getTheme) {{
           window.oru.getTheme().then(applyTheme);
@@ -277,6 +467,47 @@ fn render_page_shell(
           const dark = cur ? cur === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
           applyTheme(dark ? 'light' : 'dark');
         }});
+        document.getElementById('sbToggleBtn')?.addEventListener('click', () => {{
+          document.getElementById('bookSidebar')?.classList.toggle('open');
+        }});
+        // Offline search powered by site/search-index.json
+        let searchIndex = null;
+        const sInput = document.getElementById('oruSearchInput');
+        const sRes = document.getElementById('oruSearchResults');
+        sInput?.addEventListener('input', async () => {{
+          const q = (sInput.value || '').trim().toLowerCase();
+          if (!q) {{ sRes.hidden = true; sRes.innerHTML = ''; return; }}
+          if (!searchIndex) {{
+            try {{ searchIndex = await (await fetch(TO_ROOT + '/search-index.json')).json(); }} catch {{ searchIndex = []; }}
+          }}
+          const hits = searchIndex.filter((d) =>
+            (d.title || '').toLowerCase().includes(q) ||
+            (d.text || '').toLowerCase().includes(q) ||
+            (d.tags || []).some((t) => t.toLowerCase().includes(q))
+          ).slice(0, 12);
+          sRes.hidden = false;
+          sRes.innerHTML = hits.length
+            ? hits.map((h) => `<a href="${{TO_ROOT}}/${{h.path}}"><strong>${{h.icon || '📓'}} ${{h.title}}</strong><span>${{(h.text || '').slice(0, 75)}}</span></a>`).join('')
+            : '<div class="muted" style="padding:0.4rem;">No matches</div>';
+        }});
+        // Voice speed control (1x / 1.25x / 1.5x / 2x)
+        const speeds = [1, 1.25, 1.5, 2];
+        document.querySelectorAll('.voice-speed-btn').forEach((btn) => {{
+          let idx = 0;
+          btn.addEventListener('click', () => {{
+            idx = (idx + 1) % speeds.length;
+            const audio = btn.closest('.voice-bubble')?.querySelector('audio');
+            if (audio) audio.playbackRate = speeds[idx];
+            btn.textContent = speeds[idx] + 'x';
+          }});
+        }});
+        // Image lightbox
+        const lb = document.getElementById('oruLightbox');
+        const lbImg = document.getElementById('oruLightboxImg');
+        document.querySelectorAll('img.oru-zoomable').forEach((img) => {{
+          img.addEventListener('click', () => {{ lbImg.src = img.src; lb.hidden = false; }});
+        }});
+        lb?.addEventListener('click', () => {{ lb.hidden = true; }});
         document.querySelectorAll('.oru-spoiler').forEach((el) => {{
           el.addEventListener('click', () => el.classList.toggle('revealed'));
         }});
@@ -1623,6 +1854,43 @@ a {{ color: var(--accent); }}
 .oru-badge.badge-muted {{ background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }}
 .oru-kbd {{ display: inline-block; font-family: ui-monospace, monospace; font-size: 0.78rem; padding: 0.08rem 0.42rem; border-radius: 0.35rem; background: var(--surface-2); border: 1px solid var(--border); box-shadow: inset 0 -1px 0 var(--border); }}
 .oru-spoiler-inline {{ display: inline-block; padding: 0 0.3rem; border-radius: 0.3rem; background: var(--surface-2); }}
+.book-shell {{ display: grid; grid-template-columns: 17.5rem 1fr; min-block-size: 100vh; }}
+.book-sidebar {{ background: var(--surface); border-inline-end: 1px solid var(--border); padding: 0.9rem; position: sticky; top: 0; block-size: 100vh; overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; }}
+.sb-search {{ position: relative; }}
+.sb-search input {{ inline-size: 100%; font: inherit; font-size: 0.86rem; background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); border-radius: 0.55rem; padding: 0.45rem 0.7rem; box-sizing: border-box; }}
+.sb-results {{ margin-block-start: 0.35rem; background: var(--bg); border: 1px solid var(--border); border-radius: 0.55rem; max-block-size: 16rem; overflow: auto; display: flex; flex-direction: column; }}
+.sb-results[hidden] {{ display: none; }}
+.sb-results a {{ display: flex; flex-direction: column; padding: 0.45rem 0.65rem; text-decoration: none; border-block-end: 1px solid var(--border); font-size: 0.82rem; color: var(--fg); }}
+.sb-results a span {{ color: var(--muted); font-size: 0.76rem; }}
+.sb-topics {{ display: flex; flex-direction: column; gap: 0.25rem; }}
+.sb-topic {{ display: flex; flex-direction: column; gap: 0.15rem; text-decoration: none; color: var(--fg); padding: 0.5rem 0.65rem; border-radius: 0.6rem; font-size: 0.88rem; border: 1px solid transparent; }}
+.sb-topic:hover {{ background: var(--surface-2); }}
+.sb-topic.active {{ background: var(--surface-2); border-color: var(--accent); font-weight: 600; }}
+.sb-topic-meta {{ display: flex; justify-content: space-between; align-items: center; font-size: 0.74rem; color: var(--muted); }}
+.sb-folder, .folder-pill {{ display: inline-block; font-size: 0.72rem; padding: 0.08rem 0.45rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }}
+.book-header-left {{ display: flex; align-items: center; gap: 0.6rem; }}
+.sb-toggle {{ display: none; }}
+.pinned-strip {{ background: rgba(99, 102, 241, 0.1); border: 1px solid var(--border); border-inline-start: 3px solid var(--accent); border-radius: 0.65rem; padding: 0.55rem 0.85rem; margin-block: 0.8rem; font-size: 0.86rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }}
+.pin-link {{ text-decoration: none; background: var(--surface); border: 1px solid var(--border); border-radius: 0.4rem; padding: 0.12rem 0.5rem; font-size: 0.8rem; }}
+.date-divider {{ display: flex; align-items: center; gap: 0.75rem; margin-block: 0.6rem; color: var(--muted); font-size: 0.78rem; font-weight: 600; }}
+.date-divider::before, .date-divider::after {{ content: ""; flex: 1; block-size: 1px; background: var(--border); }}
+.reply-quote {{ display: block; text-decoration: none; color: var(--muted); background: var(--surface-2); border-inline-start: 3px solid var(--accent); border-radius: 0.45rem; padding: 0.3rem 0.65rem; margin-block-end: 0.55rem; font-size: 0.82rem; }}
+.msg-bubble.starred {{ border-color: rgba(245, 158, 11, 0.55); }}
+.voice-top {{ display: flex; justify-content: space-between; align-items: center; margin-block-end: 0.4rem; }}
+.voice-speed-btn {{ background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: 999px; padding: 0.1rem 0.5rem; font-size: 0.75rem; cursor: pointer; font-weight: 600; }}
+.oru-zoomable {{ cursor: zoom-in; }}
+.oru-lightbox {{ position: fixed; inset: 0; background: rgba(0,0,0,0.86); display: flex; align-items: center; justify-content: center; padding: 1.5rem; z-index: 999; cursor: zoom-out; }}
+.oru-lightbox[hidden] {{ display: none; }}
+.oru-lightbox img {{ max-inline-size: 95vw; max-block-size: 92vh; border-radius: 0.65rem; }}
+.backlinks-box {{ margin-block-start: 1.6rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.85rem; padding: 0.9rem 1.15rem; }}
+.backlinks-box h3 {{ margin: 0 0 0.5rem; font-size: 0.95rem; }}
+.backlinks-box ul {{ margin: 0; padding-inline-start: 1.2rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.88rem; }}
+@media (max-width: 860px) {{
+  .book-shell {{ grid-template-columns: 1fr; }}
+  .sb-toggle {{ display: inline-flex; }}
+  .book-sidebar {{ display: none; position: fixed; inset-block: 0; inset-inline-start: 0; inline-size: min(18rem, 85vw); z-index: 50; box-shadow: 0 12px 30px rgba(0,0,0,0.35); }}
+  .book-sidebar.open {{ display: flex; }}
+}}
 .book-footer {{ margin-block-start: 2.2rem; padding-block-start: 1rem; border-block-start: 1px solid var(--border); }}
 "#
     )

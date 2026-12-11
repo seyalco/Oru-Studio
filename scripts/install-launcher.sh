@@ -62,8 +62,9 @@ TryExec=$APP_DIR/oru-studio
 Icon=oru-studio
 Terminal=false
 Categories=Office;Education;Utility;
-Keywords=oru;astro;wiki;notebook;ebook;voice;markdown;
-StartupNotify=false
+Keywords=oru;astro;wiki;notebook;diary;ebook;voice;markdown;
+StartupWMClass=oru-studio
+StartupNotify=true
 EOF
 
 chmod 0644 "$DESKTOP_FILE"

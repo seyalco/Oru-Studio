@@ -1,0 +1,1083 @@
+// Topic Directory (Folders, Tree, Sort) + Chronological Stream (Date Dividers, Pinned Strip,
+// Replies, Custom Waveform Voice Player, Instant Inline Edit, Undo Delete) + Tactile Composer
+// (Live Waveform Voice Recorder, [[ Wiki Autocomplete, / Slash Menu, Multi-File Staging).
+
+import {
+  api,
+  arrayBufferToBase64,
+  escapeHtml,
+  formatDateHeading,
+  formatDuration,
+  formatRelativeTime,
+  hasRichMarkers,
+  hydrateRichContent,
+  openLightbox,
+  showConfirmDialog,
+  showToast,
+} from './api.js';
+import { getActiveEntry, SLASH_COMMANDS, state } from './state.js';
+
+let callbacks = {};
+let activePopoverItems = [];
+let popoverMode = null; // 'wiki' | 'slash' | null
+
+export function initStreamAndComposer(cbs) {
+  callbacks = cbs;
+
+  document.getElementById('entrySearch').addEventListener('input', renderTopicsSidebar);
+  const sortSel = document.getElementById('topicSortSelect');
+  sortSel.value = state.topicSort;
+  sortSel.addEventListener('change', (e) => {
+    state.topicSort = e.target.value;
+    localStorage.setItem('oru-studio-topic-sort', state.topicSort);
+    renderTopicsSidebar();
+  });
+
+  document.getElementById('showArchivedToggle').addEventListener('change', (e) => {
+    state.showArchived = e.target.checked;
+    renderTopicsSidebar();
+  });
+
+  document.getElementById('pinEntryBtn').addEventListener('click', async () => {
+    if (!state.book || !state.entrySlug) return;
+    await api(
+      `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/pin`,
+      { method: 'POST' }
+    );
+    await callbacks.reloadCurrentBook({ preserveScroll: true });
+  });
+
+  document.getElementById('copyAiBtn').addEventListener('click', async () => {
+    if (!state.book || !state.entrySlug) return;
+    const res = await fetch(
+      `/api/books/${encodeURIComponent(state.book.meta.slug)}/ai-export?entry=${encodeURIComponent(state.entrySlug)}`
+    );
+    const md = await res.text();
+    await navigator.clipboard?.writeText(md);
+    showToast('Copied clean AI-ready Markdown to clipboard');
+  });
+
+  document.getElementById('quickViewBtn').addEventListener('click', () => callbacks.switchMode('viewer'));
+
+  // Sticky Pinned Banner cycles through pinned messages on click
+  document.getElementById('pinnedBanner').addEventListener('click', () => {
+    const entry = getActiveEntry();
+    const pinned = (entry?.messages || []).filter((m) => m.pinned);
+    if (!pinned.length) return;
+    state.pinnedCycleIdx = state.pinnedCycleIdx % pinned.length;
+    scrollToMessage(pinned[state.pinnedCycleIdx].id);
+    state.pinnedCycleIdx = (state.pinnedCycleIdx + 1) % pinned.length;
+    updatePinnedBanner(entry);
+  });
+
+  // Reply clear
+  document.getElementById('clearReplyBtn').addEventListener('click', () => setReplyTarget(null));
+
+  // Composer submit
+  document.getElementById('composerForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await submitComposer();
+  });
+
+  const input = document.getElementById('composerInput');
+  input.addEventListener('input', () => {
+    autoResizeTextarea(input);
+    detectComposerPopover(input);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (popoverMode && handlePopoverKeydown(e)) return;
+    const isSend =
+      state.sendShortcut === 'ctrl-enter'
+        ? e.key === 'Enter' && (e.ctrlKey || e.metaKey)
+        : e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+    if (isSend) {
+      e.preventDefault();
+      document.getElementById('composerForm').requestSubmit();
+    }
+  });
+
+  // Clipboard image paste
+  input.addEventListener('paste', async (e) => {
+    const items = e.clipboardData?.items;
+    if (!items || !state.book) return;
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+          const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+          await uploadAndStageFile(`paste-${ts}.${ext}`, file, 'image');
+        }
+      }
+    }
+  });
+
+  // Drag & drop files directly onto stream
+  const streamEl = document.getElementById('messageStream');
+  streamEl.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    streamEl.classList.add('drag-over');
+  });
+  streamEl.addEventListener('dragleave', () => streamEl.classList.remove('drag-over'));
+  streamEl.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    streamEl.classList.remove('drag-over');
+    if (!state.book || !e.dataTransfer?.files?.length) return;
+    for (const file of e.dataTransfer.files) {
+      await uploadAndStageFile(file.name, file, 'file');
+    }
+  });
+
+  // File & mobile voice inputs
+  document.getElementById('attachMediaInput').addEventListener('change', async (ev) => {
+    const files = Array.from(ev.target.files || []);
+    if (!files.length || !state.book) return;
+    for (const f of files) {
+      await uploadAndStageFile(f.name, f, 'file');
+    }
+    ev.target.value = '';
+  });
+
+  document.getElementById('mobileVoiceCapture').addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file || !state.book) return;
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const ext = (file.name.split('.').pop() || 'm4a').toLowerCase();
+    await uploadAndStageFile(`voice-${ts}.${ext}`, file, 'voice');
+    ev.target.value = '';
+  });
+
+  // Live Waveform Voice Recorder controls
+  document.getElementById('recordVoiceBtn').addEventListener('click', startVoiceRecording);
+  document.getElementById('recPauseBtn').addEventListener('click', togglePauseRecording);
+  document.getElementById('recDiscardBtn').addEventListener('click', () => stopVoiceRecording(true));
+  document.getElementById('recStopBtn').addEventListener('click', () => stopVoiceRecording(false));
+}
+
+function autoResizeTextarea(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(ta.scrollHeight, 176)}px`;
+}
+
+export function renderFolderTabs() {
+  const bar = document.getElementById('folderTabs');
+  if (!bar || !state.book) return;
+  const metaFolders = state.book.meta.folders?.length
+    ? state.book.meta.folders
+    : ['Journal', 'Projects', 'Ideas'];
+  const discovered = new Set(metaFolders);
+  for (const e of state.book.entries || []) {
+    if (e.folder) discovered.add(e.folder);
+  }
+  const tabs = ['All', 'Pinned', ...Array.from(discovered)];
+  if (!tabs.includes(state.activeFolder)) state.activeFolder = 'All';
+
+  bar.innerHTML = '';
+  for (const name of tabs) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `folder-tab ${state.activeFolder === name ? 'active' : ''}`;
+    btn.textContent = name === 'Pinned' ? '📌 Pinned' : name;
+    btn.addEventListener('click', () => {
+      state.activeFolder = name;
+      renderFolderTabs();
+      renderTopicsSidebar();
+    });
+    bar.appendChild(btn);
+  }
+}
+
+export function renderTopicsSidebar() {
+  const list = document.getElementById('entriesList');
+  if (!list || !state.book) return;
+  const q = (document.getElementById('entrySearch').value || '').trim().toLowerCase();
+
+  let entries = (state.book.entries || []).filter((e) => {
+    if (!state.showArchived && e.archived) return false;
+    if (state.activeFolder === 'Pinned' && !e.pinned) return false;
+    if (
+      state.activeFolder !== 'All' &&
+      state.activeFolder !== 'Pinned' &&
+      (e.folder || '') !== state.activeFolder
+    ) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      e.title.toLowerCase().includes(q) ||
+      (e.folder || '').toLowerCase().includes(q) ||
+      (e.tags || []).some((t) => t.toLowerCase().includes(q))
+    );
+  });
+
+  // Sort
+  if (state.topicSort === 'alpha') {
+    entries = [...entries].sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.title.localeCompare(b.title));
+  } else if (state.topicSort === 'tree') {
+    // Group children directly under their parent topic
+    const bySlug = new Map(entries.map((e) => [e.slug, e]));
+    const roots = entries.filter((e) => !e.parent_slug || !bySlug.has(e.parent_slug));
+    const ordered = [];
+    const visit = (node, depth) => {
+      ordered.push({ entry: node, depth });
+      entries
+        .filter((c) => c.parent_slug === node.slug)
+        .forEach((child) => visit(child, depth + 1));
+    };
+    roots.forEach((r) => visit(r, 0));
+    entries = ordered;
+  }
+
+  list.innerHTML = '';
+  if (!entries.length) {
+    list.innerHTML = `<div class="muted" style="padding:1.2rem;text-align:center;">No topics in "${escapeHtml(state.activeFolder)}". Click <strong>+ Topic</strong> to start one.</div>`;
+    return;
+  }
+
+  for (const item of entries) {
+    const e = state.topicSort === 'tree' ? item.entry : item;
+    const depth = state.topicSort === 'tree' ? item.depth : 0;
+    const last = e.messages?.[e.messages.length - 1];
+    const preview = last
+      ? last.kind === 'voice'
+        ? `🎙️ Voice${last.body ? ': ' + last.body : ''}`
+        : last.media_name
+          ? `📎 ${last.media_name}${last.body ? ' · ' + last.body : ''}`
+          : last.body || 'Empty note'
+      : 'No notes yet';
+
+    const card = document.createElement('div');
+    card.className = `topic-card ${state.entrySlug === e.slug ? 'active' : ''} ${depth > 0 ? 'child-topic' : ''}`;
+    const avatarBg = e.color ? `${e.color}26` : 'var(--surface-2)';
+    const avatarBorder = e.color ? `${e.color}66` : 'var(--border)';
+
+    card.innerHTML = `
+      <div class="topic-avatar" style="background:${avatarBg};border-color:${avatarBorder};">${escapeHtml(e.icon || '📓')}</div>
+      <div class="topic-info">
+        <div class="topic-top">
+          <span class="topic-title">${e.pinned ? '📌 ' : ''}${escapeHtml(e.title)}</span>
+          <span class="topic-time">${escapeHtml(formatRelativeTime(e.updated_at))}</span>
+        </div>
+        <div class="topic-preview" dir="auto">${escapeHtml(preview.replace(/\s+/g, ' ').slice(0, 72))}</div>
+        <div class="topic-badges">
+          ${e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
+          ${e.archived ? `<span class="topic-pill">Archived</span>` : ''}
+          <span class="topic-count">${e.messages.length}</span>
+        </div>
+      </div>
+      <button type="button" class="topic-menu-btn" title="Topic options">⋯</button>
+    `;
+
+    card.addEventListener('click', (ev) => {
+      if (ev.target.closest('.topic-menu-btn')) return;
+      callbacks.selectEntry(e.slug);
+    });
+
+    const openMenu = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      callbacks.showContextMenu(ev.clientX, ev.clientY, [
+        { label: '✎ Edit Topic Settings', onClick: () => callbacks.openTopicModal(e) },
+        {
+          label: e.pinned ? '📌 Unpin Topic' : '📌 Pin to Top',
+          onClick: async () => {
+            await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}/pin`, { method: 'POST' });
+            await callbacks.reloadCurrentBook({ preserveScroll: true });
+          },
+        },
+        {
+          label: e.archived ? '📤 Unarchive Topic' : '📦 Archive Topic',
+          onClick: async () => {
+            await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}/meta`, {
+              method: 'PUT',
+              body: JSON.stringify({ archived: !e.archived }),
+            });
+            await callbacks.reloadCurrentBook({ preserveScroll: true });
+            showToast(e.archived ? 'Topic restored from archive' : 'Topic archived');
+          },
+        },
+        {
+          label: '🤖 Copy for AI (Markdown)',
+          onClick: async () => {
+            const res = await fetch(`/api/books/${encodeURIComponent(state.book.meta.slug)}/ai-export?entry=${encodeURIComponent(e.slug)}`);
+            await navigator.clipboard?.writeText(await res.text());
+            showToast(`Copied "${e.title}" Markdown`);
+          },
+        },
+        {
+          label: '🗑 Delete Topic',
+          danger: true,
+          onClick: async () => {
+            const ok = await showConfirmDialog('Delete Topic?', `Delete "${e.title}" and all ${e.messages.length} notes?`, 'Delete', true);
+            if (!ok) return;
+            await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}`, { method: 'DELETE' });
+            if (state.entrySlug === e.slug) state.entrySlug = null;
+            await callbacks.reloadCurrentBook();
+            showToast('Topic deleted');
+          },
+        },
+      ]);
+    };
+
+    card.querySelector('.topic-menu-btn').addEventListener('click', openMenu);
+    card.addEventListener('contextmenu', openMenu);
+    list.appendChild(card);
+  }
+}
+
+export function updatePinnedBanner(entry) {
+  const banner = document.getElementById('pinnedBanner');
+  const pinned = (entry?.messages || []).filter((m) => m.pinned);
+  if (!pinned.length) {
+    banner.hidden = true;
+    return;
+  }
+  const idx = state.pinnedCycleIdx % pinned.length;
+  const cur = pinned[idx];
+  banner.hidden = false;
+  document.getElementById('pinnedBannerText').textContent = (cur.body || cur.media_name || 'Pinned note').replace(/\s+/g, ' ').slice(0, 120);
+  document.getElementById('pinnedBannerCount').textContent = pinned.length > 1 ? `${idx + 1} / ${pinned.length}` : 'Jump';
+}
+
+export function scrollToMessage(msgId) {
+  const el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash-highlight');
+  setTimeout(() => el.classList.remove('flash-highlight'), 1500);
+}
+
+function buildVoicePlayer(src, name, durationMs) {
+  const wrap = document.createElement('div');
+  wrap.className = 'voice-card';
+  const audio = document.createElement('audio');
+  audio.preload = 'metadata';
+  audio.src = src;
+
+  // Deterministic pseudo-waveform heights seeded from filename
+  let seed = 0;
+  for (let i = 0; i < name.length; i++) seed = (seed * 31 + name.charCodeAt(i)) >>> 0;
+  const bars = [];
+  for (let i = 0; i < 32; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const h = 22 + (seed % 78);
+    bars.push(h);
+  }
+
+  wrap.innerHTML = `
+    <button type="button" class="voice-play-btn" title="Play / Pause">▶</button>
+    <div class="voice-wave-col">
+      <div class="voice-wave-bars">${bars.map((h) => `<span style="height:${h}%"></span>`).join('')}</div>
+      <div class="voice-meta-row">
+        <span class="voice-time">${durationMs ? formatDuration(durationMs / 1000) : '0:00'} · ${escapeHtml(name)}</span>
+        <button type="button" class="voice-speed-pill">1x</button>
+      </div>
+    </div>
+  `;
+
+  const playBtn = wrap.querySelector('.voice-play-btn');
+  const waveEl = wrap.querySelector('.voice-wave-bars');
+  const barSpans = Array.from(waveEl.querySelectorAll('span'));
+  const timeEl = wrap.querySelector('.voice-time');
+  const speedBtn = wrap.querySelector('.voice-speed-pill');
+  const speeds = [1, 1.25, 1.5, 2];
+  let speedIdx = 0;
+
+  playBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (audio.paused) {
+      document.querySelectorAll('audio').forEach((a) => { if (a !== audio) a.pause(); });
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  });
+  audio.addEventListener('play', () => { playBtn.textContent = '⏸'; });
+  audio.addEventListener('pause', () => { playBtn.textContent = '▶'; });
+  audio.addEventListener('ended', () => {
+    playBtn.textContent = '▶';
+    barSpans.forEach((s) => s.classList.remove('played'));
+  });
+  audio.addEventListener('loadedmetadata', () => {
+    if (Number.isFinite(audio.duration)) {
+      timeEl.textContent = `${formatDuration(audio.duration)} · ${name}`;
+    }
+  });
+  audio.addEventListener('timeupdate', () => {
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (durationMs || 1000) / 1000;
+    const ratio = Math.min(1, audio.currentTime / dur);
+    const playedCount = Math.round(ratio * barSpans.length);
+    barSpans.forEach((s, i) => s.classList.toggle('played', i < playedCount));
+    timeEl.textContent = `${formatDuration(audio.currentTime)} / ${formatDuration(dur)} · ${name}`;
+  });
+  waveEl.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const rect = waveEl.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    audio.currentTime = frac * audio.duration;
+  });
+  speedBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    speedIdx = (speedIdx + 1) % speeds.length;
+    audio.playbackRate = speeds[speedIdx];
+    speedBtn.textContent = `${speeds[speedIdx]}x`;
+  });
+
+  wrap.appendChild(audio);
+  return wrap;
+}
+
+function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
+  const filename = mediaUrl.replace(/^media\//, '');
+  const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
+  const label = mediaName || filename;
+  if (kind === 'voice' || /\.(opus|mp3|m4a|ogg|wav)$/i.test(filename)) {
+    return buildVoicePlayer(src, label, durationMs);
+  }
+  if (kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(filename)) {
+    const img = document.createElement('img');
+    img.className = 'bubble-media-img';
+    img.src = src;
+    img.alt = label;
+    img.loading = 'lazy';
+    img.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openLightbox(src);
+    });
+    return img;
+  }
+  if (kind === 'video' || /\.(mp4|webm|mkv)$/i.test(filename)) {
+    const vid = document.createElement('video');
+    vid.className = 'bubble-media-video';
+    vid.controls = true;
+    vid.src = src;
+    return vid;
+  }
+  const pill = document.createElement('a');
+  pill.className = 'staged-chip';
+  pill.href = src;
+  pill.download = label;
+  pill.style.textDecoration = 'none';
+  pill.textContent = `📎 ${label}`;
+  return pill;
+}
+
+export async function renderMessageStream(entry, opts = {}) {
+  const stream = document.getElementById('messageStream');
+  const prevScroll = stream.scrollTop;
+  const bookSlug = state.book.meta.slug;
+  const msgs = entry.messages || [];
+
+  updatePinnedBanner(entry);
+
+  let renderedMap = {};
+  if (msgs.length) {
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(bookSlug)}/render-preview`, {
+        method: 'POST',
+        body: JSON.stringify({ items: msgs.map((m) => ({ id: m.id, body: m.body || '' })) }),
+      });
+      renderedMap = res.items || {};
+    } catch {
+      renderedMap = {};
+    }
+  }
+
+  stream.innerHTML = '';
+  if (!msgs.length) {
+    stream.innerHTML = `<div class="empty-center"><div style="font-size:2rem;">${escapeHtml(entry.icon || '📓')}</div><p class="muted">No notes in <strong>${escapeHtml(entry.title)}</strong> yet. Type below, paste an image, or click 🎙️ to record a captioned voice memo.</p></div>`;
+    return;
+  }
+
+  const msgById = new Map(msgs.map((m) => [m.id, m]));
+  let lastDate = '';
+
+  for (const msg of msgs) {
+    const dayKey = (msg.created_at || '').slice(0, 10);
+    if (dayKey && dayKey !== lastDate) {
+      const div = document.createElement('div');
+      div.className = 'date-divider';
+      div.innerHTML = `<span>${escapeHtml(formatDateHeading(dayKey))}</span>`;
+      stream.appendChild(div);
+      lastDate = dayKey;
+    }
+
+    const el = document.createElement('article');
+    el.className = `bubble ${msg.starred ? 'starred' : ''}`;
+    el.dataset.msgId = msg.id;
+    if (state.editMode === 'textmaker' && state.tmMsgId === msg.id) {
+      el.classList.add('tm-selected');
+    }
+
+    // Reply quote header
+    if (msg.reply_to) {
+      const orig = msgById.get(msg.reply_to);
+      const rq = document.createElement('div');
+      rq.className = 'bubble-reply';
+      rq.innerHTML = `<span>↩</span><span>${escapeHtml((orig?.body || orig?.media_name || 'Quoted note').slice(0, 95))}</span>`;
+      rq.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        scrollToMessage(msg.reply_to);
+      });
+      el.appendChild(rq);
+    }
+
+    // Media & multi-attachments
+    const allMedia = [];
+    if (msg.media_url) {
+      allMedia.push({ kind: msg.kind, url: msg.media_url, name: msg.media_name, dur: msg.audio_duration_ms });
+    }
+    for (const att of msg.attachments || []) {
+      allMedia.push({ kind: att.kind, url: att.media_url, name: att.media_name, dur: null });
+    }
+    if (allMedia.length) {
+      const mGrid = document.createElement('div');
+      mGrid.className = 'bubble-media-grid';
+      for (const m of allMedia) {
+        mGrid.appendChild(renderMediaBlock(bookSlug, m.kind, m.url, m.name, m.dur));
+      }
+      el.appendChild(mGrid);
+    }
+
+    // Body
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'bubble-body rich-content';
+    bodyEl.dir = 'auto';
+    bodyEl.innerHTML = renderedMap[msg.id]
+      ? renderedMap[msg.id]
+      : msg.body
+        ? `<p>${escapeHtml(msg.body)}</p>`
+        : allMedia.length
+          ? ''
+          : '<p class="muted">(empty note)</p>';
+
+    hydrateRichContent(bodyEl, {
+      onWikiClick: (slug) => callbacks.jumpToTopic(slug),
+      onChecklistToggle: async (chkIdx, checked) => {
+        // Persist live checklist checkbox toggle directly into the message Markdown/MDX!
+        let seen = 0;
+        const updatedBody = (msg.body || '').replace(/\[[ xX]\]/g, (match) => {
+          const out = seen === chkIdx ? (checked ? '[x]' : '[ ]') : match;
+          seen += 1;
+          return out;
+        });
+        if (updatedBody !== msg.body) {
+          msg.body = updatedBody;
+          await api(
+            `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`,
+            { method: 'PUT', body: JSON.stringify({ body: updatedBody }) }
+          );
+        }
+      },
+    });
+    el.appendChild(bodyEl);
+
+    // Footer + hover actions
+    const foot = document.createElement('div');
+    foot.className = 'bubble-foot';
+    const badges = `${msg.pinned ? '📌 ' : ''}${msg.starred ? '⭐ ' : ''}`;
+    foot.innerHTML = `
+      <span>${badges}${escapeHtml(formatRelativeTime(msg.created_at))} · ${escapeHtml(msg.kind)}</span>
+      <div class="bubble-actions">
+        <button type="button" class="tiny-btn act-reply" title="Reply / Quote">↩</button>
+        <button type="button" class="tiny-btn act-star" title="Star / Bookmark">${msg.starred ? '★' : '☆'}</button>
+        <button type="button" class="tiny-btn act-pin" title="Pin to topic top">📌</button>
+        <button type="button" class="tiny-btn act-edit" title="Inline edit">✎</button>
+        <button type="button" class="tiny-btn accent-text act-tm" title="Style with MDX in Text-Maker">✨</button>
+        <button type="button" class="tiny-btn act-more" title="More actions">⋯</button>
+      </div>
+    `;
+    el.appendChild(foot);
+
+    // Click bubble in Text-Maker mode -> select in Text-Maker!
+    el.addEventListener('click', (ev) => {
+      if (ev.target.closest('button, a, audio, video, textarea, input, summary')) return;
+      if (state.editMode === 'textmaker') {
+        callbacks.openMessageInTextMaker(msg.id);
+      }
+    });
+
+    // Double-click body in Instant mode -> fast inline edit
+    bodyEl.addEventListener('dblclick', () => {
+      if (state.editMode === 'instant') startInlineEdit(el, entry, msg);
+    });
+
+    foot.querySelector('.act-reply').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      setReplyTarget(msg);
+      document.getElementById('composerInput')?.focus();
+    });
+    foot.querySelector('.act-star').addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      await api(
+        `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/star`,
+        { method: 'POST' }
+      );
+      await callbacks.reloadCurrentBook({ preserveScroll: true });
+    });
+    foot.querySelector('.act-pin').addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      await api(
+        `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/pin`,
+        { method: 'POST' }
+      );
+      await callbacks.reloadCurrentBook({ preserveScroll: true });
+    });
+    foot.querySelector('.act-edit').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      startInlineEdit(el, entry, msg);
+    });
+    foot.querySelector('.act-tm').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      callbacks.openMessageInTextMaker(msg.id);
+    });
+    foot.querySelector('.act-more').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      callbacks.showContextMenu(ev.clientX, ev.clientY, [
+        { label: '📦 Move to Another Topic...', onClick: () => callbacks.openMoveMessageModal(msg.id) },
+        {
+          label: '📋 Copy Markdown',
+          onClick: async () => {
+            await navigator.clipboard?.writeText(msg.body || '');
+            showToast('Copied note Markdown');
+          },
+        },
+        {
+          label: '🗑 Delete Note',
+          danger: true,
+          onClick: () => deleteMessageWithUndo(entry, msg),
+        },
+      ]);
+    });
+
+    stream.appendChild(el);
+  }
+
+  stream.scrollTop = opts.preserveScroll ? prevScroll : stream.scrollHeight;
+}
+
+async function deleteMessageWithUndo(entry, msg) {
+  const bookSlug = state.book.meta.slug;
+  const snapshot = structuredClone(entry);
+  if (state.tmMsgId === msg.id) state.tmMsgId = null;
+  await api(
+    `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`,
+    { method: 'DELETE' }
+  );
+  await callbacks.reloadCurrentBook({ preserveScroll: true });
+  showToast('Note deleted', async () => {
+    await api(`/api/books/${encodeURIComponent(bookSlug)}/entries`, {
+      method: 'POST',
+      body: JSON.stringify(snapshot),
+    });
+    await callbacks.reloadCurrentBook({ preserveScroll: true });
+  });
+}
+
+function startInlineEdit(bubbleEl, entry, msg) {
+  const bookSlug = state.book.meta.slug;
+  const bodyEl = bubbleEl.querySelector('.bubble-body');
+  if (!bodyEl || bubbleEl.dataset.editing === '1') return;
+  bubbleEl.dataset.editing = '1';
+
+  const wrap = document.createElement('div');
+  wrap.className = 'inline-edit-wrap';
+  wrap.innerHTML = `
+    <textarea rows="3" dir="auto"></textarea>
+    <div class="inline-edit-actions">
+      <button type="button" class="tiny-btn accent-text promote-tm">✨ Open in Text-Maker</button>
+      <div class="row-gap">
+        <button type="button" class="ghost-btn compact-btn cancel-inline">Cancel</button>
+        <button type="button" class="primary-btn compact-btn save-inline">Save</button>
+      </div>
+    </div>
+  `;
+  const ta = wrap.querySelector('textarea');
+  ta.value = msg.body || '';
+  bodyEl.replaceWith(wrap);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+
+  const commit = async () => {
+    await api(
+      `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`,
+      { method: 'PUT', body: JSON.stringify({ body: ta.value }) }
+    );
+    await callbacks.reloadCurrentBook({ preserveScroll: true });
+  };
+  const cancel = () => renderMessageStream(getActiveEntry() || entry, { preserveScroll: true });
+
+  wrap.querySelector('.save-inline').addEventListener('click', commit);
+  wrap.querySelector('.cancel-inline').addEventListener('click', cancel);
+  wrap.querySelector('.promote-tm').addEventListener('click', async () => {
+    if (ta.value !== (msg.body || '')) {
+      await api(
+        `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`,
+        { method: 'PUT', body: JSON.stringify({ body: ta.value }) }
+      );
+      await callbacks.reloadCurrentBook({ preserveScroll: true });
+    }
+    callbacks.openMessageInTextMaker(msg.id);
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      cancel();
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      commit();
+    }
+  });
+}
+
+function setReplyTarget(msg) {
+  state.replyToMsgId = msg ? msg.id : null;
+  const bar = document.getElementById('replyStagingBar');
+  if (!msg) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  document.getElementById('replyStagingLabel').textContent = `↩ Replying to: ${(msg.body || msg.media_name || 'Note').slice(0, 85)}`;
+}
+
+async function uploadAndStageFile(filename, blob, kindHint = 'file', durationMs = null) {
+  const buf = await blob.arrayBuffer();
+  const item = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/media`, {
+    method: 'POST',
+    body: JSON.stringify({ filename, bytes_base64: arrayBufferToBase64(buf) }),
+  });
+  const kind = kindHint === 'voice' ? 'voice' : item.kind === 'audio' ? 'voice' : item.kind;
+  state.stagedAttachments.push({
+    kind,
+    media_url: item.relative_url,
+    media_name: item.filename,
+    size_bytes: item.size_bytes,
+    duration_ms: durationMs,
+  });
+  renderAttachmentsTray();
+}
+
+function renderAttachmentsTray() {
+  const tray = document.getElementById('attachmentsTray');
+  if (!state.stagedAttachments.length) {
+    tray.hidden = true;
+    tray.innerHTML = '';
+    return;
+  }
+  tray.hidden = false;
+  tray.innerHTML = '';
+  const bookSlug = state.book.meta.slug;
+  state.stagedAttachments.forEach((att, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'staged-chip';
+    const filename = att.media_url.replace(/^media\//, '');
+    const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
+    const thumb = att.kind === 'image' ? `<img src="${src}" alt="" />` : `<span>${att.kind === 'voice' ? '🎙️' : '📎'}</span>`;
+    const durTxt = att.duration_ms ? ` (${formatDuration(att.duration_ms / 1000)})` : '';
+    chip.innerHTML = `${thumb}<span>${escapeHtml(att.media_name)}${durTxt}</span><button type="button" class="tiny-btn">✕</button>`;
+    chip.querySelector('button').addEventListener('click', () => {
+      state.stagedAttachments.splice(idx, 1);
+      renderAttachmentsTray();
+    });
+    tray.appendChild(chip);
+  });
+}
+
+async function submitComposer() {
+  if (!state.book || !state.entrySlug) return;
+  const input = document.getElementById('composerInput');
+  const body = input.value.trim();
+  const staged = [...state.stagedAttachments];
+  if (!body && !staged.length) return;
+
+  const primary = staged[0] || null;
+  const extras = staged.slice(1).map((a) => ({
+    kind: a.kind,
+    media_url: a.media_url,
+    media_name: a.media_name,
+    size_bytes: a.size_bytes,
+  }));
+  const kind = primary ? primary.kind : hasRichMarkers(body) ? 'component' : 'text';
+
+  await api(
+    `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        kind,
+        body,
+        media_url: primary?.media_url || null,
+        media_name: primary?.media_name || null,
+        reply_to: state.replyToMsgId || null,
+        audio_duration_ms: primary?.duration_ms || null,
+        attachments: extras,
+      }),
+    }
+  );
+
+  input.value = '';
+  input.style.height = 'auto';
+  state.stagedAttachments = [];
+  renderAttachmentsTray();
+  setReplyTarget(null);
+  closeComposerPopover();
+  await callbacks.reloadCurrentBook();
+  input.focus();
+}
+
+// LIVE WAVEFORM VOICE RECORDER (WITH PAUSE/RESUME + SIMULTANEOUS CAPTION TYPING)
+async function startVoiceRecording() {
+  if (!state.book || !state.entrySlug) return;
+  if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+    stopVoiceRecording(false);
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    document.getElementById('mobileVoiceCapture').click();
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mime = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+      ? 'audio/ogg;codecs=opus'
+      : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : '';
+    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    state.recStream = stream;
+    state.recChunks = [];
+    state.recSeconds = 0;
+    state.recPaused = false;
+    state.recDiscarded = false;
+
+    rec.ondataavailable = (e) => {
+      if (e.data.size > 0) state.recChunks.push(e.data);
+    };
+    rec.onstop = async () => {
+      cleanupRecorderVisuals();
+      if (state.recDiscarded) return;
+      const ext = mime.includes('ogg') ? 'ogg' : 'webm';
+      const blob = new Blob(state.recChunks, { type: mime || 'audio/webm' });
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      await uploadAndStageFile(`voice-${ts}.${ext}`, blob, 'voice', state.recSeconds * 1000);
+      showToast('Voice memo attached — press Enter to send with your caption');
+      document.getElementById('composerInput')?.focus();
+    };
+
+    rec.start();
+    state.mediaRecorder = rec;
+    document.getElementById('recordingBar').hidden = false;
+    document.getElementById('recTimerLabel').textContent = '0:00';
+    document.getElementById('recPauseBtn').textContent = '⏸ Pause';
+
+    state.recTimer = setInterval(() => {
+      if (!state.recPaused) {
+        state.recSeconds += 1;
+        document.getElementById('recTimerLabel').textContent = formatDuration(state.recSeconds);
+      }
+    }, 1000);
+
+    // Live audio waveform visualization
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const srcNode = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      srcNode.connect(analyser);
+      state.recAudioCtx = ctx;
+      state.recAnalyser = analyser;
+      drawLiveWaveform();
+    } catch {}
+  } catch (err) {
+    showToast(`Microphone unavailable (${err.message}). Use 🎤 capture instead.`);
+  }
+}
+
+function drawLiveWaveform() {
+  const canvas = document.getElementById('recWaveCanvas');
+  if (!canvas || !state.recAnalyser) return;
+  const ctx = canvas.getContext('2d');
+  const data = new Uint8Array(state.recAnalyser.frequencyBinCount);
+
+  const loop = () => {
+    if (!state.recAnalyser) return;
+    state.recAnimFrame = requestAnimationFrame(loop);
+    state.recAnalyser.getByteFrequencyData(data);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const barW = 4;
+    const gap = 2;
+    const count = Math.floor(canvas.width / (barW + gap));
+    ctx.fillStyle = state.recPaused ? '#64748b' : '#f87171';
+    for (let i = 0; i < count; i++) {
+      const v = data[i % data.length] / 255;
+      const h = Math.max(3, Math.round(v * canvas.height));
+      ctx.fillRect(i * (barW + gap), (canvas.height - h) / 2, barW, h);
+    }
+  };
+  loop();
+}
+
+function togglePauseRecording() {
+  const rec = state.mediaRecorder;
+  if (!rec) return;
+  if (rec.state === 'recording') {
+    rec.pause();
+    state.recPaused = true;
+    document.getElementById('recPauseBtn').textContent = '▶ Resume';
+  } else if (rec.state === 'paused') {
+    rec.resume();
+    state.recPaused = false;
+    document.getElementById('recPauseBtn').textContent = '⏸ Pause';
+  }
+}
+
+function stopVoiceRecording(discard) {
+  state.recDiscarded = discard;
+  if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+    state.mediaRecorder.stop();
+  } else {
+    cleanupRecorderVisuals();
+  }
+}
+
+function cleanupRecorderVisuals() {
+  clearInterval(state.recTimer);
+  if (state.recAnimFrame) cancelAnimationFrame(state.recAnimFrame);
+  state.recAnimFrame = null;
+  state.recAnalyser = null;
+  if (state.recAudioCtx) {
+    state.recAudioCtx.close().catch(() => {});
+    state.recAudioCtx = null;
+  }
+  if (state.recStream) {
+    state.recStream.getTracks().forEach((t) => t.stop());
+    state.recStream = null;
+  }
+  state.mediaRecorder = null;
+  document.getElementById('recordingBar').hidden = true;
+}
+
+// [[ WIKI-LINK AUTOCOMPLETE & / SLASH COMMANDS
+function detectComposerPopover(ta) {
+  const pos = ta.selectionStart;
+  const before = ta.value.slice(0, pos);
+
+  const wikiMatch = before.match(/\[\[([^\]\n]*)$/);
+  if (wikiMatch) {
+    const q = wikiMatch[1].toLowerCase();
+    const topics = (state.book?.entries || []).filter(
+      (e) => e.title.toLowerCase().includes(q) || e.slug.toLowerCase().includes(q)
+    );
+    if (topics.length) {
+      popoverMode = 'wiki';
+      activePopoverItems = topics.slice(0, 8).map((t) => ({
+        icon: t.icon || '📓',
+        label: t.title,
+        sub: t.slug,
+        apply: () => {
+          const start = pos - wikiMatch[0].length;
+          const insert = `[[${t.slug}|${t.title}]]`;
+          ta.value = ta.value.slice(0, start) + insert + ta.value.slice(pos);
+          ta.setSelectionRange(start + insert.length, start + insert.length);
+          closeComposerPopover();
+          ta.focus();
+        },
+      }));
+      renderComposerPopover();
+      return;
+    }
+  }
+
+  const slashMatch = before.match(/(?:^|\n)(\/[a-z]*)$/);
+  if (slashMatch) {
+    const q = slashMatch[1].toLowerCase();
+    const cmds = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
+    if (cmds.length) {
+      popoverMode = 'slash';
+      activePopoverItems = cmds.map((c) => ({
+        icon: c.icon,
+        label: `${c.cmd} — ${c.label}`,
+        sub: '',
+        apply: () => {
+          const start = pos - slashMatch[1].length;
+          if (c.action === 'record-voice') {
+            ta.value = ta.value.slice(0, start) + ta.value.slice(pos);
+            closeComposerPopover();
+            startVoiceRecording();
+            return;
+          }
+          const txt = typeof c.snippet === 'function' ? c.snippet() : c.snippet;
+          ta.value = ta.value.slice(0, start) + txt + ta.value.slice(pos);
+          ta.setSelectionRange(start + txt.length, start + txt.length);
+          autoResizeTextarea(ta);
+          closeComposerPopover();
+          ta.focus();
+        },
+      }));
+      renderComposerPopover();
+      return;
+    }
+  }
+
+  closeComposerPopover();
+}
+
+function renderComposerPopover() {
+  const pop = document.getElementById('composerPopover');
+  pop.innerHTML = '';
+  activePopoverItems.forEach((it, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `popover-item ${idx === 0 ? 'active' : ''}`;
+    btn.innerHTML = `<span>${escapeHtml(it.icon)} ${escapeHtml(it.label)}</span><span class="sub">${escapeHtml(it.sub)}</span>`;
+    btn.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      it.apply();
+    });
+    pop.appendChild(btn);
+  });
+  pop.hidden = false;
+}
+
+function handlePopoverKeydown(e) {
+  const pop = document.getElementById('composerPopover');
+  if (pop.hidden) return false;
+  const els = Array.from(pop.querySelectorAll('.popover-item'));
+  if (!els.length) return false;
+  const idx = els.findIndex((el) => el.classList.contains('active'));
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeComposerPopover();
+    return true;
+  }
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    const next = (idx + 1) % els.length;
+    els.forEach((el, j) => el.classList.toggle('active', j === next));
+    return true;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    const prev = (idx - 1 + els.length) % els.length;
+    els.forEach((el, j) => el.classList.toggle('active', j === prev));
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    activePopoverItems[idx >= 0 ? idx : 0]?.apply();
+    return true;
+  }
+  return false;
+}
+
+export function closeComposerPopover() {
+  popoverMode = null;
+  activePopoverItems = [];
+  const pop = document.getElementById('composerPopover');
+  if (pop) pop.hidden = true;
+}
