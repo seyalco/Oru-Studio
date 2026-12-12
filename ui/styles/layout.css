@@ -28,6 +28,14 @@
   gap: 0.45rem;
   width: 100%;
 }
+/* Brand mark: decorative (aria-hidden in markup), not a control. */
+.rail-brand {
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  display: block;
+  user-select: none;
+  filter: drop-shadow(0 3px 7px rgba(0, 0, 0, 0.4));
+}
 .vault-avatar-btn {
   inline-size: 2.55rem;
   block-size: 2.55rem;

@@ -42,10 +42,10 @@ jobs:
           nfpm package -f packaging/nfpm.yaml -p rpm -t "dist-release/oru-studio-${ORU_VERSION}-1.x86_64.rpm"
 
           STAGE="dist-release/oru-studio-${ORU_VERSION}-linux-amd64"
-          mkdir -p "$STAGE/branding" "$STAGE/scripts"
+          mkdir -p "$STAGE/scripts"
           cp target/release/oru-studio "$STAGE/"
           cp LICENSE README.md "$STAGE/"
-          cp branding/oru-studio.svg branding/oru-studio.png "$STAGE/branding/"
+          cp -r branding "$STAGE/branding"
           cp scripts/install-launcher.sh "$STAGE/scripts/"
           chmod +x "$STAGE/oru-studio" "$STAGE/scripts/install-launcher.sh"
           tar -C dist-release -czf "dist-release/oru-studio-${ORU_VERSION}-linux-amd64.tar.gz" "oru-studio-${ORU_VERSION}-linux-amd64"
@@ -74,6 +74,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp target/release/oru-studio "$APP/Contents/MacOS/oru-studio"
           chmod +x "$APP/Contents/MacOS/oru-studio"
+          cp -r branding "$APP/Contents/Resources/branding"
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -112,7 +113,7 @@ jobs:
         run: |
           cargo build --release --bin oru-studio
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          Compress-Archive -Path target\release\oru-studio.exe, LICENSE, README.md -DestinationPath "dist-release\oru-studio-$env:ORU_VERSION-windows-amd64.zip" -Force
+          Compress-Archive -Path target\release\oru-studio.exe, LICENSE, README.md, branding -DestinationPath "dist-release\oru-studio-$env:ORU_VERSION-windows-amd64.zip" -Force
           if (Get-Command iscc -ErrorAction SilentlyContinue) {
             iscc packaging\windows\oru-studio.iss
           }

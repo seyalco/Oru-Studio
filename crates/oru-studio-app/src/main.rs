@@ -55,6 +55,10 @@ const STUDIO_MOD_TEXTMAKER: &str = include_str!("../../../ui/modules/textmaker.j
 const STUDIO_MOD_STREAM: &str = include_str!("../../../ui/modules/stream.js");
 const STUDIO_MOD_VIEWS: &str = include_str!("../../../ui/modules/views.js");
 
+// Branding assets served to the embedded UI (transparent PNGs under branding/).
+const STUDIO_FAVICON: &[u8] = include_bytes!("../../../branding/icons/oru-studio-64.png");
+const STUDIO_LOGO: &[u8] = include_bytes!("../../../branding/oru-studio.png");
+
 #[derive(Parser)]
 #[command(
     name = "oru-studio",
@@ -144,6 +148,8 @@ struct StudioState {
 fn build_app_router(state: StudioState) -> Router {
     Router::new()
         .route("/", get(serve_html))
+        .route("/favicon.png", get(serve_favicon))
+        .route("/logo.png", get(serve_logo))
         .route("/styles.css", get(serve_css))
         .route("/styles/{file}", get(serve_style_layer))
         .route("/app.js", get(serve_js))
@@ -261,6 +267,20 @@ async fn lan_auth_gate(
 
 async fn serve_html() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], STUDIO_HTML)
+}
+
+async fn serve_favicon() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        axum::body::Bytes::from_static(STUDIO_FAVICON),
+    )
+}
+
+async fn serve_logo() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        axum::body::Bytes::from_static(STUDIO_LOGO),
+    )
 }
 
 async fn serve_css() -> impl IntoResponse {

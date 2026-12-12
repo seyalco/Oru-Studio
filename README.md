@@ -1,3 +1,5 @@
+<p align="center"><img src="branding/oru-studio.png" alt="Oru Studio logo" width="112" height="112" /></p>
+
 # Oru Studio
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE)

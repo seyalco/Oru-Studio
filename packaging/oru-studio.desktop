@@ -14,4 +14,6 @@ Terminal=false
 Categories=Office;Education;Utility;
 Keywords=oru;astro;wiki;notebook;diary;ebook;voice;markdown;
 StartupWMClass=oru-studio
-StartupNotify=true
+# The launcher hands off to xdg-open when no WebView runtime is present and does
+# not answer the startup-notification protocol, which would leave a stuck busy cursor.
+StartupNotify=false
