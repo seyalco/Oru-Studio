@@ -1,5 +1,5 @@
-//! One-click `.oru` export + Content-Addressed Delta Sync (`oru-sync.json` + `objects/`)
-//! + `oru-feed.json` subscription update + host-agnostic remote sync (`rclone` to Dropbox,
+//! One-click `.oru` export + Content-Addressed Delta Sync (`oru-sync.json` + `objects/`),
+//! `oru-feed.json` subscription update, and host-agnostic remote sync (`rclone` to Dropbox,
 //! Google Drive, Cloudflare R2, S3, Nextcloud/WebDAV, SFTP, or local synced folders such as
 //! Dropbox Desktop, Google Drive Desktop, Syncthing, Nextcloud, and GitHub Pages).
 //!

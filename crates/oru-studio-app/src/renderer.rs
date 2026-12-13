@@ -1304,7 +1304,7 @@ fn is_mdx_block_start(trimmed: &str) -> bool {
     false
 }
 
-fn try_parse_mdx_block<'a>(
+fn try_parse_mdx_block(
     lines: &[&str],
     start: usize,
 ) -> Option<(&'static str, HashMap<String, String>, String, usize)> {

@@ -149,7 +149,7 @@ impl Default for AssetSyncRule {
 }
 
 /// Reader-controlled selective sync & bandwidth policy.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SyncPolicy {
     #[serde(default)]
     pub images: AssetSyncRule,
@@ -159,17 +159,6 @@ pub struct SyncPolicy {
     pub video: AssetSyncRule,
     #[serde(default)]
     pub attachments: AssetSyncRule,
-}
-
-impl Default for SyncPolicy {
-    fn default() -> Self {
-        Self {
-            images: AssetSyncRule::unlimited(),
-            audio: AssetSyncRule::unlimited(),
-            video: AssetSyncRule::unlimited(),
-            attachments: AssetSyncRule::unlimited(),
-        }
-    }
 }
 
 impl SyncPolicy {
