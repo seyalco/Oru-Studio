@@ -13,6 +13,10 @@ use std::path::Path;
 #[derive(Debug)]
 pub enum NativeWindowOutcome {
     /// Native desktop window opened and was closed cleanly by the user.
+    // Only the Linux WebKit path builds this variant; the non-Linux fallback
+    // always reports `Unavailable`, so on macOS/Windows it is never constructed
+    // even though `main` still matches on it.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ClosedByUser,
     /// Native WebView runtime was unavailable on this host (caller may fall back to browser/headless).
     Unavailable(String),
