@@ -46,20 +46,32 @@ jobs:
           nfpm --version
       - name: Build .deb, .rpm, and portable .tar.gz with desktop launcher
         run: |
+          set -euo pipefail
           mkdir -p dist-release
           export ARCH=amd64 VERSION="$ORU_VERSION" BIN_PATH="target/release/oru-studio"
-          nfpm package -f packaging/nfpm.yaml -p deb -t "dist-release/oru-studio_${ORU_VERSION}_linux_amd64.deb"
-          nfpm package -f packaging/nfpm.yaml -p rpm -t "dist-release/oru-studio-${ORU_VERSION}-1.x86_64.rpm"
+          test -x "$BIN_PATH"
 
-          STAGE="dist-release/oru-studio-${ORU_VERSION}-linux-amd64"
+          # nfpm does not expand ${VAR} inside contents[].src (it left the
+          # literal string there and the glob failed), so render the shared
+          # config ourselves before handing it over.
+          sed -e "s|\${ARCH}|${ARCH}|g" \
+              -e "s|\${VERSION}|${VERSION}|g" \
+              -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
+              packaging/nfpm.yaml > /tmp/nfpm-rendered.yaml
+
+          nfpm package -f /tmp/nfpm-rendered.yaml -p deb -t "dist-release/oru-studio_${VERSION}_linux_amd64.deb"
+          nfpm package -f /tmp/nfpm-rendered.yaml -p rpm -t "dist-release/oru-studio-${VERSION}-1.x86_64.rpm"
+
+          STAGE="dist-release/oru-studio-${VERSION}-linux-amd64"
           mkdir -p "$STAGE/scripts"
-          cp target/release/oru-studio "$STAGE/"
+          cp "$BIN_PATH" "$STAGE/"
           cp LICENSE README.md "$STAGE/"
           cp -r branding "$STAGE/branding"
           cp scripts/install-launcher.sh "$STAGE/scripts/"
           chmod +x "$STAGE/oru-studio" "$STAGE/scripts/install-launcher.sh"
-          tar -C dist-release -czf "dist-release/oru-studio-${ORU_VERSION}-linux-amd64.tar.gz" "oru-studio-${ORU_VERSION}-linux-amd64"
+          tar -C dist-release -czf "dist-release/oru-studio-${VERSION}-linux-amd64.tar.gz" "oru-studio-${VERSION}-linux-amd64"
           rm -rf "$STAGE"
+          ls -la dist-release/
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
