@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1008,6 +1008,39 @@ async fn api_lan_disable(State(st): State<StudioState>) -> impl IntoResponse {
     Json(status)
 }
 
+/// Title and locale of the book created the first time Oru Studio is launched
+/// against an empty managed workspace.
+const STARTER_BOOK_TITLE: &str = "My Oru Diary";
+const STARTER_BOOK_LOCALE: &str = "en";
+
+/// Guarantee the managed workspace is usable the moment the app starts.
+///
+/// The empty state offers "Create First Topic", but a topic can only be saved
+/// into a book — with zero books the button silently did nothing and the whole
+/// app looked broken. Seeding a starter book (which `create_book` fills with
+/// its welcome entry) removes that dead end entirely.
+fn bootstrap_workspace(workspace_dir: &Path) {
+    match list_books(workspace_dir) {
+        Ok(books) if books.is_empty() => {
+            match create_book(
+                workspace_dir,
+                STARTER_BOOK_TITLE,
+                None,
+                None,
+                Some(STARTER_BOOK_LOCALE),
+            ) {
+                Ok(book) => println!(
+                    "Created starter book \"{}\" ({})",
+                    book.meta.title, book.meta.slug
+                ),
+                Err(e) => eprintln!("warning: could not create the starter book: {e}"),
+            }
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("warning: could not read workspace {}: {e}", workspace_dir.display()),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let workspace_dir = cli.workspace.unwrap_or_else(|| {
@@ -1044,6 +1077,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         BindResult::Bound(listener, port) => (listener, port),
     };
+
+    // Only once we own the instance: a second launch must not seed a book into
+    // a workspace another running instance is already serving.
+    bootstrap_workspace(&workspace_dir);
 
     let state = StudioState {
         workspace_dir: Arc::new(workspace_dir.clone()),
@@ -1264,6 +1301,33 @@ fn open_browser(url: &str) {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// Regression test: an empty workspace used to leave the UI on an empty
+    /// state whose "Create First Topic" button had no book to write into and
+    /// therefore did nothing at all.
+    #[test]
+    fn first_launch_seeds_an_empty_workspace_with_a_usable_starter_book() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path();
+
+        bootstrap_workspace(workspace);
+
+        let books = list_books(workspace).unwrap();
+        assert_eq!(books.len(), 1, "an empty workspace must be bootstrapped");
+        assert_eq!(books[0].title, STARTER_BOOK_TITLE);
+
+        // Relaunching must be idempotent — no duplicate, no clobbered book.
+        bootstrap_workspace(workspace);
+        assert_eq!(list_books(workspace).unwrap().len(), 1);
+
+        // And the book must already contain content, otherwise the app would
+        // open straight back onto an empty topic list.
+        let detail = load_book(workspace, &books[0].slug).unwrap();
+        assert!(
+            !detail.entries.is_empty(),
+            "the starter book must ship its welcome entry"
+        );
+    }
 
     #[tokio::test]
     async fn messenger_notebook_builtin_viewer_subscription_sync_and_lan_auth_e2e() {

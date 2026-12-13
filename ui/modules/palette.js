@@ -6,6 +6,24 @@ import { getActiveEntry, state, TOPIC_COLORS } from './state.js';
 let callbacks = {};
 let selectedTopicColor = TOPIC_COLORS[0];
 
+/**
+ * A topic only exists inside a book, so every topic entry point must have one.
+ * Returns false (after steering the user to the dialog that unblocks them)
+ * instead of returning silently, which is what made the empty state look dead.
+ */
+function requireBook() {
+  if (state.book) return true;
+  showToast('Create a book first — topics are saved inside a book.');
+  const dlg = document.getElementById('newBookDialog');
+  if (dlg && !dlg.open) {
+    document.getElementById('vaultModal')?.close();
+    document.getElementById('topicModal')?.close();
+    dlg.showModal();
+    document.getElementById('nbTitle')?.focus();
+  }
+  return false;
+}
+
 export function initPaletteAndModals(cbs) {
   callbacks = cbs;
 
@@ -67,7 +85,7 @@ export function initPaletteAndModals(cbs) {
 
   document.getElementById('topicModalForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!state.book) return;
+    if (!requireBook()) return;
     const editSlug = document.getElementById('tmEditSlug').value.trim();
     const title = document.getElementById('tmTitle').value.trim();
     const icon = document.getElementById('tmIcon').value.trim() || '📓';
@@ -202,7 +220,7 @@ export function openVaultModal() {
 }
 
 export function openTopicModal(entry = null) {
-  if (!state.book) return;
+  if (!requireBook()) return;
   const isEdit = Boolean(entry);
   document.getElementById('topicModalHeading').textContent = isEdit ? 'Edit Topic Settings' : 'Create New Topic';
   document.getElementById('tmEditSlug').value = isEdit ? entry.slug : '';

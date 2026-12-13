@@ -2,7 +2,7 @@
 // Topic Inspector, Text-Maker MDX Studio, Journal Calendar, Media Vault, Built-in Viewer,
 // Delta Publish, Command Palette (Ctrl+K), and Clean Desktop Lifecycle.
 
-import { api, showConfirmDialog, wireGlobalToastAndLightbox } from './modules/api.js';
+import { api, showConfirmDialog, showToast, wireGlobalToastAndLightbox } from './modules/api.js';
 import { initInspector, renderInspector, setInspectorOpen } from './modules/inspector.js';
 import {
   initPaletteAndModals,
@@ -52,6 +52,18 @@ function applyTheme(t) {
   if (vf?.contentWindow) {
     vf.contentWindow.postMessage({ type: 'oru:theme', theme: state.theme }, '*');
   }
+}
+
+/** Visible, dependency-free failure banner (the toast may not be wired yet). */
+function reportFatal(message, err) {
+  const el = document.createElement('div');
+  el.setAttribute('role', 'alert');
+  el.style.cssText =
+    'position:fixed;top:1rem;left:50%;transform:translateX(-50%);z-index:9999;' +
+    'background:#7f1d1d;color:#fff;padding:.85rem 1.15rem;border-radius:.7rem;max-width:44rem;' +
+    'font:600 .85rem/1.45 system-ui,sans-serif;box-shadow:0 8px 26px rgba(0,0,0,.45);';
+  el.textContent = `${message}${err?.message ? ` (${err.message})` : ''}`;
+  document.body.appendChild(el);
 }
 
 function switchMode(mode) {
@@ -189,18 +201,28 @@ const sharedCallbacks = {
   showContextMenu,
 };
 
-wireGlobalToastAndLightbox();
-initPaletteAndModals(sharedCallbacks);
-initInspector(sharedCallbacks);
-initTextMaker(sharedCallbacks);
-initStreamAndComposer(sharedCallbacks);
-initSecondaryViews(sharedCallbacks);
+try {
+  wireGlobalToastAndLightbox();
+  initPaletteAndModals(sharedCallbacks);
+  initInspector(sharedCallbacks);
+  initTextMaker(sharedCallbacks);
+  initStreamAndComposer(sharedCallbacks);
+  initSecondaryViews(sharedCallbacks);
 
-applyLang(state.lang);
-applyTheme(state.theme);
-applyEditMode(state.editMode);
-setInspectorOpen(state.inspectorOpen);
-reloadBooks();
+  applyLang(state.lang);
+  applyTheme(state.theme);
+  applyEditMode(state.editMode);
+  setInspectorOpen(state.inspectorOpen);
+} catch (err) {
+  console.error('Oru Studio: UI bootstrap failed', err);
+  reportFatal('Oru Studio could not start its interface.', err);
+  throw err;
+}
+
+reloadBooks().catch((err) => {
+  console.error('Oru Studio: could not load books', err);
+  reportFatal('Oru Studio could not load your books.', err);
+});
 
 // Graceful desktop lifecycle heartbeat + 1-click Quit (using custom confirm modal!)
 const sendHeartbeat = () => {
