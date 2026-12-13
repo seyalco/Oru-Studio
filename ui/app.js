@@ -199,6 +199,7 @@ const sharedCallbacks = {
   openMessageInTextMaker,
   renderInspector,
   showContextMenu,
+  quitStudio,
 };
 
 try {
@@ -234,7 +235,11 @@ window.addEventListener('pagehide', () => {
   navigator.sendBeacon?.('/api/tab-closing');
 });
 
-document.getElementById('quitStudioBtn')?.addEventListener('click', async () => {
+/**
+ * Graceful desktop shutdown: confirm, stop the local service, then close.
+ * Exposed both on the Settings "Session" card and in the Ctrl+K palette.
+ */
+async function quitStudio() {
   const ok = await showConfirmDialog(
     'Quit Oru Studio?',
     'Stop the local Oru Studio service and free the port cleanly.',
@@ -248,4 +253,6 @@ document.getElementById('quitStudioBtn')?.addEventListener('click', async () => 
   window.close();
   document.body.innerHTML =
     '<main style="padding:3rem;text-align:center;font-family:system-ui,sans-serif;"><h2>Oru Studio stopped cleanly.</h2><p>You can close this window or reopen Oru Studio anytime from your Applications menu.</p></main>';
-});
+}
+
+document.getElementById('quitStudioBtn')?.addEventListener('click', quitStudio);

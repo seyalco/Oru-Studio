@@ -29,7 +29,6 @@
           <button id="openPaletteBtn" class="rail-btn" type="button" title="Global Search &amp; Commands (Ctrl+K)">🔍</button>
           <button id="themeToggle" class="rail-btn" type="button" title="Toggle Dark / Warm Paper Theme">◐</button>
           <button class="rail-btn" data-mode="settings" type="button" title="Book &amp; Studio Settings">⚙️</button>
-          <button id="quitStudioBtn" class="rail-btn danger-rail" type="button" title="Quit Oru Studio">⏻</button>
         </div>
       </nav>
 
@@ -475,6 +474,18 @@
                 <span id="settingsSavedMsg" class="sub"></span>
               </div>
             </form>
+
+            <div class="card stack">
+              <h2>⏻ Session</h2>
+              <p class="muted">
+                Stop the local Oru Studio service and free its port. Everything you have written
+                stays on disk — reopen Oru Studio any time from your Applications menu, or press
+                <kbd>Ctrl</kbd>+<kbd>K</kbd> and search for “Quit”.
+              </p>
+              <div class="row-gap">
+                <button id="quitStudioBtn" class="ghost-btn danger" type="button">Quit Oru Studio</button>
+              </div>
+            </div>
           </div>
         </section>
       </div>

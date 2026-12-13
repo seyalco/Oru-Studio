@@ -323,6 +323,7 @@ async function renderPaletteResults() {
     { icon: '🗂️', title: 'Open Media & Voice Vault', sub: 'Browse all voice memos, photos & files', run: () => callbacks.switchMode('media') },
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '☁️', title: 'Publish & Delta Sync', sub: 'Export .oru + incremental sync + Mobile LAN', run: () => callbacks.switchMode('publish') },
+    { icon: '⏻', title: 'Quit Oru Studio', sub: 'Stop the local service and close the app', run: () => callbacks.quitStudio() },
   ];
 
   const rows = [];

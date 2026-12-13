@@ -75,7 +75,6 @@
   color: #fff;
   box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
 }
-.rail-btn.danger-rail:hover { background: rgba(248, 113, 113, 0.18); color: #f87171; }
 
 /* WORKSPACE STAGE */
 .workspace-stage {
