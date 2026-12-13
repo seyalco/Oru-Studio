@@ -11,11 +11,20 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{DateTime, ZipWriter};
 
 const SINGLE_HTML_WARN_BYTES: usize = 15 * 1024 * 1024;
+
+/// Distinguishes staging directories created by concurrent packs in one process.
+///
+/// `pid + timestamp` is not enough: parallel callers (the packager, feed and
+/// sync tests all pack at once) can land in the same clock tick, share a
+/// staging directory, and clobber each other's `site/` — which shows up as a
+/// non-deterministic archive hash rather than an obvious error.
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct PackOptions {
@@ -90,9 +99,10 @@ pub fn pack_dist_directory(
     opts: &PackOptions,
 ) -> Result<PackResult> {
     let staging = std::env::temp_dir().join(format!(
-        "oru-maker-stage-{}-{}",
+        "oru-maker-stage-{}-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        STAGING_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let staged_site = staging.join("site");
     let res = (|| -> Result<PackResult> {
