@@ -30,10 +30,20 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin oru-studio
       - name: Install nfpm
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL https://github.com/goreleaser/nfpm/releases/latest/download/nfpm_2.41.2_Linux_x86_64.tar.gz -o /tmp/nfpm.tar.gz || \
-          curl -fsSL https://install.goreleaser.com/github.com/goreleaser/nfpm.sh | sh -s -- -b /usr/local/bin
-          if [ -f /tmp/nfpm.tar.gz ]; then sudo tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm; fi
+          set -euo pipefail
+          # Resolve the current release instead of pinning an asset name under
+          # /releases/latest/, which 404s as soon as upstream ships a new one.
+          VER="$(gh api /repos/goreleaser/nfpm/releases/latest --jq .tag_name)"
+          ASSET="nfpm_${VER#v}_Linux_x86_64.tar.gz"
+          echo "Installing nfpm ${VER} (${ASSET})"
+          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://github.com/goreleaser/nfpm/releases/download/${VER}/${ASSET}" \
+            -o /tmp/nfpm.tar.gz
+          sudo tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+          nfpm --version
       - name: Build .deb, .rpm, and portable .tar.gz with desktop launcher
         run: |
           mkdir -p dist-release
@@ -125,19 +135,47 @@ jobs:
   publish-release:
     needs: [linux-packages, macos-bundle, windows-installer]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Publishes when a v* tag is pushed, and also when the workflow is started
+    # manually from the Actions UI — so a release never has to be built and
+    # uploaded by hand from a local machine.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${{ github.event.inputs.version }}"
+          fi
+          if [[ ! "${TAG}" =~ ^v[0-9] ]]; then
+            echo "::error::Refusing to publish '${TAG}' — expected a vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
       - name: Generate SHA256SUMS.txt
         working-directory: artifacts
-        run: sha256sum * > SHA256SUMS.txt
+        run: sha256sum -- * > SHA256SUMS.txt
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" artifacts/* \
-            --title "Oru Studio ${GITHUB_REF_NAME}" \
-            --generate-notes
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists — refreshing its assets."
+            gh release upload "${RELEASE_TAG}" artifacts/* --clobber
+          else
+            # GitHub ignores target_commitish when the tag already exists, so
+            # passing it is safe for both the tag-push and manual paths.
+            gh release create "${RELEASE_TAG}" artifacts/* \
+              --target "${GITHUB_SHA}" \
+              --title "Oru Studio ${RELEASE_TAG}" \
+              --generate-notes
+          fi
+          echo "Published ${RELEASE_TAG} with:"
+          gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name'

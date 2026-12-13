@@ -2,6 +2,9 @@
 target/
 **/*.rs.bk
 
+# Release staging (produced by .github/workflows/release.yml)
+dist-release/
+
 # Node / Astro
 node_modules/
 dist/
