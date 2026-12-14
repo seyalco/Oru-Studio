@@ -203,6 +203,8 @@ jobs:
         run: |
           set -euo pipefail
           test -x target/aarch64-linux-android/release/oru-studio
+          # git cannot track an empty directory, so assets/ only exists here.
+          mkdir -p android/app/src/main/assets
           cp target/aarch64-linux-android/release/oru-studio android/app/src/main/assets/oru-studio
           ls -la android/app/src/main/assets/
       - name: Build the signed APK
