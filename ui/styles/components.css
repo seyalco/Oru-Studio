@@ -35,11 +35,14 @@
 }
 .sidebar-controls select {
   width: auto;
-  padding: 0.16rem 0.4rem;
+  padding: 0.22rem 1.65rem 0.22rem 0.58rem;
   font-size: 0.74rem;
-  background: transparent;
-  border-color: transparent;
+  background-color: var(--surface-2);
+  color: var(--fg-soft);
+  border: 1px solid var(--border);
+  border-radius: 0.48rem;
 }
+.sidebar-controls select:hover { border-color: var(--border-strong); color: var(--fg); }
 
 /* TOPIC CARDS ("CONTACTS / CHANNELS") */
 .entries-list {

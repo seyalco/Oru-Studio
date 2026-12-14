@@ -53,16 +53,6 @@ export function initStreamAndComposer(cbs) {
     await callbacks.reloadCurrentBook({ preserveScroll: true });
   });
 
-  document.getElementById('copyAiBtn').addEventListener('click', async () => {
-    if (!state.book || !state.entrySlug) return;
-    const res = await fetch(
-      `/api/books/${encodeURIComponent(state.book.meta.slug)}/ai-export?entry=${encodeURIComponent(state.entrySlug)}`
-    );
-    const md = await res.text();
-    await navigator.clipboard?.writeText(md);
-    showToast('Copied clean AI-ready Markdown to clipboard');
-  });
-
   document.getElementById('quickViewBtn').addEventListener('click', () => callbacks.switchMode('viewer'));
 
   // Sticky Pinned Banner cycles through pinned messages on click

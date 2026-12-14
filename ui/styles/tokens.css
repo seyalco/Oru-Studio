@@ -1,5 +1,6 @@
 /* Design Tokens & Theme System — Oru Studio Native Desktop */
 :root {
+  color-scheme: light;
   --bg: #f6f7fb;
   --bg-elevated: #ffffff;
   --surface: #ffffff;
@@ -32,6 +33,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0b0f19;
   --bg-elevated: #111726;
   --surface: #131a2a;
@@ -77,7 +79,7 @@ body {
 /* Shared base controls */
 button, input, textarea, select { font: inherit; color: inherit; }
 input[type="text"], input[type="url"], input[type="search"], textarea, select {
-  background: var(--bg);
+  background-color: var(--bg);
   color: var(--fg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -86,13 +88,52 @@ input[type="text"], input[type="url"], input[type="search"], textarea, select {
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
+/* Custom-painted select so GTK3/WebKit2GTK never falls back to a light-themed white combobox */
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: var(--surface-2);
+  color: var(--fg);
+  padding-inline-end: 1.85rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%238b9bb4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.55rem center;
+  background-size: 0.72rem;
+  cursor: pointer;
+}
+[dir="rtl"] select { background-position: left 0.55rem center; }
+select option { background-color: var(--surface); color: var(--fg); }
+
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: 0.95rem;
+  block-size: 0.95rem;
+  border-radius: 0.28rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface-2);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+  margin: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+input[type="checkbox"]:checked {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2.1 2.1L8 3' stroke='%23ffffff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 0.68rem;
+}
 input:focus, textarea:focus, select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 label { display: flex; flex-direction: column; gap: 0.28rem; font-size: 0.84rem; color: var(--fg-soft); }
 label.check-row { flex-direction: row; align-items: center; gap: 0.5rem; color: var(--fg); cursor: pointer; }
-label.check-row input { inline-size: auto; accent-color: var(--accent); }
+label.check-row input { accent-color: var(--accent); }
 
 .primary-btn, .ghost-btn, .chip-btn, .icon-btn, .tiny-btn {
   border-radius: var(--radius-sm);
