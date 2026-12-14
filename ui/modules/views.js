@@ -228,19 +228,27 @@ function pad2(n) {
   return String(n).padStart(2, '0');
 }
 
-/** Every note in the book bucketed by the viewer's LOCAL calendar day. */
+/** Every note in the book bucketed by the viewer's LOCAL calendar day (backed by lightweight /journal). */
 function collectJournalBuckets() {
   const logged = new Map();
   const upcoming = new Map();
   const now = Date.now();
-  for (const e of state.book?.entries || []) {
-    for (const m of e.messages || []) {
-      const day = localDayKey(effectiveAt(m));
-      if (!day) continue;
-      const bucket = isUpcoming(m, now) ? upcoming : logged;
-      if (!bucket.has(day)) bucket.set(day, []);
-      bucket.get(day).push({ entry: e, msg: m });
-    }
+  const items = state.journalItems || [];
+  for (const it of items) {
+    const entry = { slug: it.entry_slug, title: it.entry_title, icon: it.entry_icon };
+    const msg = {
+      id: it.id,
+      kind: it.kind,
+      body: it.snippet || '',
+      media_name: it.media_name || null,
+      created_at: it.created_at,
+      scheduled_for: it.scheduled_for || null,
+    };
+    const day = localDayKey(effectiveAt(msg));
+    if (!day) continue;
+    const bucket = isUpcoming(msg, now) ? upcoming : logged;
+    if (!bucket.has(day)) bucket.set(day, []);
+    bucket.get(day).push({ entry, msg });
   }
   const byTime = (a, b) => effectiveAt(a.msg).localeCompare(effectiveAt(b.msg));
   logged.forEach((v) => v.sort(byTime));
@@ -253,10 +261,8 @@ function nextUpcomingMonth(fromYear, fromMonth) {
   if (!state.book) return null;
   const days = new Set();
   const now = Date.now();
-  for (const e of state.book.entries || []) {
-    for (const m of e.messages || []) {
-      if (isUpcoming(m, now)) days.add(localDayKey(effectiveAt(m)));
-    }
+  for (const it of state.journalItems || []) {
+    if (isUpcoming(it, now)) days.add(localDayKey(effectiveAt(it)));
   }
   if (!days.size) return null;
 
@@ -466,8 +472,16 @@ function buildUpcomingCard(entry, msg, day) {
   return card;
 }
 
-export function renderJournalView() {
+export async function renderJournalView() {
   if (!state.book) return;
+  if (!state.journalItems) {
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/journal`);
+      state.journalItems = res.items || [];
+    } catch {
+      state.journalItems = [];
+    }
+  }
   const { logged, upcoming } = collectJournalBuckets();
   const todayKey = localDayKey(new Date());
 
@@ -494,36 +508,51 @@ export function renderJournalView() {
   renderSelectedDay(logged, upcoming);
 }
 
-// MEDIA & VOICE VAULT VIEW
-export function renderMediaVault() {
+// MEDIA & VOICE VAULT VIEW (SERVER-PAGINATED + CACHED THUMBNAILS + CLICK-TO-MOUNT VIDEO)
+export async function renderMediaVault(opts = {}) {
   const grid = document.getElementById('mediaVaultGrid');
   if (!grid || !state.book) return;
   const bookSlug = state.book.meta.slug;
-  const items = (state.book.media || []).filter((m) =>
-    state.mediaFilter === 'all' ? true : m.kind === state.mediaFilter
-  );
+  const filter = state.mediaFilter || 'all';
+  const offset = opts.append ? state.mediaVaultState.items.length : 0;
 
+  try {
+    const qs = new URLSearchParams({ kind: filter, offset: String(offset), limit: '60' });
+    const page = await api(`/api/books/${encodeURIComponent(bookSlug)}/media?${qs}`);
+    if (opts.append && state.mediaVaultState.filter === filter) {
+      state.mediaVaultState.items = [...state.mediaVaultState.items, ...(page.items || [])];
+    } else {
+      state.mediaVaultState = { filter, total: page.total || 0, items: page.items || [] };
+    }
+    state.mediaVaultState.total = page.total || state.mediaVaultState.items.length;
+  } catch (err) {
+    grid.innerHTML = `<div class="muted">Could not load media vault: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  const { items, total } = state.mediaVaultState;
   grid.innerHTML = '';
   if (!items.length) {
     grid.innerHTML = '<div class="muted">No media files in this filter yet. Record voice memos or drag photos into any topic!</div>';
     return;
   }
 
-  const limit = Math.max(60, state.mediaVisibleCount || 60);
-  const visible = items.slice(0, limit);
   const frag = document.createDocumentFragment();
-
-  for (const m of visible) {
+  for (const m of items) {
     const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(m.filename)}`;
     const card = document.createElement('div');
     card.className = 'vault-card';
     let thumb = `<div class="vault-thumb">📎</div>`;
     if (m.kind === 'image') {
-      thumb = `<div class="vault-thumb"><img src="${src}" alt="${escapeHtml(m.filename)}" loading="lazy" decoding="async" /></div>`;
+      const thumbSrc = /\.svg$/i.test(m.filename) ? src : `${src}?thumb=1&w=480`;
+      thumb = `<div class="vault-thumb"><img src="${thumbSrc}" alt="${escapeHtml(m.filename)}" loading="lazy" decoding="async" /></div>`;
     } else if (m.kind === 'audio') {
       thumb = `<div class="vault-thumb" style="flex-direction:column;padding:0.6rem;gap:0.4rem;"><span>🎙️</span><audio controls preload="none" src="${src}" style="width:100%;height:32px;"></audio></div>`;
     } else if (m.kind === 'video') {
-      thumb = `<div class="vault-thumb"><video controls preload="none" playsinline src="${src}" style="width:100%;height:100%;"></video></div>`;
+      thumb = `<div class="vault-thumb vault-video-slot" style="position:relative;cursor:pointer;background:#090d16;">
+        <img src="${src}?thumb=1&w=480" alt="${escapeHtml(m.filename)}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;opacity:0.85;" />
+        <span style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:1.75rem;color:#fff;text-shadow:0 2px 8px #000;">▶</span>
+      </div>`;
     }
     card.innerHTML = `
       ${thumb}
@@ -535,22 +564,28 @@ export function renderMediaVault() {
         </div>
       </div>
     `;
-    const img = card.querySelector('img');
-    if (img) img.addEventListener('click', () => openLightbox(src));
+    const vidSlot = card.querySelector('.vault-video-slot');
+    if (vidSlot) {
+      const pImg = vidSlot.querySelector('img');
+      if (pImg) pImg.addEventListener('error', () => pImg.remove());
+      vidSlot.addEventListener('click', () => {
+        vidSlot.innerHTML = `<video controls autoplay playsinline src="${src}" style="width:100%;height:100%;"></video>`;
+      });
+    } else {
+      const img = card.querySelector('img');
+      if (img) img.addEventListener('click', () => openLightbox(src));
+    }
     frag.appendChild(card);
   }
 
-  if (items.length > visible.length) {
+  if (total > items.length) {
     const moreWrap = document.createElement('div');
     moreWrap.style.cssText = 'grid-column:1 / -1;display:flex;justify-content:center;padding:0.75rem 0;';
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button';
     moreBtn.className = 'ghost-btn';
-    moreBtn.textContent = `Load more media (${items.length - visible.length} remaining)`;
-    moreBtn.addEventListener('click', () => {
-      state.mediaVisibleCount = limit + 60;
-      renderMediaVault();
-    });
+    moreBtn.textContent = `Load more media (${total - items.length} remaining)`;
+    moreBtn.addEventListener('click', () => renderMediaVault({ append: true }));
     moreWrap.appendChild(moreBtn);
     frag.appendChild(moreWrap);
   }

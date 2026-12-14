@@ -1,6 +1,6 @@
 // Right-side Topic Inspector Drawer (Telegram Contact/Channel Info + Obsidian Backlinks).
 
-import { escapeHtml, formatRelativeTime, openLightbox } from './api.js';
+import { api, escapeHtml, formatRelativeTime, openLightbox } from './api.js';
 import { getActiveEntry, state } from './state.js';
 
 let callbacks = {};
@@ -60,7 +60,7 @@ function collectAttachments(entry) {
   return out;
 }
 
-export function renderInspector() {
+export async function renderInspector() {
   const pane = document.getElementById('inspectorPane');
   if (pane.hidden) return;
   const body = document.getElementById('inspectorBody');
@@ -71,12 +71,28 @@ export function renderInspector() {
   }
 
   const bookSlug = state.book.meta.slug;
-  const allAtts = collectAttachments(entry);
   const tab = state.inspectorTab;
+  let assetEntry = entry;
+  if (
+    (tab === 'voice' || tab === 'media' || tab === 'files') &&
+    (entry.total_count || 0) > (entry.messages || []).length
+  ) {
+    try {
+      const page = await api(
+        `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages?assets_only=true&limit=300`
+      );
+      if (state.entrySlug !== entry.slug || state.inspectorTab !== tab) return;
+      assetEntry = { ...entry, messages: page.messages || entry.messages || [] };
+    } catch {}
+  }
+
+  const allAtts = collectAttachments(assetEntry);
   body.innerHTML = '';
 
   if (tab === 'overview') {
-    const pinned = (entry.messages || []).filter((m) => m.pinned);
+    const pinned = entry.pinned_messages?.length
+      ? entry.pinned_messages
+      : (entry.messages || []).filter((m) => m.pinned);
     const starred = (entry.messages || []).filter((m) => m.starred);
     const headings = [];
     for (const m of entry.messages || []) {
@@ -86,10 +102,11 @@ export function renderInspector() {
       }
     }
 
+    const totalNotes = typeof entry.total_count === 'number' ? entry.total_count : (entry.messages?.length || 0);
     const stats = document.createElement('div');
     stats.className = 'row-2';
     stats.innerHTML = `
-      <div class="insp-item" style="cursor:default;"><strong>${entry.messages.length}</strong><span class="sub">Total Notes</span></div>
+      <div class="insp-item" style="cursor:default;"><strong>${totalNotes}</strong><span class="sub">Total Notes</span></div>
       <div class="insp-item" style="cursor:default;"><strong>${allAtts.length}</strong><span class="sub">Media &amp; Voice</span></div>
     `;
     body.appendChild(stats);
@@ -216,7 +233,8 @@ export function renderInspector() {
         const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
         const tile = document.createElement('div');
         tile.className = 'insp-media-tile';
-        tile.innerHTML = `<img src="${src}" alt="${escapeHtml(im.name)}" loading="lazy" decoding="async" />`;
+        const thumbSrc = /\.svg$/i.test(filename) ? src : `${src}?thumb=1&w=320`;
+        tile.innerHTML = `<img src="${thumbSrc}" alt="${escapeHtml(im.name)}" loading="lazy" decoding="async" />`;
         tile.addEventListener('click', () => openLightbox(src));
         grid.appendChild(tile);
       }

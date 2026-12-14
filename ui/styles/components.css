@@ -62,6 +62,7 @@
   color: var(--fg);
   text-align: start;
   cursor: pointer;
+  contain: layout style paint;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 .topic-card:hover { background: var(--surface-2); }
@@ -234,7 +235,10 @@
   border-radius: var(--radius-lg);
   padding: 0.85rem 1.05rem;
   box-shadow: var(--shadow-sm);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 110px;
+  transition: border-color 0.14s ease;
 }
 .bubble.starred { border-color: rgba(251, 191, 36, 0.55); }
 .bubble.upcoming { border-style: dashed; border-color: var(--accent); }
@@ -276,7 +280,92 @@
   max-inline-size: 100%;
   max-block-size: 22rem;
   border-radius: 0.7rem;
+  background: #050810;
 }
+
+/* CLICK-TO-MOUNT VIDEO FAÇADE (ZERO EAGER DECODER OVERHEAD, ZERO LAYOUT SHIFT) */
+.video-facade {
+  position: relative;
+  inline-size: min(26rem, 100%);
+  aspect-ratio: 16 / 9;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, #1e293b 0%, #090d16 100%);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.video-facade img.video-poster {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  opacity: 0.85;
+  transition: opacity 0.18s ease, transform 0.22s ease;
+}
+.video-facade:hover img.video-poster { opacity: 0.96; transform: scale(1.015); }
+.video-play-overlay {
+  position: relative;
+  z-index: 2;
+  inline-size: 3.2rem;
+  block-size: 3.2rem;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background: rgba(11, 15, 25, 0.72);
+  color: #fff;
+  font-size: 1.15rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline-start: 0.15rem;
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.video-facade:hover .video-play-overlay { transform: scale(1.08); background: var(--accent); border-color: var(--accent); }
+.video-facade-bar {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.4rem 0.65rem;
+  background: linear-gradient(transparent, rgba(5, 8, 16, 0.86));
+  color: #e2e8f0;
+  font-size: 0.74rem;
+}
+.video-facade-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.video-ext-btn {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.75);
+  color: #f8fafc;
+  border-radius: 0.45rem;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+.video-ext-btn:hover { background: var(--accent); border-color: var(--accent); }
+
+/* SINGLE-SVG WAVEFORM VOICE MEMO PLAYER */
+.voice-wave-svg {
+  inline-size: 100%;
+  block-size: 1.55rem;
+  display: block;
+  cursor: pointer;
+}
+.voice-wave-svg rect { fill: var(--border-strong); }
+.voice-wave-svg rect.played { fill: var(--accent); }
 
 /* CUSTOM WAVEFORM VOICE MEMO PLAYER */
 .voice-card {

@@ -68,7 +68,9 @@ export function initStreamAndComposer(cbs) {
   // Sticky Pinned Banner cycles through pinned messages on click
   document.getElementById('pinnedBanner').addEventListener('click', () => {
     const entry = getActiveEntry();
-    const pinned = (entry?.messages || []).filter((m) => m.pinned);
+    const pinned = entry?.pinned_messages?.length
+      ? entry.pinned_messages
+      : (entry?.messages || []).filter((m) => m.pinned);
     if (!pinned.length) return;
     state.pinnedCycleIdx = state.pinnedCycleIdx % pinned.length;
     scrollToMessage(pinned[state.pinnedCycleIdx].id);
@@ -254,14 +256,19 @@ export function renderTopicsSidebar() {
   for (const item of entries) {
     const e = state.topicSort === 'tree' ? item.entry : item;
     const depth = state.topicSort === 'tree' ? item.depth : 0;
-    const last = e.messages?.[e.messages.length - 1];
-    const preview = last
-      ? last.kind === 'voice'
-        ? `🎙️ Voice${last.body ? ': ' + last.body : ''}`
-        : last.media_name
-          ? `📎 ${last.media_name}${last.body ? ' · ' + last.body : ''}`
-          : last.body || 'Empty note'
-      : 'No notes yet';
+    const preview = typeof e.last_preview === 'string'
+      ? e.last_preview
+      : (() => {
+          const last = e.messages?.[e.messages.length - 1];
+          return last
+            ? last.kind === 'voice'
+              ? `🎙️ Voice${last.body ? ': ' + last.body : ''}`
+              : last.media_name
+                ? `📎 ${last.media_name}${last.body ? ' · ' + last.body : ''}`
+                : last.body || 'Empty note'
+            : 'No notes yet';
+        })();
+    const msgCount = typeof e.message_count === 'number' ? e.message_count : (e.messages?.length || 0);
 
     const card = document.createElement('div');
     card.className = `topic-card ${state.entrySlug === e.slug ? 'active' : ''} ${depth > 0 ? 'child-topic' : ''}`;
@@ -279,7 +286,7 @@ export function renderTopicsSidebar() {
         <div class="topic-badges">
           ${e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
           ${e.archived ? `<span class="topic-pill">Archived</span>` : ''}
-          <span class="topic-count">${e.messages.length}</span>
+          <span class="topic-count">${msgCount}</span>
         </div>
       </div>
       <button type="button" class="topic-menu-btn" title="Topic options">⋯</button>
@@ -368,7 +375,9 @@ function buildUpcomingDivider(dayKey) {
 
 export function updatePinnedBanner(entry) {
   const banner = document.getElementById('pinnedBanner');
-  const pinned = (entry?.messages || []).filter((m) => m.pinned);
+  const pinned = entry?.pinned_messages?.length
+    ? entry.pinned_messages
+    : (entry?.messages || []).filter((m) => m.pinned);
   if (!pinned.length) {
     banner.hidden = true;
     return;
@@ -381,20 +390,22 @@ export function updatePinnedBanner(entry) {
 }
 
 const STREAM_PAGE_SIZE = 60;
-let activeVoiceAudio = null;
+let activeMediaEl = null;
+let loadOlderObserver = null;
+let loadingOlder = false;
+
+function pauseOtherMedia(exceptEl) {
+  if (activeMediaEl && activeMediaEl !== exceptEl) {
+    try { activeMediaEl.pause(); } catch {}
+  }
+  activeMediaEl = exceptEl;
+}
 
 export async function scrollToMessage(msgId) {
   let el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
-  if (!el) {
-    const entry = getActiveEntry();
-    const msgs = entry?.messages || [];
-    const idx = msgs.findIndex((m) => m.id === msgId);
-    if (idx !== -1) {
-      // Expand the windowed stream just enough to include the requested historical note.
-      state.streamVisibleCount = Math.max(state.streamVisibleCount, msgs.length - idx + 10);
-      await renderMessageStream(entry, { preserveScroll: true });
-      el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
-    }
+  if (!el && callbacks.refreshActiveEntry) {
+    await callbacks.refreshActiveEntry({ around: msgId, preserveScroll: true });
+    el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
   }
   if (!el) return;
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -410,20 +421,21 @@ function buildVoicePlayer(src, name, durationMs) {
   audio.preload = 'none';
   let srcAttached = false;
 
-  // Deterministic pseudo-waveform heights seeded from filename
+  // Deterministic pseudo-waveform rendered as a single compact SVG (1 DOM node instead of 32 spans!)
   let seed = 0;
   for (let i = 0; i < name.length; i++) seed = (seed * 31 + name.charCodeAt(i)) >>> 0;
-  const bars = [];
+  const barRects = [];
   for (let i = 0; i < 32; i++) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
-    const h = 22 + (seed % 78);
-    bars.push(h);
+    const h = Math.max(4, Math.round((22 + (seed % 78)) * 0.22));
+    const y = Math.round((24 - h) / 2);
+    barRects.push(`<rect x="${i * 4}" y="${y}" width="2.4" height="${h}" rx="1.2"/>`);
   }
 
   wrap.innerHTML = `
     <button type="button" class="voice-play-btn" title="Play / Pause">▶</button>
     <div class="voice-wave-col">
-      <div class="voice-wave-bars">${bars.map((h) => `<span style="height:${h}%"></span>`).join('')}</div>
+      <svg class="voice-wave-svg" viewBox="0 0 128 24" preserveAspectRatio="none" aria-hidden="true">${barRects.join('')}</svg>
       <div class="voice-meta-row">
         <span class="voice-time">${durationMs ? formatDuration(durationMs / 1000) : '0:00'} · ${escapeHtml(name)}</span>
         <button type="button" class="voice-speed-pill">1x</button>
@@ -432,8 +444,8 @@ function buildVoicePlayer(src, name, durationMs) {
   `;
 
   const playBtn = wrap.querySelector('.voice-play-btn');
-  const waveEl = wrap.querySelector('.voice-wave-bars');
-  const barSpans = Array.from(waveEl.querySelectorAll('span'));
+  const waveEl = wrap.querySelector('.voice-wave-svg');
+  const barNodes = Array.from(waveEl.querySelectorAll('rect'));
   const timeEl = wrap.querySelector('.voice-time');
   const speedBtn = wrap.querySelector('.voice-speed-pill');
   const speeds = [1, 1.25, 1.5, 2];
@@ -449,10 +461,7 @@ function buildVoicePlayer(src, name, durationMs) {
   playBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (audio.paused) {
-      if (activeVoiceAudio && activeVoiceAudio !== audio) {
-        activeVoiceAudio.pause();
-      }
-      activeVoiceAudio = audio;
+      pauseOtherMedia(audio);
       ensureSrc();
       playBtn.textContent = '⏳';
       const p = audio.play();
@@ -478,8 +487,8 @@ function buildVoicePlayer(src, name, durationMs) {
   audio.addEventListener('pause', () => { playBtn.textContent = '▶'; });
   audio.addEventListener('ended', () => {
     playBtn.textContent = '▶';
-    if (activeVoiceAudio === audio) activeVoiceAudio = null;
-    barSpans.forEach((s) => s.classList.remove('played'));
+    if (activeMediaEl === audio) activeMediaEl = null;
+    barNodes.forEach((r) => r.classList.remove('played'));
   });
   audio.addEventListener('error', () => {
     playBtn.textContent = '▶';
@@ -498,8 +507,8 @@ function buildVoicePlayer(src, name, durationMs) {
   audio.addEventListener('timeupdate', () => {
     const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (durationMs || 1000) / 1000;
     const ratio = Math.min(1, audio.currentTime / dur);
-    const playedCount = Math.round(ratio * barSpans.length);
-    barSpans.forEach((s, i) => s.classList.toggle('played', i < playedCount));
+    const playedCount = Math.round(ratio * barNodes.length);
+    barNodes.forEach((r, i) => r.classList.toggle('played', i < playedCount));
     timeEl.textContent = `${formatDuration(audio.currentTime)} / ${formatDuration(dur)} · ${name}`;
   });
   waveEl.addEventListener('click', (ev) => {
@@ -521,6 +530,67 @@ function buildVoicePlayer(src, name, durationMs) {
   return wrap;
 }
 
+/** Lightweight click-to-mount video card with cached poster thumbnail and optional OS external player. */
+function buildVideoFacade(bookSlug, filename, src, label) {
+  const card = document.createElement('div');
+  card.className = 'video-facade';
+  const isDesktop = !window.OruAndroid?.isAndroid?.();
+
+  const poster = document.createElement('img');
+  poster.className = 'video-poster';
+  poster.src = `${src}?thumb=1&w=480`;
+  poster.alt = label;
+  poster.loading = 'lazy';
+  poster.decoding = 'async';
+  poster.addEventListener('error', () => { poster.remove(); });
+  card.appendChild(poster);
+
+  const playBtn = document.createElement('button');
+  playBtn.type = 'button';
+  playBtn.className = 'video-play-overlay';
+  playBtn.title = 'Play video';
+  playBtn.textContent = '▶';
+  card.appendChild(playBtn);
+
+  const bar = document.createElement('div');
+  bar.className = 'video-facade-bar';
+  bar.innerHTML = `<span class="video-facade-name" title="${escapeHtml(label)}">🎬 ${escapeHtml(label)}</span>`;
+  if (isDesktop) {
+    const extBtn = document.createElement('button');
+    extBtn.type = 'button';
+    extBtn.className = 'video-ext-btn';
+    extBtn.title = 'Open in system media player';
+    extBtn.textContent = '↗ Player';
+    extBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        await api(`/api/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}/open-external`, { method: 'POST' });
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    bar.appendChild(extBtn);
+  }
+  card.appendChild(bar);
+
+  const mountVideo = (ev) => {
+    ev.stopPropagation();
+    const vid = document.createElement('video');
+    vid.className = 'bubble-media-video';
+    vid.controls = true;
+    vid.autoplay = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.src = src;
+    vid.addEventListener('play', () => pauseOtherMedia(vid));
+    pauseOtherMedia(vid);
+    card.replaceWith(vid);
+    vid.play().catch(() => {});
+  };
+  card.addEventListener('click', mountVideo);
+  return card;
+}
+
 function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
   const filename = mediaUrl.replace(/^media\//, '');
   const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
@@ -531,7 +601,8 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
   if (kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(filename)) {
     const img = document.createElement('img');
     img.className = 'bubble-media-img';
-    img.src = src;
+    // Stream uses fast cached 640px thumbnail; Lightbox opens full-res original!
+    img.src = /\.svg$/i.test(filename) ? src : `${src}?thumb=1&w=640`;
     img.alt = label;
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -542,13 +613,7 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
     return img;
   }
   if (kind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(filename)) {
-    const vid = document.createElement('video');
-    vid.className = 'bubble-media-video';
-    vid.controls = true;
-    vid.preload = 'none';
-    vid.playsInline = true;
-    vid.src = src;
-    return vid;
+    return buildVideoFacade(bookSlug, filename, src, label);
   }
   const pill = document.createElement('a');
   pill.className = 'staged-chip';
@@ -559,69 +624,82 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
   return pill;
 }
 
+async function loadOlderMessagesFromServer(entry) {
+  if (loadingOlder || !entry?.has_more_before || !entry.messages?.length || !state.book) return;
+  loadingOlder = true;
+  try {
+    const firstId = entry.messages[0].id;
+    const bookSlug = state.book.meta.slug;
+    const qs = new URLSearchParams({ limit: String(STREAM_PAGE_SIZE), before: firstId });
+    const older = await api(
+      `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages?${qs}`
+    );
+    if (state.entrySlug !== entry.slug) return;
+    entry.messages = [...(older.messages || []), ...entry.messages];
+    entry.has_more_before = Boolean(older.has_more_before);
+    entry.reply_previews = { ...(entry.reply_previews || {}), ...(older.reply_previews || {}) };
+    await renderMessageStream(entry, { anchorBottom: true });
+  } finally {
+    loadingOlder = false;
+  }
+}
+
 export async function renderMessageStream(entry, opts = {}) {
   const stream = document.getElementById('messageStream');
   const prevScroll = stream.scrollTop;
   const prevHeight = stream.scrollHeight;
   const bookSlug = state.book.meta.slug;
-  const allMsgs = entry.messages || [];
+  const msgs = entry.messages || [];
+
+  if (loadOlderObserver) {
+    loadOlderObserver.disconnect();
+    loadOlderObserver = null;
+  }
 
   updatePinnedBanner(entry);
 
-  if (!allMsgs.length) {
+  if (!msgs.length) {
     stream.innerHTML = `<div class="empty-center"><div style="font-size:2rem;">${escapeHtml(entry.icon || '📓')}</div><p class="muted">No notes in <strong>${escapeHtml(entry.title)}</strong> yet. Type below, paste an image, or click 🎙️ to record a captioned voice memo.</p></div>`;
     return;
   }
 
-  // Windowed rendering: render the latest `streamVisibleCount` notes first so topics with
-  // 500–1,000+ notes and hundreds of voice/video attachments open instantaneously.
-  const limit = Math.max(STREAM_PAGE_SIZE, state.streamVisibleCount || STREAM_PAGE_SIZE);
-  const startIdx = Math.max(0, allMsgs.length - limit);
-  const msgs = allMsgs.slice(startIdx);
-
-  let renderedMap = {};
-  if (msgs.length) {
+  // Inline `body_html` arrives pre-rendered & cached from the backend page endpoint (0 extra round-trips!).
+  let fallbackRendered = {};
+  const needsRender = msgs.filter((m) => m.body && typeof m.body_html !== 'string');
+  if (needsRender.length) {
     try {
       const res = await api(`/api/books/${encodeURIComponent(bookSlug)}/render-preview`, {
         method: 'POST',
-        body: JSON.stringify({ items: msgs.map((m) => ({ id: m.id, body: m.body || '' })) }),
+        body: JSON.stringify({ items: needsRender.map((m) => ({ id: m.id, body: m.body || '' })) }),
       });
-      renderedMap = res.items || {};
+      fallbackRendered = res.items || {};
     } catch {
-      renderedMap = {};
+      fallbackRendered = {};
     }
   }
 
   const frag = document.createDocumentFragment();
-  if (startIdx > 0) {
+  let sentinelEl = null;
+  if (entry.has_more_before) {
+    const remaining = Math.max(0, (entry.total_count || msgs.length) - msgs.length);
     const loadBar = document.createElement('div');
     loadBar.style.cssText = 'display:flex;justify-content:center;gap:0.5rem;padding:0.5rem 0 0.75rem;';
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button';
     moreBtn.className = 'ghost-btn compact-btn';
-    moreBtn.textContent = `⬆ Load older notes (${startIdx} more)`;
-    moreBtn.addEventListener('click', () => {
-      state.streamVisibleCount = limit + STREAM_PAGE_SIZE;
-      renderMessageStream(entry, { anchorBottom: true });
-    });
+    moreBtn.textContent = remaining > 0 ? `⬆ Load older notes (${remaining} more)` : '⬆ Load older notes';
+    moreBtn.addEventListener('click', () => loadOlderMessagesFromServer(entry));
     loadBar.appendChild(moreBtn);
-    if (startIdx <= 240) {
-      const allBtn = document.createElement('button');
-      allBtn.type = 'button';
-      allBtn.className = 'ghost-btn compact-btn';
-      allBtn.textContent = `Show all (${allMsgs.length})`;
-      allBtn.addEventListener('click', () => {
-        state.streamVisibleCount = allMsgs.length;
-        renderMessageStream(entry, { anchorBottom: true });
-      });
-      loadBar.appendChild(allBtn);
-    }
+    sentinelEl = loadBar;
     frag.appendChild(loadBar);
   }
 
-  const msgById = new Map(allMsgs.map((m) => [m.id, m]));
+  const msgById = new Map(msgs.map((m) => [m.id, m]));
+  const replyPreviews = entry.reply_previews || {};
   const nowMs = Date.now();
-  const upcomingCount = allMsgs.filter((m) => isUpcoming(m, nowMs)).length;
+  const upcomingCount = typeof entry.upcoming_count === 'number'
+    ? entry.upcoming_count
+    : msgs.filter((m) => isUpcoming(m, nowMs)).length;
   let lastDate = '';
   let upcomingHeaderShown = false;
 
@@ -629,15 +707,12 @@ export async function renderMessageStream(entry, opts = {}) {
 
   for (const msg of msgs) {
     const upcoming = isUpcoming(msg, nowMs);
-    // Group by the viewer's LOCAL calendar day of the *effective* time, so a
-    // late-night note lands on the day the writer experienced it and queued
-    // notes sit under their future date.
     const dayKey = localDayKey(effectiveAt(msg));
 
     if (upcoming && !upcomingHeaderShown) {
       upcomingHeaderShown = true;
       frag.appendChild(buildUpcomingDivider(dayKey));
-      lastDate = dayKey; // the section header already names this day
+      lastDate = dayKey;
     } else if (dayKey && dayKey !== lastDate) {
       const div = document.createElement('div');
       div.className = 'date-divider';
@@ -656,9 +731,12 @@ export async function renderMessageStream(entry, opts = {}) {
     // Reply quote header
     if (msg.reply_to) {
       const orig = msgById.get(msg.reply_to);
+      const quoteTxt = orig
+        ? (orig.body || orig.media_name || 'Quoted note').slice(0, 95)
+        : replyPreviews[msg.reply_to] || 'Quoted note';
       const rq = document.createElement('div');
       rq.className = 'bubble-reply';
-      rq.innerHTML = `<span>↩</span><span>${escapeHtml((orig?.body || orig?.media_name || 'Quoted note').slice(0, 95))}</span>`;
+      rq.innerHTML = `<span>↩</span><span>${escapeHtml(quoteTxt)}</span>`;
       rq.addEventListener('click', (ev) => {
         ev.stopPropagation();
         scrollToMessage(msg.reply_to);
@@ -683,12 +761,13 @@ export async function renderMessageStream(entry, opts = {}) {
       el.appendChild(mGrid);
     }
 
-    // Body
+    // Body (already pre-rendered by Rust cache!)
     const bodyEl = document.createElement('div');
     bodyEl.className = 'bubble-body rich-content';
     bodyEl.dir = 'auto';
-    bodyEl.innerHTML = renderedMap[msg.id]
-      ? renderedMap[msg.id]
+    const preHtml = typeof msg.body_html === 'string' ? msg.body_html : fallbackRendered[msg.id];
+    bodyEl.innerHTML = preHtml
+      ? preHtml
       : msg.body
         ? `<p>${escapeHtml(msg.body)}</p>`
         : allMedia.length
@@ -761,19 +840,52 @@ export async function renderMessageStream(entry, opts = {}) {
     });
     foot.querySelector('.act-star').addEventListener('click', async (ev) => {
       ev.stopPropagation();
-      await api(
-        `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/star`,
-        { method: 'POST' }
-      );
-      await callbacks.reloadCurrentBook({ preserveScroll: true });
+      // Optimistic single-node update (0ms perceived latency, zero DOM wipe!)
+      msg.starred = !msg.starred;
+      el.classList.toggle('starred', msg.starred);
+      ev.currentTarget.textContent = msg.starred ? '★' : '☆';
+      const metaSpan = foot.querySelector('span');
+      if (metaSpan) {
+        const b = `${msg.pinned ? '📌 ' : ''}${msg.starred ? '⭐ ' : ''}`;
+        metaSpan.textContent = `${b}${upcoming ? '⏳ ' + formatCountdown(msg.scheduled_for) : formatRelativeTime(effectiveAt(msg))} · ${msg.kind}`;
+      }
+      try {
+        await api(
+          `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/star`,
+          { method: 'POST' }
+        );
+      } catch (err) {
+        msg.starred = !msg.starred;
+        el.classList.toggle('starred', msg.starred);
+        showToast(err.message);
+      }
     });
     foot.querySelector('.act-pin').addEventListener('click', async (ev) => {
       ev.stopPropagation();
-      await api(
-        `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/pin`,
-        { method: 'POST' }
-      );
-      await callbacks.reloadCurrentBook({ preserveScroll: true });
+      // Optimistic single-node update + pinned banner refresh!
+      msg.pinned = !msg.pinned;
+      const metaSpan = foot.querySelector('span');
+      if (metaSpan) {
+        const b = `${msg.pinned ? '📌 ' : ''}${msg.starred ? '⭐ ' : ''}`;
+        metaSpan.textContent = `${b}${upcoming ? '⏳ ' + formatCountdown(msg.scheduled_for) : formatRelativeTime(effectiveAt(msg))} · ${msg.kind}`;
+      }
+      if (Array.isArray(entry.pinned_messages)) {
+        if (msg.pinned) {
+          entry.pinned_messages.push({ id: msg.id, body: (msg.body || '').slice(0, 110), media_name: msg.media_name });
+        } else {
+          entry.pinned_messages = entry.pinned_messages.filter((p) => p.id !== msg.id);
+        }
+      }
+      updatePinnedBanner(entry);
+      try {
+        await api(
+          `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/pin`,
+          { method: 'POST' }
+        );
+      } catch (err) {
+        await callbacks.refreshActiveEntry({ preserveScroll: true });
+        showToast(err.message);
+      }
     });
     foot.querySelector('.act-edit').addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -824,26 +936,56 @@ export async function renderMessageStream(entry, opts = {}) {
 
   if (opts.anchorBottom) {
     stream.scrollTop = prevScroll + (stream.scrollHeight - prevHeight);
+  } else if (typeof opts.restoreScrollTop === 'number') {
+    stream.scrollTop = opts.restoreScrollTop;
   } else {
     stream.scrollTop = opts.preserveScroll ? prevScroll : stream.scrollHeight;
+  }
+
+  // Seamless upward infinite scroll via IntersectionObserver (deferred 1 frame after scroll settles).
+  if (sentinelEl && typeof IntersectionObserver !== 'undefined') {
+    requestAnimationFrame(() => {
+      if (!sentinelEl.isConnected) return;
+      loadOlderObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            loadOlderMessagesFromServer(entry);
+          }
+        },
+        { root: stream, rootMargin: '120px 0px 0px 0px' }
+      );
+      loadOlderObserver.observe(sentinelEl);
+    });
   }
 }
 
 async function deleteMessageWithUndo(entry, msg) {
   const bookSlug = state.book.meta.slug;
-  const snapshot = structuredClone(entry);
+  const deleted = structuredClone(msg);
   if (state.tmMsgId === msg.id) state.tmMsgId = null;
   await api(
     `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`,
     { method: 'DELETE' }
   );
-  await callbacks.reloadCurrentBook({ preserveScroll: true });
+  await callbacks.refreshActiveEntry({ preserveScroll: true });
   showToast('Note deleted', async () => {
-    await api(`/api/books/${encodeURIComponent(bookSlug)}/entries`, {
-      method: 'POST',
-      body: JSON.stringify(snapshot),
-    });
-    await callbacks.reloadCurrentBook({ preserveScroll: true });
+    await api(
+      `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: deleted.kind || 'text',
+          body: deleted.body || '',
+          media_url: deleted.media_url || null,
+          media_name: deleted.media_name || null,
+          reply_to: deleted.reply_to || null,
+          audio_duration_ms: deleted.audio_duration_ms || null,
+          attachments: deleted.attachments || [],
+          custom_timestamp: deleted.scheduled_for || deleted.created_at || null,
+        }),
+      }
+    );
+    await callbacks.refreshActiveEntry({ preserveScroll: true });
   });
 }
 
@@ -876,7 +1018,7 @@ function startInlineEdit(bubbleEl, entry, msg) {
       `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}`,
       { method: 'PUT', body: JSON.stringify({ body: ta.value }) }
     );
-    await callbacks.reloadCurrentBook({ preserveScroll: true });
+    await callbacks.refreshActiveEntry({ preserveScroll: true });
   };
   const cancel = () => renderMessageStream(getActiveEntry() || entry, { preserveScroll: true });
 
@@ -1170,7 +1312,7 @@ async function setMessageTimestamp(entry, msg, body) {
     `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/timestamp`,
     { method: 'POST', body: JSON.stringify(body) }
   );
-  await callbacks.reloadCurrentBook({ preserveScroll: true });
+  await callbacks.refreshActiveEntry({ preserveScroll: true });
 }
 
 export async function sendNowMessage(entry, msg) {
@@ -1230,7 +1372,7 @@ async function submitComposer() {
     );
   }
 
-  await callbacks.reloadCurrentBook();
+  await callbacks.refreshActiveEntry();
   input.focus();
 }
 

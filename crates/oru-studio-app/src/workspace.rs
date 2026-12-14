@@ -899,9 +899,13 @@ pub fn move_message_to_entry(
 /// Scans `[[target-slug|Optional Label]]` references across all topics to build a Zim/Obsidian
 /// backlinks graph (`target_slug -> Vec<BacklinkRef>`).
 pub fn compute_backlinks(book: &StudioBookDetail) -> BTreeMap<String, Vec<BacklinkRef>> {
+    compute_backlinks_from_entries(&book.entries)
+}
+
+pub fn compute_backlinks_from_entries(entries: &[EntryDoc]) -> BTreeMap<String, Vec<BacklinkRef>> {
     let re = regex::Regex::new(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]").unwrap();
     let mut map: BTreeMap<String, Vec<BacklinkRef>> = BTreeMap::new();
-    for entry in &book.entries {
+    for entry in entries {
         for msg in &entry.messages {
             let mut seen_targets = std::collections::BTreeSet::new();
             for cap in re.captures_iter(&msg.body) {

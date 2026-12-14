@@ -307,6 +307,10 @@ export const state = {
   activeMode: 'notebook',
   books: [],
   book: null,
+  activeEntryData: null,
+  topicCache: new Map(), // LRU: slug -> { data, scrollTop, updatedAt }
+  journalItems: null,
+  mediaVaultState: { filter: 'all', total: 0, items: [] },
   backlinks: {},
   entrySlug: null,
   activeFolder: 'All', // 'All' | 'Pinned' | folder name
@@ -363,5 +367,29 @@ export const state = {
 };
 
 export function getActiveEntry() {
+  if (state.activeEntryData && state.activeEntryData.slug === state.entrySlug) {
+    return state.activeEntryData;
+  }
   return (state.book?.entries || []).find((e) => e.slug === state.entrySlug) || null;
+}
+
+export function cacheTopicPut(slug, data, scrollTop = null) {
+  if (!slug || !data) return;
+  if (state.topicCache.has(slug)) state.topicCache.delete(slug);
+  state.topicCache.set(slug, {
+    data,
+    scrollTop,
+    updatedAt: data.updated_at || '',
+  });
+  // Bound client LRU cache to 12 most recently viewed topics.
+  while (state.topicCache.size > 12) {
+    const oldest = state.topicCache.keys().next().value;
+    state.topicCache.delete(oldest);
+  }
+}
+
+export function invalidateTopicCache(slug = null) {
+  if (slug) state.topicCache.delete(slug);
+  else state.topicCache.clear();
+  state.journalItems = null;
 }

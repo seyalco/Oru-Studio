@@ -17,8 +17,16 @@ use std::path::{Path, PathBuf};
 /// one-sided edit.
 const STATE_FILE: &str = ".oru-sync-state.json";
 
-/// Directories that are build output or tooling, never source of truth.
-const SKIP_DIRS: &[&str] = &["dist", "out", "node_modules", ".git", ".astro", "target"];
+/// Directories that are build output, thumbnail caches, or tooling — never source of truth.
+const SKIP_DIRS: &[&str] = &[
+    "dist",
+    "out",
+    ".oru-cache",
+    "node_modules",
+    ".git",
+    ".astro",
+    "target",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncFile {

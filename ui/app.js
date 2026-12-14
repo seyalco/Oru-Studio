@@ -11,7 +11,7 @@ import {
   openTopicModal,
   showContextMenu,
 } from './modules/palette.js';
-import { getActiveEntry, state } from './modules/state.js';
+import { cacheTopicPut, getActiveEntry, invalidateTopicCache, state } from './modules/state.js';
 import {
   initStreamAndComposer,
   openScheduleModal,
@@ -98,14 +98,50 @@ async function reloadBooks(preferredSlug = null) {
   }
 }
 
+let activeSelectSeq = 0;
+
+function mergePageIntoActiveEntry(page) {
+  const summary = page.entry;
+  // Keep sidebar summary in sync without reloading the whole book!
+  if (state.book?.entries) {
+    const idx = state.book.entries.findIndex((e) => e.slug === summary.slug);
+    if (idx !== -1) state.book.entries[idx] = { ...state.book.entries[idx], ...summary };
+  }
+  return {
+    ...summary,
+    messages: page.messages || [],
+    total_count: page.total_count ?? (page.messages || []).length,
+    has_more_before: Boolean(page.has_more_before),
+    pinned_messages: page.pinned_messages || [],
+    reply_previews: page.reply_previews || {},
+  };
+}
+
+async function fetchEntryPage(bookSlug, entrySlug, opts = {}) {
+  const qs = new URLSearchParams();
+  qs.set('limit', String(opts.limit || 60));
+  if (opts.before) qs.set('before', opts.before);
+  if (opts.around) qs.set('around', opts.around);
+  const page = await api(
+    `/api/books/${encodeURIComponent(bookSlug)}/entries/${encodeURIComponent(entrySlug)}/messages?${qs}`
+  );
+  return mergePageIntoActiveEntry(page);
+}
+
 async function loadBook(slug, opts = {}) {
   if (!slug) return;
-  const [book, backlinks] = await Promise.all([
-    api(`/api/books/${encodeURIComponent(slug)}`),
+  const switchingBook = state.book?.meta?.slug !== slug;
+  if (switchingBook) {
+    invalidateTopicCache();
+    state.activeEntryData = null;
+  }
+  const [summary, backlinks] = await Promise.all([
+    api(`/api/books/${encodeURIComponent(slug)}/summary`),
     api(`/api/books/${encodeURIComponent(slug)}/backlinks`).catch(() => ({})),
   ]);
-  state.book = book;
+  state.book = summary;
   state.backlinks = backlinks || {};
+  state.journalItems = null;
   populateForms();
   renderFolderTabs();
   renderTopicsSidebar();
@@ -115,9 +151,10 @@ async function loadBook(slug, opts = {}) {
       state.entrySlug && state.book.entries.some((e) => e.slug === state.entrySlug)
         ? state.entrySlug
         : state.book.entries.find((e) => !e.archived)?.slug || state.book.entries[0].slug;
-    await selectEntry(nextEntry, opts);
+    await selectEntry(nextEntry, { ...opts, forceFetch: opts.forceFetch ?? !switchingBook });
   } else {
     state.entrySlug = null;
+    state.activeEntryData = null;
     state.tmMsgId = null;
     document.getElementById('chatActive').hidden = true;
     document.getElementById('chatEmpty').hidden = false;
@@ -128,9 +165,33 @@ async function loadBook(slug, opts = {}) {
 }
 
 async function reloadCurrentBook(opts = {}) {
-  if (state.book?.meta?.slug) {
-    await loadBook(state.book.meta.slug, opts);
+  if (!state.book?.meta?.slug) return;
+  if (opts.activeOnly && state.entrySlug) {
+    await refreshActiveEntry(opts);
+    return;
   }
+  await loadBook(state.book.meta.slug, { ...opts, forceFetch: true });
+}
+
+async function refreshActiveEntry(opts = {}) {
+  if (!state.book?.meta?.slug || !state.entrySlug) return;
+  const bookSlug = state.book.meta.slug;
+  const slug = state.entrySlug;
+  invalidateTopicCache(slug);
+  const [data, backlinks] = await Promise.all([
+    fetchEntryPage(bookSlug, slug, {
+      limit: Math.max(60, state.activeEntryData?.messages?.length || 60),
+      around: opts.around,
+    }),
+    api(`/api/books/${encodeURIComponent(bookSlug)}/backlinks`).catch(() => state.backlinks),
+  ]);
+  state.backlinks = backlinks || state.backlinks;
+  state.activeEntryData = data;
+  cacheTopicPut(slug, data, document.getElementById('messageStream')?.scrollTop ?? null);
+  renderTopicsSidebar();
+  await renderMessageStream(data, opts);
+  syncTextMakerWithEntry();
+  if (state.inspectorOpen) renderInspector();
 }
 
 function setMobileChatOpen(open) {
@@ -138,20 +199,7 @@ function setMobileChatOpen(open) {
   if (layout) layout.classList.toggle('mobile-chat-open', Boolean(open));
 }
 
-async function selectEntry(slug, opts = {}) {
-  if (state.tmDirty && state.tmMsgId && state.entrySlug && state.entrySlug !== slug) {
-    await saveTextMakerMessage({ reload: false });
-  }
-  if (state.entrySlug !== slug) {
-    state.streamVisibleCount = 60;
-  }
-  state.entrySlug = slug;
-  state.pinnedCycleIdx = 0;
-  const entry = getActiveEntry();
-  if (!entry) return;
-
-  if (opts.openMobileChat) setMobileChatOpen(true);
-
+function paintTopicHeader(entry) {
   document.getElementById('chatEmpty').hidden = true;
   document.getElementById('chatActive').hidden = false;
   const av = document.getElementById('activeEntryAvatar');
@@ -164,9 +212,54 @@ async function selectEntry(slug, opts = {}) {
   if (entry.tags?.length) parts.push(entry.tags.map((t) => `#${t}`).join(' '));
   document.getElementById('activeEntryMeta').textContent = parts.join(' · ');
   document.getElementById('pinEntryBtn').classList.toggle('active-pill', Boolean(entry.pinned));
+}
 
+async function selectEntry(slug, opts = {}) {
+  if (state.tmDirty && state.tmMsgId && state.entrySlug && state.entrySlug !== slug) {
+    await saveTextMakerMessage({ reload: false });
+  }
+  const streamEl = document.getElementById('messageStream');
+  // Remember exact scroll position of the previous topic in LRU cache!
+  if (state.entrySlug && state.activeEntryData && state.activeEntryData.slug === state.entrySlug) {
+    cacheTopicPut(state.entrySlug, state.activeEntryData, streamEl?.scrollTop ?? null);
+  }
+
+  const summary = (state.book?.entries || []).find((e) => e.slug === slug);
+  if (!summary) return;
+  const bookSlug = state.book.meta.slug;
+  const seq = ++activeSelectSeq;
+
+  state.entrySlug = slug;
+  state.pinnedCycleIdx = 0;
+  if (opts.openMobileChat) setMobileChatOpen(true);
+
+  // Immediately paint topic header & highlight sidebar (0ms visual response!)
+  paintTopicHeader(summary);
   renderTopicsSidebar();
-  await renderMessageStream(entry, opts);
+
+  const cached = !opts.forceFetch && !opts.around ? state.topicCache.get(slug) : null;
+  if (cached && cached.updatedAt === (summary.updated_at || '')) {
+    state.activeEntryData = cached.data;
+    await renderMessageStream(cached.data, {
+      ...opts,
+      restoreScrollTop: opts.preserveScroll ? undefined : cached.scrollTop,
+    });
+    syncTextMakerWithEntry();
+    if (state.inspectorOpen) renderInspector();
+    return;
+  }
+
+  const data = await fetchEntryPage(bookSlug, slug, {
+    limit: 60,
+    around: opts.around,
+  });
+  if (seq !== activeSelectSeq) return; // User clicked another topic while in flight.
+
+  state.activeEntryData = data;
+  cacheTopicPut(slug, data, null);
+  paintTopicHeader(data);
+  renderTopicsSidebar();
+  await renderMessageStream(data, opts);
   syncTextMakerWithEntry();
   if (state.inspectorOpen) renderInspector();
 }
@@ -175,7 +268,7 @@ async function jumpToTopic(slug, msgId = null) {
   switchMode('notebook');
   state.activeFolder = 'All';
   renderFolderTabs();
-  await selectEntry(slug, { openMobileChat: true });
+  await selectEntry(slug, { openMobileChat: true, around: msgId || undefined });
   if (msgId) {
     setTimeout(() => scrollToMessage(msgId), 40);
   }
@@ -206,6 +299,7 @@ const sharedCallbacks = {
   loadBook,
   reloadBooks,
   reloadCurrentBook,
+  refreshActiveEntry,
   selectEntry,
   jumpToTopic,
   scrollToMessage,

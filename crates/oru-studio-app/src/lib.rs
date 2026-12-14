@@ -1,6 +1,7 @@
 //! Oru Studio — Standalone Messenger-Style Personal Wiki, Voice/Media Notebook, Built-in Oru
 //! Viewer, Subscription Publisher (`rclone` / local folder), and Secure Mobile LAN Companion.
 
+mod cache;
 mod desktop_window;
 mod lan;
 mod publish;
@@ -32,14 +33,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, RwLock, Semaphore};
 use workspace::{
-    append_message_rich, compute_backlinks, create_book, delete_entry, delete_media,
-    delete_message, export_ai_context, list_books, load_book, move_message_to_entry,
-    promote_due_messages, sanitize_media_filename, sanitize_slug, save_book_meta, save_entry,
-    save_media, search_book, set_message_timestamp, toggle_entry_pin, toggle_message_pin,
-    toggle_message_star, update_entry_meta, update_message, EntryDoc, EntryMetaPatch,
-    MessageAttachment, StudioBookMeta,
+    append_message_rich, create_book, delete_entry, delete_media, delete_message,
+    export_ai_context, list_books, load_book, move_message_to_entry, promote_due_messages,
+    sanitize_media_filename, sanitize_slug, save_book_meta, save_entry, save_media,
+    set_message_timestamp, toggle_entry_pin, toggle_message_pin, toggle_message_star,
+    update_entry_meta, update_message, EntryDoc, EntryMetaPatch, MessageAttachment, StudioBookMeta,
 };
 
 const STUDIO_HTML: &str = include_str!("../../../ui/index.html");
@@ -153,6 +153,10 @@ struct StudioState {
     /// Cached open `.oru` ZIP indices keyed by book slug so large 1GB+ books serve
     /// assets in microseconds without reparsing the Central Directory per request.
     archive_cache: Arc<RwLock<HashMap<String, CachedOruArchive>>>,
+    /// In-memory workspace index, rendered HTML cache, backlinks, and media catalog.
+    workspace_cache: Arc<cache::WorkspaceCache>,
+    /// Bounds concurrent on-demand thumbnail/video-poster ffmpeg processes.
+    thumb_sem: Arc<Semaphore>,
     lifecycle: Arc<LifecycleState>,
 }
 
@@ -164,6 +168,8 @@ impl StudioState {
             lan_server_handle: Arc::new(RwLock::new(None)),
             viewer_kv: Arc::new(RwLock::new(HashMap::new())),
             archive_cache: Arc::new(RwLock::new(HashMap::new())),
+            workspace_cache: Arc::new(cache::WorkspaceCache::new()),
+            thumb_sem: Arc::new(Semaphore::new(2)),
             lifecycle: Arc::new(LifecycleState::new()),
         }
     }
@@ -181,6 +187,8 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/workspace", get(api_workspace_info))
         .route("/api/books", get(api_list_books).post(api_create_book))
         .route("/api/books/{slug}", get(api_get_book))
+        .route("/api/books/{slug}/summary", get(api_book_summary))
+        .route("/api/books/{slug}/journal", get(api_book_journal))
         .route("/api/books/{slug}/meta", put(api_save_meta))
         .route("/api/books/{slug}/backlinks", get(api_backlinks))
         .route("/api/books/{slug}/search", get(api_search_book))
@@ -188,7 +196,10 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/books/{slug}/entries/{entry}", delete(api_delete_entry))
         .route("/api/books/{slug}/entries/{entry}/meta", put(api_update_entry_meta))
         .route("/api/books/{slug}/entries/{entry}/pin", post(api_toggle_pin))
-        .route("/api/books/{slug}/entries/{entry}/messages", post(api_append_message))
+        .route(
+            "/api/books/{slug}/entries/{entry}/messages",
+            get(api_entry_messages_page).post(api_append_message),
+        )
         .route(
             "/api/books/{slug}/entries/{entry}/messages/{msg_id}",
             put(api_update_message).delete(api_delete_message),
@@ -213,9 +224,15 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/books/{slug}/render-preview", post(api_render_preview))
         .route(
             "/api/books/{slug}/media",
-            post(api_upload_media).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+            get(api_list_media_page)
+                .post(api_upload_media)
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .route("/api/books/{slug}/media/{filename}", delete(api_delete_media))
+        .route(
+            "/api/media/{slug}/{filename}/open-external",
+            post(api_open_media_external),
+        )
         .route("/media/{slug}/{filename}", get(serve_raw_media))
         .route("/api/books/{slug}/publish", post(api_publish_book))
         .route("/api/books/{slug}/build-viewer", post(api_build_for_viewer))
@@ -491,14 +508,129 @@ async fn api_get_book(
     }
 }
 
+async fn api_book_summary(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    match st.workspace_cache.book_summary(&st.workspace_dir, &slug).await {
+        Ok(summary) => (StatusCode::OK, Json(summary)).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_book_journal(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    match st.workspace_cache.journal_items(&st.workspace_dir, &slug).await {
+        Ok(items) => (StatusCode::OK, Json(json!({ "items": items }))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct EntryMessagesQuery {
+    #[serde(default = "default_page_limit")]
+    limit: usize,
+    before: Option<String>,
+    around: Option<String>,
+    #[serde(default)]
+    assets_only: bool,
+}
+
+fn default_page_limit() -> usize {
+    60
+}
+
+async fn api_entry_messages_page(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry)): AxumPath<(String, String)>,
+    Query(q): Query<EntryMessagesQuery>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    let Ok(entry) = sanitize_slug(&entry) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid entry" }))).into_response();
+    };
+    match st
+        .workspace_cache
+        .entry_messages_page(
+            &st.workspace_dir,
+            &slug,
+            &entry,
+            q.limit,
+            q.before.as_deref(),
+            q.around.as_deref(),
+            q.assets_only,
+        )
+        .await
+    {
+        Ok(page) => (StatusCode::OK, Json(page)).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MediaPageQuery {
+    kind: Option<String>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_page_limit")]
+    limit: usize,
+}
+
+async fn api_list_media_page(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    Query(q): Query<MediaPageQuery>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    match st
+        .workspace_cache
+        .media_page(&st.workspace_dir, &slug, q.kind.as_deref(), q.offset, q.limit)
+        .await
+    {
+        Ok(page) => (StatusCode::OK, Json(page)).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn api_save_meta(
     State(st): State<StudioState>,
     AxumPath(slug): AxumPath<String>,
     Json(mut meta): Json<StudioBookMeta>,
 ) -> Response {
-    meta.slug = slug;
+    meta.slug = slug.clone();
     match save_book_meta(&st.workspace_dir, &meta) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Ok(()) => {
+            st.workspace_cache.invalidate_book(&slug).await;
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -513,7 +645,12 @@ async fn api_save_entry(
     Json(entry): Json<EntryDoc>,
 ) -> Response {
     match save_entry(&st.workspace_dir, &slug, &entry) {
-        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Ok(saved) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, saved.clone())
+                .await;
+            (StatusCode::OK, Json(saved)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -527,7 +664,10 @@ async fn api_delete_entry(
     AxumPath((slug, entry)): AxumPath<(String, String)>,
 ) -> Response {
     match delete_entry(&st.workspace_dir, &slug, &entry) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Ok(()) => {
+            st.workspace_cache.invalidate_book(&slug).await;
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -541,7 +681,12 @@ async fn api_toggle_pin(
     AxumPath((slug, entry)): AxumPath<(String, String)>,
 ) -> Response {
     match toggle_entry_pin(&st.workspace_dir, &slug, &entry) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -556,7 +701,12 @@ async fn api_update_entry_meta(
     Json(patch): Json<EntryMetaPatch>,
 ) -> Response {
     match update_entry_meta(&st.workspace_dir, &slug, &entry, patch) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -569,8 +719,11 @@ async fn api_backlinks(
     State(st): State<StudioState>,
     AxumPath(slug): AxumPath<String>,
 ) -> Response {
-    match load_book(&st.workspace_dir, &slug) {
-        Ok(book) => (StatusCode::OK, Json(compute_backlinks(&book))).into_response(),
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    match st.workspace_cache.backlinks(&st.workspace_dir, &slug).await {
+        Ok(map) => (StatusCode::OK, Json(map)).into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": e.to_string() })),
@@ -589,8 +742,15 @@ async fn api_search_book(
     AxumPath(slug): AxumPath<String>,
     Query(query): Query<SearchQuery>,
 ) -> Response {
-    match load_book(&st.workspace_dir, &slug) {
-        Ok(book) => (StatusCode::OK, Json(search_book(&book, &query.q))).into_response(),
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    match st
+        .workspace_cache
+        .search(&st.workspace_dir, &slug, &query.q)
+        .await
+    {
+        Ok(hits) => (StatusCode::OK, Json(hits)).into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": e.to_string() })),
@@ -641,7 +801,12 @@ async fn api_append_message(
         req.attachments,
         req.custom_timestamp,
     ) {
-        Ok(doc) => (StatusCode::CREATED, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::CREATED, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -655,7 +820,12 @@ async fn api_toggle_message_pin(
     AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
 ) -> Response {
     match toggle_message_pin(&st.workspace_dir, &slug, &entry, &msg_id) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -669,7 +839,12 @@ async fn api_toggle_message_star(
     AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
 ) -> Response {
     match toggle_message_star(&st.workspace_dir, &slug, &entry, &msg_id) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -689,11 +864,19 @@ async fn api_move_message(
     Json(req): Json<MoveMessageBody>,
 ) -> Response {
     match move_message_to_entry(&st.workspace_dir, &slug, &entry, &msg_id, &req.target_entry) {
-        Ok((from_doc, to_doc)) => (
-            StatusCode::OK,
-            Json(json!({ "from": from_doc, "to": to_doc })),
-        )
-            .into_response(),
+        Ok((from_doc, to_doc)) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, from_doc.clone())
+                .await;
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, to_doc.clone())
+                .await;
+            (
+                StatusCode::OK,
+                Json(json!({ "from": from_doc, "to": to_doc })),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -725,7 +908,12 @@ async fn api_set_message_timestamp(
         req.timestamp,
         req.send_now,
     ) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -745,7 +933,12 @@ async fn api_update_message(
     Json(req): Json<UpdateMessageBody>,
 ) -> Response {
     match update_message(&st.workspace_dir, &slug, &entry, &msg_id, req.body) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -759,7 +952,12 @@ async fn api_delete_message(
     AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
 ) -> Response {
     match delete_message(&st.workspace_dir, &slug, &entry, &msg_id) {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => {
+            st.workspace_cache
+                .upsert_entry(&st.workspace_dir, &slug, doc.clone())
+                .await;
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -810,39 +1008,33 @@ async fn api_render_preview(
     AxumPath(slug): AxumPath<String>,
     Json(req): Json<RenderPreviewReq>,
 ) -> Response {
-    let book = match load_book(&st.workspace_dir, &slug) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response()
-        }
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
     };
-    let mut slug_map: std::collections::HashMap<String, (String, String)> =
-        std::collections::HashMap::new();
-    for e in &book.entries {
-        slug_map.insert(e.slug.clone(), (e.locale.clone(), e.title.clone()));
+    let pairs: Vec<(String, String)> = req
+        .items
+        .into_iter()
+        .map(|i| (i.id, i.body))
+        .collect();
+    match st
+        .workspace_cache
+        .render_preview_batch(&st.workspace_dir, &slug, req.body.as_deref(), &pairs)
+        .await
+    {
+        Ok((html, rendered_items)) => (
+            StatusCode::OK,
+            Json(json!({
+                "html": html,
+                "items": rendered_items,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
-
-    let html = req
-        .body
-        .as_deref()
-        .map(|b| renderer::render_markdown_for_studio(b, &book.meta.slug, &slug_map));
-    let mut rendered_items = serde_json::Map::new();
-    for item in &req.items {
-        let h = renderer::render_markdown_for_studio(&item.body, &book.meta.slug, &slug_map);
-        rendered_items.insert(item.id.clone(), serde_json::Value::String(h));
-    }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "html": html.unwrap_or_default(),
-            "items": rendered_items,
-        })),
-    )
-        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -867,7 +1059,10 @@ async fn api_upload_media(
         }
     };
     match save_media(&st.workspace_dir, &slug, &body.filename, &bytes) {
-        Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
+        Ok(item) => {
+            st.workspace_cache.refresh_media(&st.workspace_dir, &slug).await;
+            (StatusCode::CREATED, Json(item)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -881,7 +1076,10 @@ async fn api_delete_media(
     AxumPath((slug, filename)): AxumPath<(String, String)>,
 ) -> Response {
     match delete_media(&st.workspace_dir, &slug, &filename) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Ok(()) => {
+            st.workspace_cache.refresh_media(&st.workspace_dir, &slug).await;
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -890,35 +1088,60 @@ async fn api_delete_media(
     }
 }
 
-/// Streams local media files asynchronously with full HTTP `Range` (`206 Partial Content`),
-/// `Accept-Ranges: bytes`, `Content-Length`, `HEAD` support, and magic-byte MIME sniffing.
-/// Required for reliable `<audio>` / `<video>` playback & seeking in WebKit2GTK (GStreamer),
-/// Chromium, and Android WebView — especially on large books with hundreds of voice memos/videos.
+/// Opens a locally stored media file (video, PDF, archive) directly in the host OS's native
+/// application (VLC/MPV/Okular/Finder/Explorer) for zero-overhead desktop playback.
+async fn api_open_media_external(
+    State(st): State<StudioState>,
+    AxumPath((slug, filename)): AxumPath<(String, String)>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    let Ok(file) = sanitize_media_filename(&filename) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid filename" }))).into_response();
+    };
+    let path = st.workspace_dir.join(&slug).join("public/media").join(&file);
+    if !path.is_file() {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "media not found" }))).into_response();
+    }
+    open_browser(&path.to_string_lossy());
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct MediaServeQuery {
+    #[serde(default)]
+    thumb: Option<u8>,
+    #[serde(default)]
+    w: Option<u32>,
+}
+
+/// Zero-buffer async media streamer with HTTP `Range` (`206 Partial Content`), `ETag` / `304`,
+/// `Accept-Ranges: bytes`, magic-byte MIME sniffing, and optional cached thumbnails (`?thumb=1&w=480`).
 async fn serve_raw_media(
     State(st): State<StudioState>,
     AxumPath((slug, filename)): AxumPath<(String, String)>,
+    Query(q): Query<MediaServeQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
-
     let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
     let Ok(file) = sanitize_media_filename(&filename) else {
         return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
     };
-    let path = st.workspace_dir.join(&slug).join("public/media").join(&file);
+    let book_dir = st.workspace_dir.join(&slug);
+    let mut path = book_dir.join("public/media").join(&file);
     let Ok(mut fh) = tokio::fs::File::open(&path).await else {
         return (StatusCode::NOT_FOUND, "media not found").into_response();
     };
-    let Ok(meta) = fh.metadata().await else {
+    let Ok(mut meta) = fh.metadata().await else {
         return (StatusCode::NOT_FOUND, "media not found").into_response();
     };
-    let total_size = meta.len();
 
     let mut mime = oru_format::mime_for_path(&file);
-    if mime == "application/octet-stream" && total_size > 0 {
+    if mime == "application/octet-stream" && meta.len() > 0 {
         let mut probe = [0u8; 16];
         if let Ok(n) = fh.read(&mut probe).await {
             if let Some(sniffed) = oru_format::sniff_media_mime(&probe[..n]) {
@@ -928,64 +1151,108 @@ async fn serve_raw_media(
         let _ = fh.seek(std::io::SeekFrom::Start(0)).await;
     }
 
+    // Optional cached thumbnail / video poster (`?thumb=1&w=480`)
+    if q.thumb == Some(1) {
+        let is_video = mime.starts_with("video/");
+        let is_image = mime.starts_with("image/") && mime != "image/svg+xml";
+        if is_video || is_image {
+            let width = q.w.unwrap_or(480);
+            if let Some(thumb_path) =
+                cache::get_or_generate_thumb(&book_dir, &path, &file, width, is_video, &st.thumb_sem)
+                    .await
+            {
+                if let Ok(tfh) = tokio::fs::File::open(&thumb_path).await {
+                    if let Ok(tmeta) = tfh.metadata().await {
+                        path = thumb_path;
+                        fh = tfh;
+                        meta = tmeta;
+                        mime = "image/jpeg";
+                    }
+                }
+            } else if is_video {
+                return (StatusCode::NOT_FOUND, "video poster unavailable").into_response();
+            }
+        }
+    }
+
+    let _ = &path;
+    let total_size = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag = format!("\"{total_size}-{mtime_secs}\"");
+
     let mut base_headers = HeaderMap::new();
     base_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     base_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     base_headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
+        HeaderValue::from_static("private, max-age=86400"),
     );
+    if let Ok(ev) = HeaderValue::from_str(&etag) {
+        base_headers.insert(header::ETAG, ev);
+    }
     base_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
 
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return (StatusCode::NOT_MODIFIED, base_headers, axum::body::Body::empty()).into_response();
+    }
+
     if method == Method::HEAD {
         if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
             base_headers.insert(header::CONTENT_LENGTH, v);
         }
-        return (StatusCode::OK, base_headers, Vec::<u8>::new()).into_response();
+        return (StatusCode::OK, base_headers, axum::body::Body::empty()).into_response();
     }
 
     if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         if total_size == 0 {
             return (StatusCode::RANGE_NOT_SATISFIABLE, "empty media").into_response();
         }
-        let Ok((start, mut end)) = parse_http_range_header(range_val, total_size) else {
+        let Ok((start, end)) = parse_http_range_header(range_val, total_size) else {
             return (StatusCode::RANGE_NOT_SATISFIABLE, "invalid range").into_response();
         };
-        // Bound open-ended chunks so seeking a large video never loads tens of MBs into RAM.
-        let max_end = start.saturating_add(MAX_RANGE_CHUNK.saturating_sub(1));
-        if end > max_end {
-            end = max_end;
-        }
-        let chunk_len = end - start + 1;
-        if fh.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        let slice_len = end - start + 1;
+        let Ok(stream) = cache::FileRangeStream::open_slice(fh, start, slice_len).await else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
-        }
-        let mut buf = Vec::with_capacity(chunk_len.min(MAX_RANGE_CHUNK) as usize);
-        if fh.take(chunk_len).read_to_end(&mut buf).await.is_err() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response();
-        }
-        let actual_end = start + (buf.len().saturating_sub(1) as u64);
+        };
         base_headers.insert(
             header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{actual_end}/{total_size}")).unwrap(),
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{total_size}")).unwrap(),
         );
-        if let Ok(v) = HeaderValue::from_str(&buf.len().to_string()) {
+        if let Ok(v) = HeaderValue::from_str(&slice_len.to_string()) {
             base_headers.insert(header::CONTENT_LENGTH, v);
         }
-        return (StatusCode::PARTIAL_CONTENT, base_headers, buf).into_response();
+        return (
+            StatusCode::PARTIAL_CONTENT,
+            base_headers,
+            axum::body::Body::from_stream(stream),
+        )
+            .into_response();
     }
 
-    let mut bytes = Vec::with_capacity(total_size.min(4 * 1024 * 1024) as usize);
-    if fh.read_to_end(&mut bytes).await.is_err() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response();
-    }
-    if let Ok(v) = HeaderValue::from_str(&bytes.len().to_string()) {
+    let Ok(stream) = cache::FileRangeStream::open_slice(fh, 0, total_size).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "stream failed").into_response();
+    };
+    if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
         base_headers.insert(header::CONTENT_LENGTH, v);
     }
-    (StatusCode::OK, base_headers, bytes).into_response()
+    (
+        StatusCode::OK,
+        base_headers,
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 async fn api_publish_book(
@@ -2638,6 +2905,7 @@ Rendered identically in Studio and compiled .oru!
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get(header::CONTENT_TYPE).unwrap(), "audio/ogg");
         assert_eq!(res.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string();
         assert_eq!(res.bytes().await.unwrap().len(), payload.len());
 
         // 2. Range GET must return 206 Partial Content with exact byte slice
@@ -2655,5 +2923,126 @@ Rendered identically in Studio and compiled .oru!
         let slice = partial.bytes().await.unwrap();
         assert_eq!(slice.len(), 16);
         assert_eq!(&slice[..4], b"OggS");
+
+        // 3. ETag / If-None-Match must return 304 Not Modified
+        let not_mod = client
+            .get(&url)
+            .header(header::IF_NONE_MATCH, &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[tokio::test]
+    async fn split_paginated_summary_messages_and_cache_invalidation_e2e() {
+        let tmp = TempDir::new().unwrap();
+        let book = create_book(tmp.path(), "Fast Book", Some("fast-book"), None, Some("en")).unwrap();
+        seed_entry(tmp.path(), &book.meta.slug, "thread");
+        for i in 1..=5 {
+            push(
+                tmp.path(),
+                &book.meta.slug,
+                "thread",
+                &format!("**Note {i}** with [[guide]]"),
+                Some(&format!("2025-01-0{i}T10:00:00Z")),
+            );
+        }
+
+        let state = StudioState::new(tmp.path().to_path_buf(), 0);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, build_app_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Summary returns lightweight topic metadata (message_count = 5, no full messages array)
+        let summary: serde_json::Value = client
+            .get(format!("{base}/api/books/fast-book/summary"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let thread = summary["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["slug"] == "thread")
+            .unwrap();
+        assert_eq!(thread["message_count"], 5);
+        assert!(thread.get("messages").is_none());
+
+        // 2. Paginated messages page returns latest 2 with inline pre-rendered body_html
+        let page1: serde_json::Value = client
+            .get(format!("{base}/api/books/fast-book/entries/thread/messages?limit=2"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(page1["total_count"], 5);
+        assert_eq!(page1["has_more_before"], true);
+        let msgs1 = page1["messages"].as_array().unwrap();
+        assert_eq!(msgs1.len(), 2);
+        assert!(msgs1[1]["body_html"].as_str().unwrap().contains("<strong>Note 5</strong>"));
+
+        // 3. Cursor pagination with `before` fetches notes 2 & 3
+        let before_id = msgs1[0]["id"].as_str().unwrap();
+        let page2: serde_json::Value = client
+            .get(format!(
+                "{base}/api/books/fast-book/entries/thread/messages?limit=2&before={before_id}"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let msgs2 = page2["messages"].as_array().unwrap();
+        assert_eq!(msgs2.len(), 2);
+        assert!(msgs2[0]["body"].as_str().unwrap().contains("Note 2"));
+        assert!(msgs2[1]["body"].as_str().unwrap().contains("Note 3"));
+
+        // 4. Editing a note updates the in-memory HTML cache immediately
+        let edit_id = msgs1[1]["id"].as_str().unwrap();
+        let put_res = client
+            .put(format!(
+                "{base}/api/books/fast-book/entries/thread/messages/{edit_id}"
+            ))
+            .json(&json!({ "body": "**Edited Note 5**" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+
+        let page_after: serde_json::Value = client
+            .get(format!("{base}/api/books/fast-book/entries/thread/messages?limit=1"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(page_after["messages"][0]["body_html"]
+            .as_str()
+            .unwrap()
+            .contains("<strong>Edited Note 5</strong>"));
+
+        // 5. Journal endpoint returns lightweight items
+        let journal: serde_json::Value = client
+            .get(format!("{base}/api/books/fast-book/journal"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(journal["items"].as_array().unwrap().len() >= 5);
     }
 }
