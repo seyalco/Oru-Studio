@@ -1501,6 +1501,10 @@ fn open_browser(url: &str) {
     let _ = std::process::Command::new("cmd")
         .args(["/C", "start", "", url])
         .spawn();
+    // Android: the shell owns navigation — its WebView is already showing this
+    // very page, and there is no `xdg-open` to hand off to.
+    #[cfg(target_os = "android")]
+    let _ = url;
 }
 
 #[cfg(test)]

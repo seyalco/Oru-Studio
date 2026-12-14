@@ -3,7 +3,7 @@ plugins {
 }
 
 // Passed in by CI (or locally with -PversionName=… / -PversionCode=…).
-val buildVersionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
+val buildVersionName = (project.findProperty("versionName") as String?) ?: "0.2.0"
 val buildVersionCode = ((project.findProperty("versionCode") as String?) ?: "1").toInt()
 
 android {
