@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock};
 use workspace::{
     append_message_rich, compute_backlinks, create_book, delete_entry, delete_media,
@@ -137,6 +137,12 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+struct CachedOruArchive {
+    mtime: SystemTime,
+    size_bytes: u64,
+    archive: Arc<OruArchive>,
+}
+
 #[derive(Clone)]
 struct StudioState {
     workspace_dir: Arc<PathBuf>,
@@ -144,7 +150,23 @@ struct StudioState {
     lan_server_handle: Arc<RwLock<Option<tokio::task::AbortHandle>>>,
     /// Ephemeral preview KV store for the built-in Oru Viewer (`book_slug -> key -> value`).
     viewer_kv: Arc<RwLock<HashMap<String, HashMap<String, serde_json::Value>>>>,
+    /// Cached open `.oru` ZIP indices keyed by book slug so large 1GB+ books serve
+    /// assets in microseconds without reparsing the Central Directory per request.
+    archive_cache: Arc<RwLock<HashMap<String, CachedOruArchive>>>,
     lifecycle: Arc<LifecycleState>,
+}
+
+impl StudioState {
+    fn new(workspace_dir: PathBuf, lan_port: u16) -> Self {
+        Self {
+            workspace_dir: Arc::new(workspace_dir),
+            lan: Arc::new(LanAuthState::new(lan_port)),
+            lan_server_handle: Arc::new(RwLock::new(None)),
+            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
+            archive_cache: Arc::new(RwLock::new(HashMap::new())),
+            lifecycle: Arc::new(LifecycleState::new()),
+        }
+    }
 }
 
 fn build_app_router(state: StudioState) -> Router {
@@ -197,6 +219,7 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/media/{slug}/{filename}", get(serve_raw_media))
         .route("/api/books/{slug}/publish", post(api_publish_book))
         .route("/api/books/{slug}/build-viewer", post(api_build_for_viewer))
+        .route("/api/viewer/{slug}/info", get(api_viewer_info))
         .route("/api/viewer/{slug}/manifest", get(api_viewer_manifest))
         .route(
             "/api/viewer/{slug}/kv/{key}",
@@ -867,10 +890,18 @@ async fn api_delete_media(
     }
 }
 
+/// Streams local media files asynchronously with full HTTP `Range` (`206 Partial Content`),
+/// `Accept-Ranges: bytes`, `Content-Length`, `HEAD` support, and magic-byte MIME sniffing.
+/// Required for reliable `<audio>` / `<video>` playback & seeking in WebKit2GTK (GStreamer),
+/// Chromium, and Android WebView — especially on large books with hundreds of voice memos/videos.
 async fn serve_raw_media(
     State(st): State<StudioState>,
     AxumPath((slug, filename)): AxumPath<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Response {
+    const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+
     let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
@@ -878,13 +909,83 @@ async fn serve_raw_media(
         return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
     };
     let path = st.workspace_dir.join(&slug).join("public/media").join(&file);
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let mime = oru_format::mime_for_path(&file);
-            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    let Ok(mut fh) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "media not found").into_response();
+    };
+    let Ok(meta) = fh.metadata().await else {
+        return (StatusCode::NOT_FOUND, "media not found").into_response();
+    };
+    let total_size = meta.len();
+
+    let mut mime = oru_format::mime_for_path(&file);
+    if mime == "application/octet-stream" && total_size > 0 {
+        let mut probe = [0u8; 16];
+        if let Ok(n) = fh.read(&mut probe).await {
+            if let Some(sniffed) = oru_format::sniff_media_mime(&probe[..n]) {
+                mime = sniffed;
+            }
         }
-        Err(_) => (StatusCode::NOT_FOUND, "media not found").into_response(),
+        let _ = fh.seek(std::io::SeekFrom::Start(0)).await;
     }
+
+    let mut base_headers = HeaderMap::new();
+    base_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    base_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    base_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    base_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+
+    if method == Method::HEAD {
+        if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
+            base_headers.insert(header::CONTENT_LENGTH, v);
+        }
+        return (StatusCode::OK, base_headers, Vec::<u8>::new()).into_response();
+    }
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if total_size == 0 {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, "empty media").into_response();
+        }
+        let Ok((start, mut end)) = parse_http_range_header(range_val, total_size) else {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, "invalid range").into_response();
+        };
+        // Bound open-ended chunks so seeking a large video never loads tens of MBs into RAM.
+        let max_end = start.saturating_add(MAX_RANGE_CHUNK.saturating_sub(1));
+        if end > max_end {
+            end = max_end;
+        }
+        let chunk_len = end - start + 1;
+        if fh.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
+        }
+        let mut buf = Vec::with_capacity(chunk_len.min(MAX_RANGE_CHUNK) as usize);
+        if fh.take(chunk_len).read_to_end(&mut buf).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response();
+        }
+        let actual_end = start + (buf.len().saturating_sub(1) as u64);
+        base_headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{actual_end}/{total_size}")).unwrap(),
+        );
+        if let Ok(v) = HeaderValue::from_str(&buf.len().to_string()) {
+            base_headers.insert(header::CONTENT_LENGTH, v);
+        }
+        return (StatusCode::PARTIAL_CONTENT, base_headers, buf).into_response();
+    }
+
+    let mut bytes = Vec::with_capacity(total_size.min(4 * 1024 * 1024) as usize);
+    if fh.read_to_end(&mut bytes).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response();
+    }
+    if let Ok(v) = HeaderValue::from_str(&bytes.len().to_string()) {
+        base_headers.insert(header::CONTENT_LENGTH, v);
+    }
+    (StatusCode::OK, base_headers, bytes).into_response()
 }
 
 async fn api_publish_book(
@@ -935,6 +1036,71 @@ async fn api_build_for_viewer(
     }
 }
 
+async fn open_cached_oru(
+    st: &StudioState,
+    slug: &str,
+) -> std::result::Result<(Arc<OruArchive>, u64), String> {
+    let oru_path = st
+        .workspace_dir
+        .join(slug)
+        .join("out")
+        .join(format!("{slug}.oru"));
+    let meta = tokio::fs::metadata(&oru_path)
+        .await
+        .map_err(|e| format!("book .oru not built yet: {e}"))?;
+    let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+    let size_bytes = meta.len();
+
+    {
+        let cache = st.archive_cache.read().await;
+        if let Some(hit) = cache.get(slug) {
+            if hit.mtime == mtime && hit.size_bytes == size_bytes {
+                return Ok((hit.archive.clone(), size_bytes));
+            }
+        }
+    }
+
+    let path_for_open = oru_path.clone();
+    let archive = tokio::task::spawn_blocking(move || OruArchive::open(&path_for_open))
+        .await
+        .map_err(|e| format!("archive task error: {e}"))?
+        .map_err(|e| e.to_string())?;
+    let arc = Arc::new(archive);
+
+    let mut cache = st.archive_cache.write().await;
+    cache.insert(
+        slug.to_string(),
+        CachedOruArchive {
+            mtime,
+            size_bytes,
+            archive: arc.clone(),
+        },
+    );
+    Ok((arc, size_bytes))
+}
+
+async fn api_viewer_info(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    match open_cached_oru(&st, &slug).await {
+        Ok((arc, size_bytes)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "entry": arc.manifest().entry,
+                "manifest": arc.manifest(),
+                "size_bytes": size_bytes,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn api_viewer_manifest(
     State(st): State<StudioState>,
     AxumPath(slug): AxumPath<String>,
@@ -942,18 +1108,9 @@ async fn api_viewer_manifest(
     let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
-    let oru_path = st
-        .workspace_dir
-        .join(&slug)
-        .join("out")
-        .join(format!("{slug}.oru"));
-    match OruArchive::open(&oru_path) {
-        Ok(arc) => (StatusCode::OK, Json(arc.manifest().clone())).into_response(),
-        Err(e) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+    match open_cached_oru(&st, &slug).await {
+        Ok((arc, _)) => (StatusCode::OK, Json(arc.manifest().clone())).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -998,15 +1155,12 @@ async fn serve_built_oru_entry(
     AxumPath((slug, req_path)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+
     let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
-    let oru_path = st
-        .workspace_dir
-        .join(&slug)
-        .join("out")
-        .join(format!("{slug}.oru"));
-    let Ok(archive) = OruArchive::open(&oru_path) else {
+    let Ok((archive, _)) = open_cached_oru(&st, &slug).await else {
         return (StatusCode::NOT_FOUND, "book .oru not built yet").into_response();
     };
 
@@ -1019,16 +1173,28 @@ async fn serve_built_oru_entry(
         }
     };
 
-    let Some(meta) = archive.lookup(&lookup_path) else {
+    let Some(meta) = archive.lookup(&lookup_path).cloned() else {
         return (StatusCode::NOT_FOUND, "entry not found inside .oru").into_response();
     };
 
     if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        if let Ok((start, end)) = parse_http_range_header(range_val, meta.uncompressed_size) {
-            if let Ok(slice) = archive.read_range(&meta.path, start, Some(end)) {
+        if let Ok((start, mut end)) = parse_http_range_header(range_val, meta.uncompressed_size) {
+            let max_end = start.saturating_add(MAX_RANGE_CHUNK.saturating_sub(1));
+            if end > max_end {
+                end = max_end;
+            }
+            let arc = archive.clone();
+            let p = meta.path.clone();
+            let slice_res =
+                tokio::task::spawn_blocking(move || arc.read_range(&p, start, Some(end))).await;
+            if let Ok(Ok(slice)) = slice_res {
                 let mut h = HeaderMap::new();
                 h.insert(header::CONTENT_TYPE, HeaderValue::from_static(slice.mime_type));
                 h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                h.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=300"),
+                );
                 h.insert(
                     header::CONTENT_RANGE,
                     HeaderValue::from_str(&format!(
@@ -1037,6 +1203,9 @@ async fn serve_built_oru_entry(
                     ))
                     .unwrap(),
                 );
+                if let Ok(v) = HeaderValue::from_str(&slice.bytes.len().to_string()) {
+                    h.insert(header::CONTENT_LENGTH, v);
+                }
                 h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
                 return (StatusCode::PARTIAL_CONTENT, h, slice.bytes).into_response();
             }
@@ -1044,13 +1213,19 @@ async fn serve_built_oru_entry(
         return (StatusCode::RANGE_NOT_SATISFIABLE, "invalid range").into_response();
     }
 
-    let Ok(payload) = archive.read_entry(&meta.path) else {
+    let arc = archive.clone();
+    let p = meta.path.clone();
+    let Ok(Ok(payload)) = tokio::task::spawn_blocking(move || arc.read_entry(&p)).await else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "archive read error").into_response();
     };
 
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(payload.mime_type));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
 
     if payload.mime_type.starts_with("text/html") {
@@ -1067,6 +1242,9 @@ async fn serve_built_oru_entry(
         return (StatusCode::OK, h, html).into_response();
     }
 
+    if let Ok(v) = HeaderValue::from_str(&payload.bytes.len().to_string()) {
+        h.insert(header::CONTENT_LENGTH, v);
+    }
     (StatusCode::OK, h, payload.bytes).into_response()
 }
 
@@ -1272,13 +1450,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
     // a workspace another running instance is already serving.
     bootstrap_workspace(&workspace_dir);
 
-    let state = StudioState {
-        workspace_dir: Arc::new(workspace_dir.clone()),
-        lan: Arc::new(LanAuthState::new(cli.lan_port)),
-        lan_server_handle: Arc::new(RwLock::new(None)),
-        viewer_kv: Arc::new(RwLock::new(HashMap::new())),
-        lifecycle: Arc::new(LifecycleState::new()),
-    };
+    let state = StudioState::new(workspace_dir.clone(), cli.lan_port);
 
     if cli.lan {
         rt.block_on(async {
@@ -1429,13 +1601,7 @@ pub fn start_embedded_server(workspace_dir: PathBuf, preferred_port: u16) -> Res
 
     bootstrap_workspace(&workspace_dir);
 
-    let state = StudioState {
-        workspace_dir: Arc::new(workspace_dir.clone()),
-        lan: Arc::new(LanAuthState::new(3351)),
-        lan_server_handle: Arc::new(RwLock::new(None)),
-        viewer_kv: Arc::new(RwLock::new(HashMap::new())),
-        lifecycle: Arc::new(LifecycleState::new()),
-    };
+    let state = StudioState::new(workspace_dir.clone(), 3351);
 
     // Deliver queued scheduled notes on time while the app is open.
     {
@@ -1962,13 +2128,7 @@ mod tests {
     async fn messenger_notebook_builtin_viewer_subscription_sync_and_lan_auth_e2e() {
         let dir = TempDir::new().unwrap();
         let publish_target = dir.path().join("published-feed-dir");
-        let state = StudioState {
-            workspace_dir: Arc::new(dir.path().join("workspace")),
-            lan: Arc::new(LanAuthState::new(0)),
-            lan_server_handle: Arc::new(RwLock::new(None)),
-            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
-            lifecycle: Arc::new(LifecycleState::new()),
-        };
+        let state = StudioState::new(dir.path().join("workspace"), 0);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2198,13 +2358,7 @@ mod tests {
         )
         .unwrap();
 
-        let state = StudioState {
-            workspace_dir: Arc::new(tmp.path().to_path_buf()),
-            lan: Arc::new(LanAuthState::new(0)),
-            lan_server_handle: Arc::new(RwLock::new(None)),
-            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
-            lifecycle: Arc::new(LifecycleState::new()),
-        };
+        let state = StudioState::new(tmp.path().to_path_buf(), 0);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2292,13 +2446,7 @@ Rendered identically in Studio and compiled .oru!
         )
         .unwrap();
 
-        let state = StudioState {
-            workspace_dir: Arc::new(tmp.path().to_path_buf()),
-            lan: Arc::new(LanAuthState::new(0)),
-            lan_server_handle: Arc::new(RwLock::new(None)),
-            viewer_kv: Arc::new(RwLock::new(HashMap::new())),
-            lifecycle: Arc::new(LifecycleState::new()),
-        };
+        let state = StudioState::new(tmp.path().to_path_buf(), 0);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2461,5 +2609,51 @@ Rendered identically in Studio and compiled .oru!
         });
 
         stop_embedded_server();
+    }
+
+    #[tokio::test]
+    async fn raw_media_supports_http_range_and_magic_mime_sniffing() {
+        let tmp = TempDir::new().unwrap();
+        let book = create_book(tmp.path(), "Audio Test", Some("audio-test"), None, Some("en")).unwrap();
+        let media_dir = book.path.join("public/media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+
+        // Write an extensionless OggS-prefixed file (like imported Telegram audio).
+        let mut payload = b"OggS".to_vec();
+        payload.extend_from_slice(&vec![0x42u8; 256]);
+        std::fs::write(media_dir.join("files__ogg-sample"), &payload).unwrap();
+
+        let state = StudioState::new(tmp.path().to_path_buf(), 0);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, build_app_router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/media/audio-test/files__ogg-sample");
+
+        // 1. Full GET must sniff audio/ogg and advertise Accept-Ranges: bytes
+        let res = client.get(&url).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get(header::CONTENT_TYPE).unwrap(), "audio/ogg");
+        assert_eq!(res.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(res.bytes().await.unwrap().len(), payload.len());
+
+        // 2. Range GET must return 206 Partial Content with exact byte slice
+        let partial = client
+            .get(&url)
+            .header(header::RANGE, "bytes=0-15")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers().get(header::CONTENT_RANGE).unwrap(),
+            &format!("bytes 0-15/{}", payload.len())
+        );
+        let slice = partial.bytes().await.unwrap();
+        assert_eq!(slice.len(), 16);
+        assert_eq!(&slice[..4], b"OggS");
     }
 }

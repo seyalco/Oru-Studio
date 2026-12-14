@@ -30,6 +30,7 @@ import {
 import {
   compileAndLoadViewer,
   initSecondaryViews,
+  loadOrCompileViewer,
   populateForms,
   refreshLanStatus,
   renderJournalView,
@@ -76,8 +77,11 @@ function switchMode(mode) {
     v.classList.toggle('active', v.id === `mode-${mode}`)
   );
   if (mode === 'journal') renderJournalView();
-  if (mode === 'media') renderMediaVault();
-  if (mode === 'viewer') compileAndLoadViewer();
+  if (mode === 'media') {
+    state.mediaVisibleCount = 60;
+    renderMediaVault();
+  }
+  if (mode === 'viewer') loadOrCompileViewer();
   if (mode === 'publish') refreshLanStatus();
 }
 
@@ -137,6 +141,9 @@ function setMobileChatOpen(open) {
 async function selectEntry(slug, opts = {}) {
   if (state.tmDirty && state.tmMsgId && state.entrySlug && state.entrySlug !== slug) {
     await saveTextMakerMessage({ reload: false });
+  }
+  if (state.entrySlug !== slug) {
+    state.streamVisibleCount = 60;
   }
   state.entrySlug = slug;
   state.pinnedCycleIdx = 0;

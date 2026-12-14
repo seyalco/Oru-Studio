@@ -309,6 +309,16 @@ mod linux_webkit {
                     let f: unsafe extern "C" fn(*mut c_void, c_int) = std::mem::transmute(p);
                     f(settings, 1);
                 }
+                if let Some(p) = sym(webkit, "webkit_settings_set_enable_media") {
+                    let f: unsafe extern "C" fn(*mut c_void, c_int) = std::mem::transmute(p);
+                    f(settings, 1);
+                }
+                if let Some(p) =
+                    sym(webkit, "webkit_settings_set_media_playback_requires_user_gesture")
+                {
+                    let f: unsafe extern "C" fn(*mut c_void, c_int) = std::mem::transmute(p);
+                    f(settings, 0);
+                }
             }
 
             // Grant WebKitUserMediaPermissionRequest automatically for localhost Oru Studio voice memos

@@ -340,10 +340,15 @@ pub fn mime_for_path(path: &str) -> &'static str {
         "ttf" => "font/ttf",
         "otf" => "font/otf",
         "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",
         "opus" => "audio/opus",
-        "ogg" => "audio/ogg",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
         "m4a" => "audio/mp4",
         "vtt" => "text/vtt; charset=utf-8",
         "wasm" => "application/wasm",
@@ -352,6 +357,47 @@ pub fn mime_for_path(path: &str) -> &'static str {
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
+}
+
+/// Sniffs common audio/video/image MIME types from leading magic bytes when a
+/// filename lacks an extension (e.g. imported Telegram attachments).
+pub fn sniff_media_mime(prefix: &[u8]) -> Option<&'static str> {
+    if prefix.len() >= 4 && &prefix[..4] == b"OggS" {
+        return Some("audio/ogg");
+    }
+    if prefix.len() >= 12 && &prefix[..4] == b"RIFF" && &prefix[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if prefix.len() >= 12 && &prefix[..4] == b"RIFF" && &prefix[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if prefix.len() >= 4 && &prefix[..4] == b"fLaC" {
+        return Some("audio/flac");
+    }
+    if (prefix.len() >= 3 && &prefix[..3] == b"ID3")
+        || (prefix.len() >= 2 && prefix[0] == 0xFF && (prefix[1] & 0xE0) == 0xE0)
+    {
+        return Some("audio/mpeg");
+    }
+    if prefix.len() >= 8 && &prefix[4..8] == b"ftyp" {
+        return Some("video/mp4");
+    }
+    if prefix.len() >= 4 && prefix[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        return Some("video/webm");
+    }
+    if prefix.len() >= 8 && prefix[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if prefix.len() >= 3 && prefix[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some("image/jpeg");
+    }
+    if prefix.len() >= 6 && (&prefix[..6] == b"GIF87a" || &prefix[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if prefix.len() >= 4 && &prefix[..4] == b"%PDF" {
+        return Some("application/pdf");
+    }
+    None
 }
 
 #[cfg(test)]

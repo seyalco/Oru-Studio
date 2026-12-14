@@ -69,6 +69,7 @@ export function initSecondaryViews(cbs) {
   document.querySelectorAll('#mediaFilterBar .cat-pill').forEach((p) => {
     p.addEventListener('click', () => {
       state.mediaFilter = p.dataset.mcat;
+      state.mediaVisibleCount = 60;
       document.querySelectorAll('#mediaFilterBar .cat-pill').forEach((x) => x.classList.toggle('active', x === p));
       renderMediaVault();
     });
@@ -508,17 +509,21 @@ export function renderMediaVault() {
     return;
   }
 
-  for (const m of items) {
+  const limit = Math.max(60, state.mediaVisibleCount || 60);
+  const visible = items.slice(0, limit);
+  const frag = document.createDocumentFragment();
+
+  for (const m of visible) {
     const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(m.filename)}`;
     const card = document.createElement('div');
     card.className = 'vault-card';
     let thumb = `<div class="vault-thumb">📎</div>`;
     if (m.kind === 'image') {
-      thumb = `<div class="vault-thumb"><img src="${src}" alt="${escapeHtml(m.filename)}" loading="lazy" /></div>`;
+      thumb = `<div class="vault-thumb"><img src="${src}" alt="${escapeHtml(m.filename)}" loading="lazy" decoding="async" /></div>`;
     } else if (m.kind === 'audio') {
-      thumb = `<div class="vault-thumb" style="flex-direction:column;padding:0.6rem;gap:0.4rem;"><span>🎙️</span><audio controls src="${src}" style="width:100%;height:32px;"></audio></div>`;
+      thumb = `<div class="vault-thumb" style="flex-direction:column;padding:0.6rem;gap:0.4rem;"><span>🎙️</span><audio controls preload="none" src="${src}" style="width:100%;height:32px;"></audio></div>`;
     } else if (m.kind === 'video') {
-      thumb = `<div class="vault-thumb"><video controls src="${src}" style="width:100%;height:100%;"></video></div>`;
+      thumb = `<div class="vault-thumb"><video controls preload="none" playsinline src="${src}" style="width:100%;height:100%;"></video></div>`;
     }
     card.innerHTML = `
       ${thumb}
@@ -532,17 +537,34 @@ export function renderMediaVault() {
     `;
     const img = card.querySelector('img');
     if (img) img.addEventListener('click', () => openLightbox(src));
-    grid.appendChild(card);
+    frag.appendChild(card);
   }
+
+  if (items.length > visible.length) {
+    const moreWrap = document.createElement('div');
+    moreWrap.style.cssText = 'grid-column:1 / -1;display:flex;justify-content:center;padding:0.75rem 0;';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'ghost-btn';
+    moreBtn.textContent = `Load more media (${items.length - visible.length} remaining)`;
+    moreBtn.addEventListener('click', () => {
+      state.mediaVisibleCount = limit + 60;
+      renderMediaVault();
+    });
+    moreWrap.appendChild(moreBtn);
+    frag.appendChild(moreWrap);
+  }
+  grid.appendChild(frag);
 }
 
-// BUILT-IN .ORU VIEWER
-export async function compileAndLoadViewer() {
-  if (!state.book) return;
-  const slug = state.book.meta.slug;
-  const res = await api(`/api/books/${encodeURIComponent(slug)}/build-viewer`, { method: 'POST' });
+function applyViewerMetadata(res) {
   state.viewerManifest = res.manifest;
-  document.getElementById('viewerHashInfo').textContent = `${(res.size_bytes / 1024).toFixed(1)} KB · sha256:${res.sha256.slice(0, 12)}`;
+  const sizeLabel = res.size_bytes >= 1024 * 1024
+    ? `${(res.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+    : `${(res.size_bytes / 1024).toFixed(1)} KB`;
+  document.getElementById('viewerHashInfo').textContent = res.sha256
+    ? `${sizeLabel} · sha256:${res.sha256.slice(0, 12)}`
+    : `${sizeLabel} · cached .oru`;
 
   const locSel = document.getElementById('viewerLocaleSelect');
   const locs = Object.entries(res.manifest.locales || {});
@@ -565,6 +587,41 @@ export async function compileAndLoadViewer() {
   }
 
   loadViewerPath(res.entry);
+}
+
+// BUILT-IN .ORU VIEWER — opens an already-compiled .oru instantaneously; only rebuilds on demand.
+export async function loadOrCompileViewer() {
+  if (!state.book) return;
+  const slug = state.book.meta.slug;
+  if (state.book.has_built_oru) {
+    try {
+      const info = await api(`/api/viewer/${encodeURIComponent(slug)}/info`);
+      applyViewerMetadata(info);
+      return;
+    } catch {
+      // Fall through to build if the cached .oru was removed or corrupted.
+    }
+  }
+  await compileAndLoadViewer();
+}
+
+export async function compileAndLoadViewer() {
+  if (!state.book) return;
+  const slug = state.book.meta.slug;
+  const hashEl = document.getElementById('viewerHashInfo');
+  const btn = document.getElementById('rebuildViewerBtn');
+  if (hashEl) hashEl.textContent = 'Compiling .oru archive…';
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/books/${encodeURIComponent(slug)}/build-viewer`, { method: 'POST' });
+    state.book.has_built_oru = true;
+    applyViewerMetadata(res);
+  } catch (err) {
+    if (hashEl) hashEl.textContent = `Build failed: ${err.message}`;
+    showToast(`Compile failed: ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function loadViewerPath(archivePath) {

@@ -3,8 +3,8 @@ plugins {
 }
 
 // Passed in by CI (or locally with -PversionName=… / -PversionCode=…).
-val buildVersionName = (project.findProperty("versionName") as String?) ?: "0.2.1"
-val buildVersionCode = ((project.findProperty("versionCode") as String?) ?: "201").toInt()
+val buildVersionName = (project.findProperty("versionName") as String?) ?: "0.2.2"
+val buildVersionCode = ((project.findProperty("versionCode") as String?) ?: "202").toInt()
 
 android {
     namespace = "net.seyalcraft.orustudio"

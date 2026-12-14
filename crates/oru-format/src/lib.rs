@@ -8,8 +8,8 @@ pub mod manifest;
 pub mod sync;
 
 pub use archive::{
-    mime_for_path, parse_http_range_header, CompressionClass, EntryMeta, EntryPayload, OruArchive,
-    RangeSlice, DEFAULT_MAX_DEFLATE_BYTES,
+    mime_for_path, parse_http_range_header, sniff_media_mime, CompressionClass, EntryMeta,
+    EntryPayload, OruArchive, RangeSlice, DEFAULT_MAX_DEFLATE_BYTES,
 };
 pub use csp::{build_book_csp, inject_guest_bridge_html, is_valid_https_origin};
 pub use feed::{FeedAuthor, FeedItem, OruFeed, ORU_FEED_VERSION};

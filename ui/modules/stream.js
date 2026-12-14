@@ -380,8 +380,22 @@ export function updatePinnedBanner(entry) {
   document.getElementById('pinnedBannerCount').textContent = pinned.length > 1 ? `${idx + 1} / ${pinned.length}` : 'Jump';
 }
 
-export function scrollToMessage(msgId) {
-  const el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
+const STREAM_PAGE_SIZE = 60;
+let activeVoiceAudio = null;
+
+export async function scrollToMessage(msgId) {
+  let el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
+  if (!el) {
+    const entry = getActiveEntry();
+    const msgs = entry?.messages || [];
+    const idx = msgs.findIndex((m) => m.id === msgId);
+    if (idx !== -1) {
+      // Expand the windowed stream just enough to include the requested historical note.
+      state.streamVisibleCount = Math.max(state.streamVisibleCount, msgs.length - idx + 10);
+      await renderMessageStream(entry, { preserveScroll: true });
+      el = document.querySelector(`#messageStream .bubble[data-msg-id="${CSS.escape(msgId)}"]`);
+    }
+  }
   if (!el) return;
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   el.classList.add('flash-highlight');
@@ -392,8 +406,9 @@ function buildVoicePlayer(src, name, durationMs) {
   const wrap = document.createElement('div');
   wrap.className = 'voice-card';
   const audio = document.createElement('audio');
-  audio.preload = 'metadata';
-  audio.src = src;
+  // Never preload hundreds of voice memos on topic open — attach src lazily on first Play!
+  audio.preload = 'none';
+  let srcAttached = false;
 
   // Deterministic pseudo-waveform heights seeded from filename
   let seed = 0;
@@ -424,23 +439,59 @@ function buildVoicePlayer(src, name, durationMs) {
   const speeds = [1, 1.25, 1.5, 2];
   let speedIdx = 0;
 
+  const ensureSrc = () => {
+    if (!srcAttached) {
+      audio.src = src;
+      srcAttached = true;
+    }
+  };
+
   playBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (audio.paused) {
-      document.querySelectorAll('audio').forEach((a) => { if (a !== audio) a.pause(); });
-      audio.play().catch(() => {});
+      if (activeVoiceAudio && activeVoiceAudio !== audio) {
+        activeVoiceAudio.pause();
+      }
+      activeVoiceAudio = audio;
+      ensureSrc();
+      playBtn.textContent = '⏳';
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err) => {
+          playBtn.textContent = '▶';
+          console.error('Oru Studio: audio play failed', src, err);
+          showToast(`Could not play audio (${err?.message || 'unsupported format'})`);
+          audio.controls = true;
+          audio.style.width = '100%';
+          audio.style.marginTop = '0.35rem';
+        });
+      }
     } else {
       audio.pause();
     }
   });
-  audio.addEventListener('play', () => { playBtn.textContent = '⏸'; });
+  audio.addEventListener('playing', () => { playBtn.textContent = '⏸'; });
+  audio.addEventListener('play', () => {
+    if (audio.readyState >= 2) playBtn.textContent = '⏸';
+  });
+  audio.addEventListener('waiting', () => { if (!audio.paused) playBtn.textContent = '⏳'; });
   audio.addEventListener('pause', () => { playBtn.textContent = '▶'; });
   audio.addEventListener('ended', () => {
     playBtn.textContent = '▶';
+    if (activeVoiceAudio === audio) activeVoiceAudio = null;
     barSpans.forEach((s) => s.classList.remove('played'));
   });
+  audio.addEventListener('error', () => {
+    playBtn.textContent = '▶';
+    const code = audio.error?.code;
+    console.error('Oru Studio: audio element error', code, src);
+    showToast(`Audio load error${code ? ` (code ${code})` : ''} — try native controls`);
+    audio.controls = true;
+    audio.style.width = '100%';
+    audio.style.marginTop = '0.35rem';
+  });
   audio.addEventListener('loadedmetadata', () => {
-    if (Number.isFinite(audio.duration)) {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
       timeEl.textContent = `${formatDuration(audio.duration)} · ${name}`;
     }
   });
@@ -453,6 +504,7 @@ function buildVoicePlayer(src, name, durationMs) {
   });
   waveEl.addEventListener('click', (ev) => {
     ev.stopPropagation();
+    ensureSrc();
     if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const rect = waveEl.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
@@ -473,7 +525,7 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
   const filename = mediaUrl.replace(/^media\//, '');
   const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
   const label = mediaName || filename;
-  if (kind === 'voice' || /\.(opus|mp3|m4a|ogg|wav)$/i.test(filename)) {
+  if (kind === 'voice' || /\.(opus|mp3|m4a|ogg|oga|wav|flac|aac)$/i.test(filename)) {
     return buildVoicePlayer(src, label, durationMs);
   }
   if (kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(filename)) {
@@ -482,16 +534,19 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
     img.src = src;
     img.alt = label;
     img.loading = 'lazy';
+    img.decoding = 'async';
     img.addEventListener('click', (ev) => {
       ev.stopPropagation();
       openLightbox(src);
     });
     return img;
   }
-  if (kind === 'video' || /\.(mp4|webm|mkv)$/i.test(filename)) {
+  if (kind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(filename)) {
     const vid = document.createElement('video');
     vid.className = 'bubble-media-video';
     vid.controls = true;
+    vid.preload = 'none';
+    vid.playsInline = true;
     vid.src = src;
     return vid;
   }
@@ -507,10 +562,22 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
 export async function renderMessageStream(entry, opts = {}) {
   const stream = document.getElementById('messageStream');
   const prevScroll = stream.scrollTop;
+  const prevHeight = stream.scrollHeight;
   const bookSlug = state.book.meta.slug;
-  const msgs = entry.messages || [];
+  const allMsgs = entry.messages || [];
 
   updatePinnedBanner(entry);
+
+  if (!allMsgs.length) {
+    stream.innerHTML = `<div class="empty-center"><div style="font-size:2rem;">${escapeHtml(entry.icon || '📓')}</div><p class="muted">No notes in <strong>${escapeHtml(entry.title)}</strong> yet. Type below, paste an image, or click 🎙️ to record a captioned voice memo.</p></div>`;
+    return;
+  }
+
+  // Windowed rendering: render the latest `streamVisibleCount` notes first so topics with
+  // 500–1,000+ notes and hundreds of voice/video attachments open instantaneously.
+  const limit = Math.max(STREAM_PAGE_SIZE, state.streamVisibleCount || STREAM_PAGE_SIZE);
+  const startIdx = Math.max(0, allMsgs.length - limit);
+  const msgs = allMsgs.slice(startIdx);
 
   let renderedMap = {};
   if (msgs.length) {
@@ -525,19 +592,40 @@ export async function renderMessageStream(entry, opts = {}) {
     }
   }
 
-  stream.innerHTML = '';
-  if (!msgs.length) {
-    stream.innerHTML = `<div class="empty-center"><div style="font-size:2rem;">${escapeHtml(entry.icon || '📓')}</div><p class="muted">No notes in <strong>${escapeHtml(entry.title)}</strong> yet. Type below, paste an image, or click 🎙️ to record a captioned voice memo.</p></div>`;
-    return;
+  const frag = document.createDocumentFragment();
+  if (startIdx > 0) {
+    const loadBar = document.createElement('div');
+    loadBar.style.cssText = 'display:flex;justify-content:center;gap:0.5rem;padding:0.5rem 0 0.75rem;';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'ghost-btn compact-btn';
+    moreBtn.textContent = `⬆ Load older notes (${startIdx} more)`;
+    moreBtn.addEventListener('click', () => {
+      state.streamVisibleCount = limit + STREAM_PAGE_SIZE;
+      renderMessageStream(entry, { anchorBottom: true });
+    });
+    loadBar.appendChild(moreBtn);
+    if (startIdx <= 240) {
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'ghost-btn compact-btn';
+      allBtn.textContent = `Show all (${allMsgs.length})`;
+      allBtn.addEventListener('click', () => {
+        state.streamVisibleCount = allMsgs.length;
+        renderMessageStream(entry, { anchorBottom: true });
+      });
+      loadBar.appendChild(allBtn);
+    }
+    frag.appendChild(loadBar);
   }
 
-  const msgById = new Map(msgs.map((m) => [m.id, m]));
+  const msgById = new Map(allMsgs.map((m) => [m.id, m]));
   const nowMs = Date.now();
-  const upcomingCount = msgs.filter((m) => isUpcoming(m, nowMs)).length;
+  const upcomingCount = allMsgs.filter((m) => isUpcoming(m, nowMs)).length;
   let lastDate = '';
   let upcomingHeaderShown = false;
 
-  if (upcomingCount) stream.appendChild(buildUpcomingJumpBar(upcomingCount));
+  if (upcomingCount) frag.appendChild(buildUpcomingJumpBar(upcomingCount));
 
   for (const msg of msgs) {
     const upcoming = isUpcoming(msg, nowMs);
@@ -548,13 +636,13 @@ export async function renderMessageStream(entry, opts = {}) {
 
     if (upcoming && !upcomingHeaderShown) {
       upcomingHeaderShown = true;
-      stream.appendChild(buildUpcomingDivider(dayKey));
+      frag.appendChild(buildUpcomingDivider(dayKey));
       lastDate = dayKey; // the section header already names this day
     } else if (dayKey && dayKey !== lastDate) {
       const div = document.createElement('div');
       div.className = 'date-divider';
       div.innerHTML = `<span>${escapeHtml(formatDateHeading(dayKey))}</span>`;
-      stream.appendChild(div);
+      frag.appendChild(div);
       lastDate = dayKey;
     }
 
@@ -728,10 +816,17 @@ export async function renderMessageStream(entry, opts = {}) {
       ]);
     });
 
-    stream.appendChild(el);
+    frag.appendChild(el);
   }
 
-  stream.scrollTop = opts.preserveScroll ? prevScroll : stream.scrollHeight;
+  stream.innerHTML = '';
+  stream.appendChild(frag);
+
+  if (opts.anchorBottom) {
+    stream.scrollTop = prevScroll + (stream.scrollHeight - prevHeight);
+  } else {
+    stream.scrollTop = opts.preserveScroll ? prevScroll : stream.scrollHeight;
+  }
 }
 
 async function deleteMessageWithUndo(entry, msg) {

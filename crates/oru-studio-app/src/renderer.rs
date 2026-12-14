@@ -330,16 +330,29 @@ fn render_single_media(kind: &str, url: &str, name: Option<&str>, to_root: &str)
         .unwrap_or_default();
 
     match ext.as_str() {
-        "opus" | "mp3" | "m4a" | "ogg" | "wav" | "webm" if kind == "voice" => format!(
-            "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
+        "opus" | "mp3" | "m4a" | "ogg" | "oga" | "wav" | "flac" | "aac" | "webm"
+            if kind == "voice" =>
+        {
+            format!(
+                "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"none\" src=\"{resolved}\"></audio></div>"
+            )
+        }
+        "opus" | "mp3" | "m4a" | "ogg" | "oga" | "wav" | "flac" | "aac" => format!(
+            "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"none\" src=\"{resolved}\"></audio></div>"
         ),
-        "opus" | "mp3" | "m4a" | "ogg" | "wav" => format!(
-            "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"metadata\" src=\"{resolved}\"></audio></div>"
-        ),
-        "mp4" | "webm" | "mkv" => format!(
-            "<figure class=\"media-box\"><video controls preload=\"metadata\" src=\"{resolved}\"></video><figcaption>{label}</figcaption></figure>"
+        "mp4" | "mov" | "webm" | "mkv" => format!(
+            "<figure class=\"media-box\"><video controls preload=\"none\" src=\"{resolved}\"></video><figcaption>{label}</figcaption></figure>"
         ),
         "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" | "svg" => format!(
+            "<figure class=\"media-box\"><img class=\"oru-zoomable\" src=\"{resolved}\" alt=\"{label}\" loading=\"lazy\"/><figcaption>{label}</figcaption></figure>"
+        ),
+        _ if kind == "voice" => format!(
+            "<div class=\"voice-bubble\"><div class=\"voice-top\"><span class=\"voice-label\">🎙️ {label}</span><button type=\"button\" class=\"voice-speed-btn\">1x</button></div><audio controls preload=\"none\" src=\"{resolved}\"></audio></div>"
+        ),
+        _ if kind == "video" => format!(
+            "<figure class=\"media-box\"><video controls preload=\"none\" src=\"{resolved}\"></video><figcaption>{label}</figcaption></figure>"
+        ),
+        _ if kind == "image" => format!(
             "<figure class=\"media-box\"><img class=\"oru-zoomable\" src=\"{resolved}\" alt=\"{label}\" loading=\"lazy\"/><figcaption>{label}</figcaption></figure>"
         ),
         _ => format!(

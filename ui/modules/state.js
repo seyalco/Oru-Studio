@@ -351,8 +351,11 @@ export const state = {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   })(),
   journalFilter: 'day', // 'day' | 'upcoming'
-  // Media vault filter
+  // Media vault filter & pagination
   mediaFilter: 'all',
+  mediaVisibleCount: 60,
+  // Windowed topic stream pagination (keeps 1,000+ note topics instant)
+  streamVisibleCount: 60,
   // Move message modal target
   moveMsgId: null,
   // Viewer manifest

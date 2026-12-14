@@ -154,35 +154,46 @@ export function renderInspector() {
 
   if (tab === 'voice') {
     const voices = allAtts.filter(
-      (a) => a.kind === 'voice' || /\.(opus|mp3|m4a|ogg|wav)$/i.test(a.url)
+      (a) => a.kind === 'voice' || /\.(opus|mp3|m4a|ogg|oga|wav|flac|aac)$/i.test(a.url)
     );
     if (!voices.length) {
       body.innerHTML = '<div class="muted">No voice memos recorded in this topic yet.</div>';
       return;
     }
-    voices.forEach((v, idx) => {
-      const filename = v.url.replace(/^media\//, '');
-      const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
-      const card = document.createElement('div');
-      card.className = 'insp-item';
-      card.style.cursor = 'default';
-      card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong>🎙️ ${escapeHtml(v.name)}</strong>
-          <button type="button" class="tiny-btn">Jump</button>
-        </div>
-        ${v.msg.body ? `<span class="sub">${escapeHtml(v.msg.body.slice(0, 95))}</span>` : ''}
-        <audio controls preload="metadata" src="${src}" style="width:100%;height:32px;margin-top:0.25rem;"></audio>
-      `;
-      card.querySelector('button').addEventListener('click', () => callbacks.scrollToMessage(v.msg.id));
-      // Sequential playlist playback!
-      const audio = card.querySelector('audio');
-      audio.addEventListener('ended', () => {
-        const nextAudio = body.querySelectorAll('audio')[idx + 1];
-        if (nextAudio) nextAudio.play().catch(() => {});
+    const renderVoices = (limit) => {
+      body.innerHTML = '';
+      voices.slice(0, limit).forEach((v, idx) => {
+        const filename = v.url.replace(/^media\//, '');
+        const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
+        const card = document.createElement('div');
+        card.className = 'insp-item';
+        card.style.cursor = 'default';
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>🎙️ ${escapeHtml(v.name)}</strong>
+            <button type="button" class="tiny-btn">Jump</button>
+          </div>
+          ${v.msg.body ? `<span class="sub">${escapeHtml(v.msg.body.slice(0, 95))}</span>` : ''}
+          <audio controls preload="none" src="${src}" style="width:100%;height:32px;margin-top:0.25rem;"></audio>
+        `;
+        card.querySelector('button').addEventListener('click', () => callbacks.scrollToMessage(v.msg.id));
+        const audio = card.querySelector('audio');
+        audio.addEventListener('ended', () => {
+          const nextAudio = body.querySelectorAll('audio')[idx + 1];
+          if (nextAudio) nextAudio.play().catch(() => {});
+        });
+        body.appendChild(card);
       });
-      body.appendChild(card);
-    });
+      if (voices.length > limit) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'ghost-btn compact-btn';
+        more.textContent = `Show more (${voices.length - limit} remaining)`;
+        more.addEventListener('click', () => renderVoices(limit + 50));
+        body.appendChild(more);
+      }
+    };
+    renderVoices(50);
     return;
   }
 
@@ -191,7 +202,7 @@ export function renderInspector() {
       (a) => a.kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(a.url)
     );
     const vids = allAtts.filter(
-      (a) => a.kind === 'video' || /\.(mp4|webm|mkv)$/i.test(a.url)
+      (a) => a.kind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(a.url)
     );
     if (!imgs.length && !vids.length) {
       body.innerHTML = '<div class="muted">No photos or videos in this topic yet.</div>';
@@ -200,23 +211,23 @@ export function renderInspector() {
     if (imgs.length) {
       const grid = document.createElement('div');
       grid.className = 'insp-media-grid';
-      for (const im of imgs) {
+      for (const im of imgs.slice(0, 80)) {
         const filename = im.url.replace(/^media\//, '');
         const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
         const tile = document.createElement('div');
         tile.className = 'insp-media-tile';
-        tile.innerHTML = `<img src="${src}" alt="${escapeHtml(im.name)}" loading="lazy" />`;
+        tile.innerHTML = `<img src="${src}" alt="${escapeHtml(im.name)}" loading="lazy" decoding="async" />`;
         tile.addEventListener('click', () => openLightbox(src));
         grid.appendChild(tile);
       }
       body.appendChild(grid);
     }
-    for (const v of vids) {
+    for (const v of vids.slice(0, 30)) {
       const filename = v.url.replace(/^media\//, '');
       const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
       const card = document.createElement('div');
       card.className = 'insp-item';
-      card.innerHTML = `<strong>🎬 ${escapeHtml(v.name)}</strong><video controls src="${src}" style="width:100%;border-radius:0.45rem;margin-top:0.3rem;"></video>`;
+      card.innerHTML = `<strong>🎬 ${escapeHtml(v.name)}</strong><video controls preload="none" playsinline src="${src}" style="width:100%;border-radius:0.45rem;margin-top:0.3rem;"></video>`;
       body.appendChild(card);
     }
     return;
