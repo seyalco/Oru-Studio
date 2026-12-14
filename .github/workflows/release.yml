@@ -190,37 +190,44 @@ jobs:
           set -euo pipefail
           NDK="$(ls -d "$ANDROID_HOME/ndk"/* | sort -V | tail -1)"
           PREBUILT="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          echo "ANDROID_NDK_PREBUILT=$PREBUILT" >> "$GITHUB_ENV"
           mkdir -p .cargo
           cat > .cargo/config.toml <<TOML
           [target.aarch64-linux-android]
           linker = "$PREBUILT/bin/aarch64-linux-android26-clang"
+          rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
           TOML
           cat .cargo/config.toml
           "$PREBUILT/bin/aarch64-linux-android26-clang" --version
-      - name: Build the embedded runtime for Android
-        run: cargo build --release --target aarch64-linux-android --bin oru-studio
-      - name: Stage the runtime into the APK assets
+      - name: Build the embedded JNI runtime for Android
+        run: cargo build --release --target aarch64-linux-android --lib
+      - name: Stage liboru_studio.so into jniLibs
         run: |
           set -euo pipefail
-          test -x target/aarch64-linux-android/release/oru-studio
-          # git cannot track an empty directory, so assets/ only exists here.
-          mkdir -p android/app/src/main/assets
-          cp target/aarch64-linux-android/release/oru-studio android/app/src/main/assets/oru-studio
-          ls -la android/app/src/main/assets/
+          LIB="target/aarch64-linux-android/release/liboru_studio.so"
+          test -f "$LIB"
+          if [ -x "$ANDROID_NDK_PREBUILT/bin/llvm-strip" ]; then
+            "$ANDROID_NDK_PREBUILT/bin/llvm-strip" --strip-unneeded "$LIB"
+          fi
+          rm -rf android/app/src/main/assets/oru-studio
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp "$LIB" android/app/src/main/jniLibs/arm64-v8a/liboru_studio.so
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
       - name: Build the signed APK
         run: |
           gradle --no-daemon -p android \
             -PversionName="$ORU_VERSION" \
             -PversionCode="$ORU_VERSION_CODE" \
             assembleRelease
-      - name: Collect the APK
+      - name: Collect and verify the APK
         run: |
           set -euo pipefail
           mkdir -p dist-release
           APK="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/liboru_studio.so'
           cp "$APK" "dist-release/oru-studio-${ORU_VERSION}-android-arm64.apk"
-          ls -la dist-release/
+          ls -lh dist-release/
       - uses: actions/upload-artifact@v4
         with:
           name: release-android

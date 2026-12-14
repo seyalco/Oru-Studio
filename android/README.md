@@ -1,32 +1,38 @@
 # Oru Studio for Android
 
-An installable build of Oru Studio that runs the **same** Rust runtime and the
-**same** HTML/CSS/JS interface as the desktop app — no separate mobile codebase
-and no cloud account.
+An installable, offline-first Android build of Oru Studio that runs the **same**
+Rust runtime in-process via JNI (`liboru_studio.so`) and renders the **same**
+HTML/CSS/JS interface as the desktop app — no separate mobile codebase and no
+cloud account.
 
 ```
-app/src/main/assets/oru-studio   <- the Cargo-built runtime, staged by CI (not committed)
+app/src/main/jniLibs/arm64-v8a/liboru_studio.so  <- Cargo cdylib staged by CI (not committed)
 app/src/main/java/.../MainActivity.java
-oru-studio.keystore              <- self-signed signing key (see below)
+oru-studio.keystore                              <- self-signed signing key (see below)
 ```
 
 ## How it works
 
-`MainActivity` copies the runtime out of `assets/` into `filesDir` (via
-`rename(2)`, so an upgrade never hits `ETXTBSY`), starts it with
-`--no-browser --port 3365 --workspace filesDir/workspace`, reads the URL it
-announces on stdout, and loads it in a full-screen `WebView`. The workspace
-lives on the device, so the app keeps working offline; **Device Sync (LAN)** in
-the Publish view pulls or pushes only the files whose hash actually differs.
+`MainActivity` loads `liboru_studio.so` in-process via `System.loadLibrary("oru_studio")`,
+points `ORU_WORKSPACE_DIR` at `filesDir/workspace`, calls `nativeStartServer(3365)` to
+start the embedded Axum loopback server on a background Tokio runtime, and renders it
+in a full-screen `WebView`. Running in-process via JNI complies cleanly with Android 10+
+SELinux W^X restrictions (which block executing binaries from `filesDir`), avoids
+Android 12+ Phantom Process Killer issues, and boots in milliseconds.
+
+The workspace lives on the device, so the app works completely offline; **Device Sync (LAN)**
+in the Publish view pulls or pushes only the files whose hash actually differs.
 
 ## Building
 
 CI builds it in the `android-apk` job of `.github/workflows/release.yml`:
 
 ```bash
-cargo build --release --target aarch64-linux-android --bin oru-studio
-cp target/aarch64-linux-android/release/oru-studio android/app/src/main/assets/oru-studio
-gradle -p android -PversionName=0.1.0 -PversionCode=100 assembleRelease
+cargo build --release --target aarch64-linux-android --lib
+mkdir -p android/app/src/main/jniLibs/arm64-v8a
+cp target/aarch64-linux-android/release/liboru_studio.so \
+   android/app/src/main/jniLibs/arm64-v8a/liboru_studio.so
+gradle -p android -PversionName=0.2.1 -PversionCode=201 assembleRelease
 ```
 
 ## Signing

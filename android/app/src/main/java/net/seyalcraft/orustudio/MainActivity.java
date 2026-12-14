@@ -6,65 +6,215 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
+import android.system.Os;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
+import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
- * Android shell for Oru Studio.
+ * Standalone Android shell for Oru Studio.
  *
- * <p>Extracts the Rust runtime out of {@code assets/}, boots it as a loopback-only HTTP
- * server with its own workspace under {@code filesDir/workspace}, and renders the exact
- * same HTML/CSS/JS the desktop app serves — so phone and desktop share one codebase,
- * one {@code .oru} format, and one LAN sync protocol.
+ * <p>Loads the Rust runtime in-process via JNI ({@code liboru_studio.so} in {@code jniLibs/})
+ * instead of executing a subprocess from {@code filesDir} — complying fully with Android 10+
+ * SELinux W^X and Android 12+ Phantom Process Killer rules while sharing the exact same
+ * codebase, {@code .oru} archive format, and incremental LAN sync protocol as desktop.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "OruStudio";
     private static final int PORT = 3365;
     private static final int REQ_PERMISSIONS = 41;
     private static final int REQ_FILE_PICKER = 42;
-    private static final long STARTUP_TIMEOUT_MS = 20_000L;
+    private static final int BG_DARK = Color.parseColor("#0B0F19");
+    private static final int FG_PRIMARY = Color.parseColor("#EDF2F7");
+    private static final int FG_MUTED = Color.parseColor("#8B9BB4");
+    private static final int ACCENT = Color.parseColor("#6366F1");
 
-    /** Matches "running at <url>" and "already running at <url>" alike. */
-    private static final Pattern SERVER_URL = Pattern.compile("\\bat (http://\\S+)");
+    private static volatile boolean nativeLoaded;
+    private static volatile String nativeLoadError;
 
-    private Process server;
+    static {
+        try {
+            System.loadLibrary("oru_studio");
+            nativeLoaded = true;
+        } catch (Throwable t) {
+            nativeLoaded = false;
+            nativeLoadError = t.getClass().getSimpleName() + ": " + t.getMessage();
+            Log.e(TAG, "Failed to load liboru_studio.so", t);
+        }
+    }
+
+    private static native int nativeStartServer(int preferredPort);
+
+    private static native void nativeStopServer();
+
+    private FrameLayout rootLayout;
     private WebView web;
+    private LinearLayout splashOverlay;
+    private ProgressBar splashSpinner;
+    private TextView splashStatus;
+    private Button retryButton;
+
     private ValueCallback<Uri[]> fileChooser;
-    private volatile boolean loaded;
+    private volatile String activeUrl;
+    private volatile boolean pageReady;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureSystemBars();
         requestNeededPermissions();
 
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(BG_DARK);
+
         web = new WebView(this);
-        setContentView(web);
+        web.setBackgroundColor(BG_DARK);
+        rootLayout.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        splashOverlay = buildSplashOverlay();
+        rootLayout.addView(splashOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        setContentView(rootLayout);
         configureWebView(web);
-        startRuntime(web);
+        bootEmbeddedRuntime();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void configureSystemBars() {
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(BG_DARK);
+        window.setNavigationBarColor(BG_DARK);
+    }
+
+    private LinearLayout buildSplashOverlay() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(BG_DARK);
+        int pad = dp(32);
+        box.setPadding(pad, pad, pad, pad);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(72), dp(72));
+        iconLp.bottomMargin = dp(16);
+        box.addView(icon, iconLp);
+
+        TextView title = new TextView(this);
+        title.setText(R.string.app_name);
+        title.setTextColor(FG_PRIMARY);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        titleLp.bottomMargin = dp(10);
+        box.addView(title, titleLp);
+
+        splashSpinner = new ProgressBar(this);
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        spinLp.bottomMargin = dp(12);
+        box.addView(splashSpinner, spinLp);
+
+        splashStatus = new TextView(this);
+        splashStatus.setText("Starting your offline notebook…");
+        splashStatus.setTextColor(FG_MUTED);
+        splashStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        splashStatus.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusLp.bottomMargin = dp(18);
+        box.addView(splashStatus, statusLp);
+
+        retryButton = new Button(this);
+        retryButton.setText("Retry");
+        retryButton.setAllCaps(false);
+        retryButton.setTextColor(Color.WHITE);
+        retryButton.setBackgroundColor(ACCENT);
+        retryButton.setPadding(dp(24), dp(10), dp(24), dp(10));
+        retryButton.setVisibility(View.GONE);
+        retryButton.setOnClickListener(v -> bootEmbeddedRuntime());
+        box.addView(retryButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        return box;
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+
+    private void showLoadingState(String message) {
+        runOnUiThread(() -> {
+            if (splashOverlay == null) return;
+            splashOverlay.setVisibility(View.VISIBLE);
+            splashOverlay.setAlpha(1f);
+            splashSpinner.setVisibility(View.VISIBLE);
+            retryButton.setVisibility(View.GONE);
+            splashStatus.setText(message);
+        });
+    }
+
+    private void showErrorState(String message) {
+        runOnUiThread(() -> {
+            if (splashOverlay == null) return;
+            splashOverlay.setVisibility(View.VISIBLE);
+            splashOverlay.setAlpha(1f);
+            splashSpinner.setVisibility(View.GONE);
+            retryButton.setVisibility(View.VISIBLE);
+            splashStatus.setText(message);
+        });
+    }
+
+    private void hideSplash() {
+        runOnUiThread(() -> {
+            if (splashOverlay == null || splashOverlay.getVisibility() != View.VISIBLE) return;
+            splashOverlay.animate()
+                    .alpha(0f)
+                    .setDuration(180)
+                    .withEndAction(() -> {
+                        if (splashOverlay != null) splashOverlay.setVisibility(View.GONE);
+                    })
+                    .start();
+        });
     }
 
     /** Microphone for captioned voice memos; camera only if a QR scanner ever needs it. */
@@ -78,7 +228,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void configureWebView(WebView w) {
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true);
@@ -90,12 +240,11 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        // No mixed-content mode is set: this WebView only ever loads the
-        // loopback page, and every other host is handed to the system browser
-        // in shouldOverrideUrlLoading below.
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+
+        w.addJavascriptInterface(new AndroidBridge(), "OruAndroid");
 
         w.setWebViewClient(new WebViewClient() {
             @Override
@@ -104,17 +253,34 @@ public class MainActivity extends Activity {
                 String scheme = u.getScheme() == null ? "" : u.getScheme();
                 if (!"http".equals(scheme) && !"https".equals(scheme)) return false;
                 String host = u.getHost() == null ? "" : u.getHost();
-                // Anything served by our own runtime stays inside the WebView;
-                // other hosts (the desktop's LAN address) open the system browser
-                // only when they are not the ones we are already showing.
                 if (host.equals("127.0.0.1") || host.equals("localhost")) return false;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, u));
                 } catch (Exception ignored) {
-                    // No browser installed — keep it in the WebView instead.
                     return false;
                 }
                 return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (url != null && (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:"))) {
+                    pageReady = true;
+                    hideSplash();
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                super.onReceivedError(view, req, err);
+                if (req != null && req.isForMainFrame()) {
+                    String desc = err != null && err.getDescription() != null
+                            ? err.getDescription().toString()
+                            : "Unable to connect to embedded runtime";
+                    Log.e(TAG, "Main-frame WebView error: " + desc);
+                    showErrorState("Could not open Oru Studio workspace.\n" + desc);
+                }
             }
         });
 
@@ -156,75 +322,80 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Extracts the runtime, starts it, and loads whichever URL it reports. */
-    private void startRuntime(WebView w) {
+    /** Starts the in-process Rust runtime over JNI and loads it in the WebView. */
+    private void bootEmbeddedRuntime() {
+        pageReady = false;
+        showLoadingState("Starting your offline notebook…");
+
+        if (!nativeLoaded) {
+            showErrorState("Native Oru Studio engine is unavailable on this device.\n"
+                    + (nativeLoadError != null ? nativeLoadError : "liboru_studio.so not found"));
+            return;
+        }
+
         new Thread(() -> {
-            String fallback = "http://127.0.0.1:" + PORT + "/";
             try {
-                File bin = new File(getFilesDir(), "oru-studio");
                 File ws = new File(getFilesDir(), "workspace");
-                if (!ws.isDirectory() && !ws.mkdirs()) Log.w(TAG, "could not create workspace");
-                extractRuntime(bin);
-
-                ProcessBuilder pb = new ProcessBuilder(
-                        bin.getAbsolutePath(),
-                        "--no-browser",
-                        "--port", String.valueOf(PORT),
-                        "--workspace", ws.getAbsolutePath());
-                pb.redirectErrorStream(true);
-                server = pb.start();
-
-                BufferedReader r = new BufferedReader(
-                        new InputStreamReader(server.getInputStream(), StandardCharsets.UTF_8));
-                String line;
-                while ((line = r.readLine()) != null) {
-                    Log.i(TAG, line);
-                    if (loaded) continue;
-                    Matcher m = SERVER_URL.matcher(line);
-                    if (m.find()) {
-                        loaded = true;
-                        final String found = m.group(1);
-                        runOnUiThread(() -> w.loadUrl(found));
-                    }
+                if (!ws.isDirectory() && !ws.mkdirs()) {
+                    throw new IllegalStateException("Could not create workspace directory: " + ws);
                 }
-            } catch (Exception e) {
-                Log.e(TAG, "runtime failed to start", e);
-            }
-        }, "oru-runtime").start();
+                File errLog = new File(getCacheDir(), "startup-error.log");
+                if (errLog.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    errLog.delete();
+                }
 
-        // If stdout never yielded a URL (crash, missing asset…), still give the
-        // user a page rather than a blank screen.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (!loaded) {
-                loaded = true;
-                w.loadUrl("http://127.0.0.1:" + PORT + "/");
+                Os.setenv("ORU_WORKSPACE_DIR", ws.getAbsolutePath(), true);
+                Os.setenv("ORU_ERROR_LOG", errLog.getAbsolutePath(), true);
+
+                int boundPort = nativeStartServer(PORT);
+                if (boundPort <= 0) {
+                    String detail = readTextFile(errLog);
+                    if (detail.isEmpty()) detail = "nativeStartServer returned " + boundPort;
+                    showErrorState("Oru Studio could not start its local engine.\n" + detail);
+                    return;
+                }
+
+                final String url = "http://127.0.0.1:" + boundPort + "/";
+                activeUrl = url;
+                Log.i(TAG, "In-process Oru Studio ready at " + url);
+                runOnUiThread(() -> {
+                    if (web != null) web.loadUrl(url);
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed to start embedded runtime", t);
+                showErrorState("Startup failed:\n" + t.getMessage());
             }
-        }, STARTUP_TIMEOUT_MS);
+        }, "oru-runtime-boot").start();
     }
 
-    /**
-     * Copies the runtime out of the APK. Always rewriting guarantees an app update
-     * never leaves a stale binary behind, and {@code rename(2)} replaces the target
-     * atomically so we never hit {@code ETXTBSY} while an old instance is alive.
-     */
-    private void extractRuntime(File target) throws IOException {
-        File tmp = new File(getFilesDir(), "oru-studio.tmp");
-        try (InputStream in = getAssets().open("oru-studio");
-             OutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            out.flush();
+    private static String readTextFile(File f) {
+        if (f == null || !f.isFile()) return "";
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[4096];
+            int n = in.read(buf);
+            if (n <= 0) return "";
+            return new String(buf, 0, n, StandardCharsets.UTF_8).trim();
+        } catch (Exception ignored) {
+            return "";
         }
-        if (!tmp.renameTo(target)) {
-            //noinspection ResultOfMethodCallIgnored
-            target.delete();
-            if (!tmp.renameTo(target)) {
-                throw new IOException("cannot install the Oru Studio runtime");
-            }
+    }
+
+    private final class AndroidBridge {
+        @JavascriptInterface
+        public boolean isAndroid() {
+            return true;
         }
-        //noinspection ResultOfMethodCallIgnored
-        target.setExecutable(true, false);
+
+        @JavascriptInterface
+        public void closeApp() {
+            runOnUiThread(() -> {
+                if (nativeLoaded) {
+                    new Thread(MainActivity::nativeStopServer, "oru-runtime-stop").start();
+                }
+                finishAndRemoveTask();
+            });
+        }
     }
 
     @Override
@@ -254,8 +425,17 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+        if (web != null && pageReady) {
+            web.evaluateJavascript(
+                    "(function(){try{return window.__oruHandleAndroidBack?window.__oruHandleAndroidBack():'exit';}catch(e){return 'exit';}})()",
+                    value -> {
+                        if ("\"handled\"".equals(value)) return;
+                        if (web != null && web.canGoBack()) web.goBack();
+                        else MainActivity.super.onBackPressed();
+                    });
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -264,9 +444,8 @@ public class MainActivity extends Activity {
             web.destroy();
             web = null;
         }
-        if (server != null) {
-            server.destroy();
-            server = null;
+        if (isFinishing() && nativeLoaded) {
+            nativeStopServer();
         }
         super.onDestroy();
     }

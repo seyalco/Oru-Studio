@@ -129,6 +129,11 @@ async function reloadCurrentBook(opts = {}) {
   }
 }
 
+function setMobileChatOpen(open) {
+  const layout = document.querySelector('#mode-notebook .messenger-layout');
+  if (layout) layout.classList.toggle('mobile-chat-open', Boolean(open));
+}
+
 async function selectEntry(slug, opts = {}) {
   if (state.tmDirty && state.tmMsgId && state.entrySlug && state.entrySlug !== slug) {
     await saveTextMakerMessage({ reload: false });
@@ -137,6 +142,8 @@ async function selectEntry(slug, opts = {}) {
   state.pinnedCycleIdx = 0;
   const entry = getActiveEntry();
   if (!entry) return;
+
+  if (opts.openMobileChat) setMobileChatOpen(true);
 
   document.getElementById('chatEmpty').hidden = true;
   document.getElementById('chatActive').hidden = false;
@@ -161,7 +168,7 @@ async function jumpToTopic(slug, msgId = null) {
   switchMode('notebook');
   state.activeFolder = 'All';
   renderFolderTabs();
-  await selectEntry(slug);
+  await selectEntry(slug, { openMobileChat: true });
   if (msgId) {
     setTimeout(() => scrollToMessage(msgId), 40);
   }
@@ -257,9 +264,51 @@ async function quitStudio() {
   try {
     await fetch('/api/shutdown', { method: 'POST' });
   } catch {}
+  if (window.OruAndroid?.closeApp) {
+    window.OruAndroid.closeApp();
+    return;
+  }
   window.close();
   document.body.innerHTML =
     '<main style="padding:3rem;text-align:center;font-family:system-ui,sans-serif;"><h2>Oru Studio stopped cleanly.</h2><p>You can close this window or reopen Oru Studio anytime from your Applications menu.</p></main>';
 }
 
 document.getElementById('quitStudioBtn')?.addEventListener('click', quitStudio);
+document.getElementById('mobileBackToTopicsBtn')?.addEventListener('click', () => setMobileChatOpen(false));
+
+// Android hardware/gesture Back navigation: unwind overlays & mobile drill-down before exiting.
+window.__oruHandleAndroidBack = () => {
+  const lightbox = document.getElementById('lightboxOverlay');
+  if (lightbox && !lightbox.hidden) {
+    lightbox.hidden = true;
+    return 'handled';
+  }
+  const ctxMenu = document.getElementById('contextMenu');
+  if (ctxMenu && !ctxMenu.hidden) {
+    ctxMenu.hidden = true;
+    return 'handled';
+  }
+  const openModal = document.querySelector('.modal-backdrop:not([hidden])');
+  if (openModal) {
+    openModal.hidden = true;
+    return 'handled';
+  }
+  if (state.inspectorOpen) {
+    setInspectorOpen(false);
+    return 'handled';
+  }
+  if (state.editMode === 'textmaker') {
+    applyEditMode('instant');
+    return 'handled';
+  }
+  if (state.activeMode !== 'notebook') {
+    switchMode('notebook');
+    return 'handled';
+  }
+  const layout = document.querySelector('#mode-notebook .messenger-layout');
+  if (window.matchMedia('(max-width: 820px)').matches && layout?.classList.contains('mobile-chat-open')) {
+    setMobileChatOpen(false);
+    return 'handled';
+  }
+  return 'exit';
+};

@@ -287,7 +287,7 @@ export function renderTopicsSidebar() {
 
     card.addEventListener('click', (ev) => {
       if (ev.target.closest('.topic-menu-btn')) return;
-      callbacks.selectEntry(e.slug);
+      callbacks.selectEntry(e.slug, { openMobileChat: true });
     });
 
     const openMenu = (ev) => {

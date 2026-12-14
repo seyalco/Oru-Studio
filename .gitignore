@@ -7,6 +7,7 @@ dist-release/
 
 # Android runtime staged by CI (built from source, never committed)
 android/app/src/main/assets/oru-studio
+android/app/src/main/jniLibs/
 android/.gradle/
 android/app/build/
 android/build/

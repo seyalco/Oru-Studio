@@ -3,8 +3,8 @@ plugins {
 }
 
 // Passed in by CI (or locally with -PversionName=… / -PversionCode=…).
-val buildVersionName = (project.findProperty("versionName") as String?) ?: "0.2.0"
-val buildVersionCode = ((project.findProperty("versionCode") as String?) ?: "1").toInt()
+val buildVersionName = (project.findProperty("versionName") as String?) ?: "0.2.1"
+val buildVersionCode = ((project.findProperty("versionCode") as String?) ?: "201").toInt()
 
 android {
     namespace = "net.seyalcraft.orustudio"
@@ -18,6 +18,9 @@ android {
         targetSdk = 34
         versionName = buildVersionName
         versionCode = buildVersionCode
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
@@ -44,8 +47,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Lint must never gate a release build: the runtime binary is produced by
-    // Cargo and simply dropped into assets/, which lint cannot see.
+    // Lint must never gate a release build: the native JNI library is produced by
+    // Cargo and staged into jniLibs/arm64-v8a/liboru_studio.so by CI.
     lint {
         checkReleaseBuilds = false
         abortOnError = false
