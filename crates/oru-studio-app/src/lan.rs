@@ -90,6 +90,19 @@ impl LanAuthState {
         g.enabled && g.sessions.contains(session)
     }
 
+    /// Checks a pairing token without minting a session cookie.
+    ///
+    /// A device syncing from its own origin sends the token as `x-oru-pair`
+    /// instead: `SameSite=Lax` cookies are never attached to a cross-site
+    /// fetch, so the cookie path alone would make LAN sync impossible.
+    pub fn validate_pair_token(&self, token: &str) -> bool {
+        let g = self.inner.read().unwrap();
+        g.enabled
+            && g.pair_token
+                .as_deref()
+                .is_some_and(|expected| constant_time_eq(expected.as_bytes(), token.as_bytes()))
+    }
+
     pub fn status(&self) -> LanStatus {
         let g = self.inner.read().unwrap();
         let ip = detect_private_ipv4();

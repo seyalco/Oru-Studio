@@ -5,6 +5,12 @@ target/
 # Release staging (produced by .github/workflows/release.yml)
 dist-release/
 
+# Android runtime staged by CI (built from source, never committed)
+android/app/src/main/assets/oru-studio
+android/.gradle/
+android/app/build/
+android/build/
+
 # Node / Astro
 node_modules/
 dist/

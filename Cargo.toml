@@ -25,6 +25,9 @@ hex = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 walkdir = "2"
 regex = "1"
+# Only the encoder core is needed (QR -> module matrix); the default `image`
+# feature would drag a whole raster stack into the Android binary for nothing.
+qrcode = { version = "0.14", default-features = false }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 axum = "0.8"

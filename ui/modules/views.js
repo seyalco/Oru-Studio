@@ -3,6 +3,7 @@
 
 import {
   api,
+  arrayBufferToBase64,
   escapeHtml,
   formatBytes,
   effectiveAt,
@@ -185,6 +186,8 @@ export function initSecondaryViews(cbs) {
     navigator.clipboard?.writeText(document.getElementById('lanPairUrl').textContent || '');
     showToast('Copied Mobile LAN pairing URL');
   });
+
+  initDeviceSync();
 
   // Settings controls
   document.getElementById('uiLangSelect').addEventListener('change', (e) => callbacks.applyLang(e.target.value));
@@ -624,4 +627,191 @@ function renderLanStatus(st) {
     code.hidden = true;
     copy.hidden = true;
   }
+
+  // The pairing QR is what the *other* install scans to reach this one.
+  const qrBox = document.getElementById('syncQrBox');
+  const qrImg = document.getElementById('syncQrImg');
+  const pairCode = document.getElementById('syncPairUrl');
+  if (st.enabled && st.pair_url) {
+    qrBox.hidden = false;
+    pairCode.textContent = st.pair_url;
+    // The token changes on every re-enable, so bust the cache deliberately.
+    qrImg.src = '/api/sync/pair-qr?t=' + encodeURIComponent(st.pair_url);
+  } else {
+    qrBox.hidden = true;
+    qrImg.removeAttribute('src');
+  }
+}
+
+// ── DEVICE SYNC (LAN) ─────────────────────────────────────────────────────────
+const SYNC_PEER_KEY = 'oru-studio-sync-peer';
+let lastSyncPlan = null;
+
+function syncPeer() {
+  const raw = (document.getElementById('syncPeerUrl').value || '').trim();
+  if (!raw) throw new Error('Paste the other device’s pairing link first');
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error('That is not a valid pairing URL');
+  }
+  return { base: u.origin, token: u.searchParams.get('pair') || '' };
+}
+
+/** Calls the peer host. The token rides in a header because a SameSite=Lax
+ *  cookie is never sent across origins. */
+async function peerFetch(path, opts = {}) {
+  const { base, token } = syncPeer();
+  const res = await fetch(base + path, {
+    ...opts,
+    credentials: 'omit',
+    headers: { ...(opts.headers || {}), 'x-oru-pair': token },
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      msg = body.error || msg;
+    } catch {
+      /* not json */
+    }
+    throw new Error(msg);
+  }
+  return res;
+}
+
+function setSyncProgress(done, total, bytes) {
+  document.getElementById('syncProgress').hidden = false;
+  document.getElementById('syncProgressFill').style.width =
+    `${total ? Math.round((done / total) * 100) : 100}%`;
+  document.getElementById('syncProgressText').textContent =
+    `${done} / ${total} file${total === 1 ? '' : 's'} · ${formatBytes(bytes)}`;
+}
+
+function renderSyncPlan(plan) {
+  lastSyncPlan = plan;
+  const report = document.getElementById('syncReport');
+  const pullBtn = document.getElementById('syncPullBtn');
+  const pushBtn = document.getElementById('syncPushBtn');
+  report.hidden = false;
+  pullBtn.hidden = !plan.pull.length;
+  pushBtn.hidden = !plan.push.length;
+  pullBtn.textContent = `⬇ Pull ${plan.pull.length} file${plan.pull.length === 1 ? '' : 's'}`;
+  pushBtn.textContent = `⬆ Push ${plan.push.length} file${plan.push.length === 1 ? '' : 's'}`;
+
+  const sum = (list) => list.reduce((n, f) => n + (f.size || 0), 0);
+  report.innerHTML = `
+    <div class="sync-stat"><span>⬇ Waiting to download</span><strong>${plan.pull.length} · ${formatBytes(sum(plan.pull))}</strong></div>
+    <div class="sync-stat"><span>⬆ Waiting to upload</span><strong>${plan.push.length} · ${formatBytes(sum(plan.push))}</strong></div>
+    <div class="sync-stat"><span>✅ Already identical</span><strong>${plan.unchanged}</strong></div>
+    ${
+      plan.conflicts.length
+        ? `<div class="sync-conflict">⚠️ <strong>${plan.conflicts.length}</strong> file(s) changed on <em>both</em> sides since the last sync and were left untouched:<br />${plan.conflicts
+            .map((p) => escapeHtml(p))
+            .join('<br />')}</div>`
+        : '<div class="sync-stat"><span>⚠️ Conflicts</span><strong>none</strong></div>'
+    }`;
+}
+
+async function analyzeSync() {
+  const report = document.getElementById('syncReport');
+  report.hidden = false;
+  report.innerHTML = '<div class="sub">Comparing manifests…</div>';
+  try {
+    const local = await api('/api/sync/manifest');
+    const remote = await (await peerFetch('/api/sync/manifest')).json();
+    const plan = await api('/api/sync/plan', {
+      method: 'POST',
+      body: JSON.stringify({ remote }),
+    });
+    renderSyncPlan(plan);
+  } catch (err) {
+    lastSyncPlan = null;
+    document.getElementById('syncPullBtn').hidden = true;
+    document.getElementById('syncPushBtn').hidden = true;
+    report.innerHTML = `<div class="sync-error">Analysis failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function runSync(direction) {
+  const plan = lastSyncPlan;
+  if (!plan) {
+    showToast('Run Analyze first');
+    return;
+  }
+  const files = direction === 'pull' ? plan.pull : plan.push;
+  if (!files.length) {
+    showToast(`Nothing to ${direction}`);
+    return;
+  }
+  const { base, token } = syncPeer();
+  const progress = document.getElementById('syncProgress');
+  progress.hidden = false;
+  setSyncProgress(0, files.length, 0);
+
+  let bytes = 0;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const query = `?path=${encodeURIComponent(f.path)}`;
+      let buf;
+      if (direction === 'pull') {
+        buf = await (await peerFetch(`/api/sync/file${query}`)).arrayBuffer();
+      } else {
+        const res = await fetch(`/api/sync/file${query}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status} for ${f.path}`);
+        buf = await res.arrayBuffer();
+      }
+      const payload = JSON.stringify({
+        path: f.path,
+        sha256: f.sha256,
+        bytes_base64: arrayBufferToBase64(buf),
+      });
+      if (direction === 'pull') {
+        await api('/api/sync/apply', { method: 'POST', body: payload });
+      } else {
+        await peerFetch('/api/sync/apply', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: payload,
+        });
+      }
+      bytes += f.size;
+      setSyncProgress(i + 1, files.length, bytes);
+    }
+
+    // Both sides remember what is now in step, so the next Analyze is exact.
+    const entries = files.map((f) => ({ path: f.path, sha256: f.sha256 }));
+    const commitBody = JSON.stringify({ entries });
+    await api('/api/sync/commit', { method: 'POST', body: commitBody });
+    await peerFetch('/api/sync/commit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: commitBody,
+    });
+
+    showToast(`Synced ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(bytes)})`);
+    await callbacks.reloadBooks();
+    await callbacks.reloadCurrentBook({ preserveScroll: true });
+    await analyzeSync();
+  } catch (err) {
+    document.getElementById('syncProgressText').textContent = `Failed: ${err.message}`;
+    showToast(`Sync failed: ${err.message}`);
+  }
+}
+
+function initDeviceSync() {
+  const input = document.getElementById('syncPeerUrl');
+  const saved = localStorage.getItem(SYNC_PEER_KEY);
+  if (saved) input.value = saved;
+  input.addEventListener('change', () => localStorage.setItem(SYNC_PEER_KEY, input.value.trim()));
+
+  document.getElementById('syncAnalyzeBtn').addEventListener('click', analyzeSync);
+  document.getElementById('syncPullBtn').addEventListener('click', () => runSync('pull'));
+  document.getElementById('syncPushBtn').addEventListener('click', () => runSync('push'));
+  document.getElementById('copySyncPairBtn').addEventListener('click', () => {
+    navigator.clipboard?.writeText(document.getElementById('syncPairUrl').textContent || '');
+    showToast('Copied pairing link');
+  });
 }

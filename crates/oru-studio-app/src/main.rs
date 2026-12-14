@@ -5,10 +5,11 @@ mod desktop_window;
 mod lan;
 mod publish;
 mod renderer;
+mod sync;
 mod workspace;
 
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
@@ -207,6 +208,13 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/lan/status", get(api_lan_status))
         .route("/api/lan/enable", post(api_lan_enable))
         .route("/api/lan/disable", post(api_lan_disable))
+        // Incremental device<->host sync (reachable by a paired LAN client).
+        .route("/api/sync/manifest", get(api_sync_manifest))
+        .route("/api/sync/file", get(api_sync_file))
+        .route("/api/sync/apply", post(api_sync_apply))
+        .route("/api/sync/plan", post(api_sync_plan))
+        .route("/api/sync/commit", post(api_sync_commit))
+        .route("/api/sync/pair-qr", get(api_sync_pair_qr))
         .route("/api/heartbeat", post(api_heartbeat))
         .route("/api/tab-closing", post(api_tab_closing))
         .route("/api/shutdown", post(api_shutdown))
@@ -215,7 +223,47 @@ fn build_app_router(state: StudioState) -> Router {
 
 fn build_lan_router(state: StudioState) -> Router {
     let auth_state = state.clone();
-    build_app_router(state).layer(middleware::from_fn_with_state(auth_state, lan_auth_gate))
+    build_app_router(state)
+        .layer(middleware::from_fn_with_state(auth_state, lan_auth_gate))
+        // Outermost on purpose: a paired device calls this host from its own
+        // origin (its loopback server), so preflight has to clear *before* the
+        // auth gate sees a request carrying no cookie yet.
+        .layer(middleware::from_fn(lan_cors))
+}
+
+/// Reflects the caller's origin so a device can sync with a peer host.
+async fn lan_cors(req: Request, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    let mut resp = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+
+    if let Some(o) = origin.as_deref() {
+        if let Ok(v) = HeaderValue::from_str(o) {
+            let h = resp.headers_mut();
+            h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
+            h.insert(
+                header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
+            h.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+            );
+            h.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("content-type, x-oru-pair"),
+            );
+        }
+    }
+    resp
 }
 
 async fn lan_auth_gate(
@@ -234,6 +282,16 @@ async fn lan_auth_gate(
             "Host lifecycle and LAN controls can only be changed on the desktop host",
         )
             .into_response();
+    }
+
+    // Cross-origin sync: the peer device sends the pairing token as a header.
+    // A SameSite=Lax cookie is never attached to a request made from another
+    // origin, so the cookie path alone would make LAN sync impossible.
+    if let Some(tok) = req.headers().get("x-oru-pair").and_then(|v| v.to_str().ok()) {
+        if state.lan.validate_pair_token(tok) {
+            return next.run(req).await;
+        }
+        return (StatusCode::FORBIDDEN, "invalid pairing token").into_response();
     }
 
     // Check pairing query parameter (?pair=<token>)
@@ -1009,6 +1067,94 @@ async fn serve_built_oru_entry(
     }
 
     (StatusCode::OK, h, payload.bytes).into_response()
+}
+
+// ── Incremental LAN sync ────────────────────────────────────────────────────────
+
+async fn sync_err(e: impl std::fmt::Display) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": e.to_string() })),
+    )
+        .into_response()
+}
+
+/// Content-addressed inventory of everything worth syncing on this host.
+async fn api_sync_manifest(State(st): State<StudioState>) -> Response {
+    match sync::build_manifest(&st.workspace_dir) {
+        Ok(m) => (StatusCode::OK, Json(m)).into_response(),
+        Err(e) => sync_err(e).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct SyncFilePath {
+    path: String,
+}
+
+async fn api_sync_file(
+    State(st): State<StudioState>,
+    Query(q): Query<SyncFilePath>,
+) -> Response {
+    let path = match sync::resolve_in_workspace(&st.workspace_dir, &q.path) {
+        Ok(p) => p,
+        Err(e) => return sync_err(e).await,
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            axum::body::Bytes::from(bytes),
+        )
+            .into_response(),
+        Err(e) => sync_err(e).await,
+    }
+}
+
+/// Receives one file from the peer after verifying its hash.
+async fn api_sync_apply(State(st): State<StudioState>, Json(req): Json<sync::SyncApply>) -> Response {
+    match sync::apply(&st.workspace_dir, &req) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Err(e) => sync_err(e).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct SyncPlanBody {
+    remote: sync::SyncManifest,
+}
+
+/// Minimal transfer list: only files that changed on exactly one side.
+async fn api_sync_plan(State(st): State<StudioState>, Json(req): Json<SyncPlanBody>) -> Response {
+    match sync::plan(&st.workspace_dir, &req.remote) {
+        Ok(p) => (StatusCode::OK, Json(p)).into_response(),
+        Err(e) => sync_err(e).await,
+    }
+}
+
+async fn api_sync_commit(State(st): State<StudioState>, Json(req): Json<sync::SyncCommit>) -> Response {
+    match sync::commit(&st.workspace_dir, &req) {
+        Ok(n) => (StatusCode::OK, Json(json!({ "ok": true, "recorded": n }))).into_response(),
+        Err(e) => sync_err(e).await,
+    }
+}
+
+/// Pairing QR for the desktop side of a sync (the URL a phone scans).
+async fn api_sync_pair_qr(State(st): State<StudioState>) -> Response {
+    let Some(url) = st.lan.status().pair_url else {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "enable Mobile LAN first" })),
+        )
+            .into_response();
+    };
+    match sync::qr_svg(&url) {
+        Some(svg) => (
+            [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+            svg,
+        )
+            .into_response(),
+        None => sync_err("could not encode pairing QR").await,
+    }
 }
 
 async fn api_lan_status(State(st): State<StudioState>) -> impl IntoResponse {

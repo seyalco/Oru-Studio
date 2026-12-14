@@ -25,6 +25,7 @@ chrono.workspace = true
 dirs.workspace = true
 thiserror.workspace = true
 regex.workspace = true
+qrcode.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

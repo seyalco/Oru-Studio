@@ -144,8 +144,75 @@ jobs:
           name: release-windows
           path: dist-release/*
 
+  android-apk:
+    name: Android APK (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Determine release version
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          echo "ORU_VERSION=$VER" >> "$GITHUB_ENV"
+          IFS=. read -r MA MI PA <<< "$VER"
+          echo "ORU_VERSION_CODE=$(( ${MA:-0} * 10000 + ${MI:-0} * 100 + ${PA:-0} ))" >> "$GITHUB_ENV"
+      - name: Install Android SDK, build-tools and NDK
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+      - name: Point cargo at the NDK linker
+        run: |
+          set -euo pipefail
+          NDK="$(ls -d "$ANDROID_HOME/ndk"/* | sort -V | tail -1)"
+          PREBUILT="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          mkdir -p .cargo
+          cat > .cargo/config.toml <<TOML
+          [target.aarch64-linux-android]
+          linker = "$PREBUILT/bin/aarch64-linux-android26-clang"
+          TOML
+          cat .cargo/config.toml
+          "$PREBUILT/bin/aarch64-linux-android26-clang" --version
+      - name: Build the embedded runtime for Android
+        run: cargo build --release --target aarch64-linux-android --bin oru-studio
+      - name: Stage the runtime into the APK assets
+        run: |
+          set -euo pipefail
+          test -x target/aarch64-linux-android/release/oru-studio
+          cp target/aarch64-linux-android/release/oru-studio android/app/src/main/assets/oru-studio
+          ls -la android/app/src/main/assets/
+      - name: Build the signed APK
+        run: |
+          gradle --no-daemon -p android \
+            -PversionName="$ORU_VERSION" \
+            -PversionCode="$ORU_VERSION_CODE" \
+            assembleRelease
+      - name: Collect the APK
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          cp "$APK" "dist-release/oru-studio-${ORU_VERSION}-android-arm64.apk"
+          ls -la dist-release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-release/*
+
   publish-release:
-    needs: [linux-packages, macos-bundle, windows-installer]
+    needs: [linux-packages, macos-bundle, windows-installer, android-apk]
     runs-on: ubuntu-latest
     # Publishes when a v* tag is pushed, and also when the workflow is started
     # manually from the Actions UI — so a release never has to be built and

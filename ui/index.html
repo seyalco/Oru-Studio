@@ -441,6 +441,45 @@
                 <button id="copyLanUrlBtn" class="ghost-btn compact-btn" type="button" hidden>Copy Pairing URL</button>
               </div>
             </div>
+
+            <div class="card stack" id="syncCard">
+              <h3>🔁 Device Sync (LAN)</h3>
+              <p class="muted">
+                Bring two Oru Studio installs in step over Wi-Fi. Only files whose hash actually
+                differs are transferred — nothing is re-downloaded just because you synced — and a
+                note edited on both sides is reported as a conflict instead of being overwritten.
+              </p>
+
+              <div class="sync-qr-box" id="syncQrBox" hidden>
+                <img id="syncQrImg" alt="Pairing QR code" width="176" height="176" />
+                <div class="stack" style="flex:1;min-inline-size:12rem;">
+                  <strong>Pair the other install to this one</strong>
+                  <span class="sub">Scan this code on the other device, or copy the link into its field below.</span>
+                  <code id="syncPairUrl" dir="ltr" class="sync-pair-url"></code>
+                  <div class="row-gap">
+                    <button id="copySyncPairBtn" class="ghost-btn compact-btn" type="button">Copy pairing link</button>
+                  </div>
+                </div>
+              </div>
+
+              <label>
+                <span>Other device's pairing link</span>
+                <input id="syncPeerUrl" type="url" dir="ltr" placeholder="http://192.168.1.20:3351/?pair=…" />
+              </label>
+
+              <div class="row-gap">
+                <button id="syncAnalyzeBtn" class="ghost-btn" type="button">🔍 Analyze</button>
+                <button id="syncPullBtn" class="primary-btn" type="button" hidden>⬇ Pull changes</button>
+                <button id="syncPushBtn" class="primary-btn" type="button" hidden>⬆ Push changes</button>
+              </div>
+
+              <div class="sync-progress" id="syncProgress" hidden>
+                <div class="sync-progress-track"><i id="syncProgressFill"></i></div>
+                <div class="sub" id="syncProgressText"></div>
+              </div>
+
+              <div class="sync-report" id="syncReport" hidden></div>
+            </div>
           </div>
         </section>
 
