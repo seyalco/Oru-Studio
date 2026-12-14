@@ -2,7 +2,9 @@
 //! Components (`:::callout`, `:::quote`, `:::quiz`, `:::spoiler`, `:::table`, `:::embed`,
 //! `[[wiki-link]]`, copyable code blocks, and inline voice/image/video cards).
 
-use crate::workspace::{compute_backlinks, EntryDoc, EntryMessage, Result, StudioBookDetail};
+use crate::workspace::{
+    compute_backlinks, now_rfc3339, EntryDoc, EntryMessage, Result, StudioBookDetail,
+};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -10,7 +12,27 @@ use std::path::{Path, PathBuf};
 /// Renders `book` into `<book_dir>/dist/` with relative asset paths, two-column Topic Sidebar,
 /// client-side offline full-text `search-index.json`, Date dividers, Backlinks, Pinned/Reply
 /// quotes, custom voice speed controls, image lightbox, dark/light themes, and copied `public/media/`.
-pub fn render_instant_dist(book: &StudioBookDetail) -> Result<PathBuf> {
+/// Renders the zero-Node static site into `<book>/dist/`.
+///
+/// `include_upcoming` decides whether notes still waiting for their scheduled
+/// moment ship in the compiled `.oru`: by default they are embargoed from the
+/// site, the offline search index and therefore delta sync, so a queued future
+/// chapter cannot leak early through subscription updates.
+pub fn render_instant_dist(book: &StudioBookDetail, include_upcoming: bool) -> Result<PathBuf> {
+    let now = now_rfc3339();
+
+    let embargoed;
+    let book = if include_upcoming {
+        book
+    } else {
+        let mut trimmed = book.clone();
+        for e in &mut trimmed.entries {
+            e.messages.retain(|m| !m.is_upcoming(&now));
+        }
+        embargoed = trimmed;
+        &embargoed
+    };
+
     let dist = book.path.join("dist");
     if dist.exists() {
         std::fs::remove_dir_all(&dist)?;
@@ -369,17 +391,21 @@ fn render_message_bubble(
         render_markdown(&msg.body, to_root, slug_map)
     };
 
+    let now = now_rfc3339();
+    let is_upcoming = msg.is_upcoming(&now);
     let badges = format!(
-        "{}{}",
+        "{}{}{}",
         if msg.pinned { "📌 " } else { "" },
-        if msg.starred { "⭐ " } else { "" }
+        if msg.starred { "⭐ " } else { "" },
+        if is_upcoming { "⏳ Scheduled " } else { "" }
     );
     let star_cls = if msg.starred { " starred" } else { "" };
+    let sched_cls = if is_upcoming { " upcoming" } else { "" };
 
     format!(
-        "<article class=\"msg-bubble{star_cls}\" id=\"{}\">{reply_html}{media_html}<div class=\"msg-body\" dir=\"auto\">{body_html}</div><footer class=\"msg-meta\">{badges}{}</footer></article>",
+        "<article class=\"msg-bubble{star_cls}{sched_cls}\" id=\"{}\">{reply_html}{media_html}<div class=\"msg-body\" dir=\"auto\">{body_html}</div><footer class=\"msg-meta\">{badges}{}</footer></article>",
         escape_attr(&msg.id),
-        escape_html(&msg.created_at)
+        escape_html(msg.effective_at())
     )
 }
 
@@ -1876,6 +1902,7 @@ a {{ color: var(--accent); }}
 .date-divider::before, .date-divider::after {{ content: ""; flex: 1; block-size: 1px; background: var(--border); }}
 .reply-quote {{ display: block; text-decoration: none; color: var(--muted); background: var(--surface-2); border-inline-start: 3px solid var(--accent); border-radius: 0.45rem; padding: 0.3rem 0.65rem; margin-block-end: 0.55rem; font-size: 0.82rem; }}
 .msg-bubble.starred {{ border-color: rgba(245, 158, 11, 0.55); }}
+.msg-bubble.upcoming {{ border-style: dashed; border-color: var(--accent); }}
 .voice-top {{ display: flex; justify-content: space-between; align-items: center; margin-block-end: 0.4rem; }}
 .voice-speed-btn {{ background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: 999px; padding: 0.1rem 0.5rem; font-size: 0.75rem; cursor: pointer; font-weight: 600; }}
 .oru-zoomable {{ cursor: zoom-in; }}

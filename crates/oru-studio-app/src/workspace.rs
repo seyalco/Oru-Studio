@@ -1,7 +1,7 @@
 //! Managed multi-book workspace (`~/OruBooks/`), Messenger-style Entry/Message notebooks,
 //! Local Media Vault (`public/media/`), and clean AI-ready Markdown export.
 
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use oru_format::{Author, LocaleEntry, Permissions, ReadingMode, SubscriptionHint, TocEntry};
 use oru_maker_core::ManifestOverride;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,9 @@ pub enum StudioError {
 
     #[error("invalid identifier or filename: {0}")]
     InvalidName(String),
+
+    #[error("invalid timestamp: {0}")]
+    InvalidTimestamp(String),
 
     #[error("book not found: {0}")]
     BookNotFound(String),
@@ -182,6 +185,27 @@ pub struct EntryMessage {
     pub attachments: Vec<MessageAttachment>,
     pub created_at: String,
     pub updated_at: String,
+    /// RFC 3339 UTC moment this note is queued to go live. `None` for ordinary
+    /// notes and for notes already living in the past (backdated or delivered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
+}
+
+impl EntryMessage {
+    /// Where this note belongs on the timeline: its schedule while it is still
+    /// queued, otherwise the moment it was actually written.
+    pub fn effective_at(&self) -> &str {
+        self.scheduled_for.as_deref().unwrap_or(&self.created_at)
+    }
+
+    /// `true` while the note is still waiting for its scheduled time to arrive.
+    /// Both sides are normalised UTC RFC 3339 (`…Z`), so a plain lexicographic
+    /// comparison is also a chronological one.
+    pub fn is_upcoming(&self, now_iso: &str) -> bool {
+        self.scheduled_for
+            .as_deref()
+            .is_some_and(|ts| ts > now_iso)
+    }
 }
 
 fn default_msg_kind() -> String {
@@ -472,6 +496,7 @@ export default defineConfig({
                     attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
+                    scheduled_for: None,
                 },
                 EntryMessage {
                     id: "m-welcome-2".into(),
@@ -486,6 +511,7 @@ export default defineConfig({
                     attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
+                    scheduled_for: None,
                 },
                 EntryMessage {
                     id: "m-welcome-3".into(),
@@ -500,6 +526,7 @@ export default defineConfig({
                     attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
+                    scheduled_for: None,
                 },
             ],
             created_at: now.clone(),
@@ -537,6 +564,7 @@ export default defineConfig({
                     attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
+                    scheduled_for: None,
                 },
                 EntryMessage {
                     id: "m-en-2".into(),
@@ -551,6 +579,7 @@ export default defineConfig({
                     attachments: Vec::new(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
+                    scheduled_for: None,
                 },
             ],
             created_at: now.clone(),
@@ -647,6 +676,16 @@ pub fn save_entry(workspace_dir: &Path, book_slug: &str, entry: &EntryDoc) -> Re
     }
     doc.updated_at = now;
 
+    // Chronological engine: backdated notes slot into their historical position
+    // and queued notes sit at the forward end, regardless of insertion order.
+    //
+    // `sort_by` is stable, so notes sharing a timestamp keep the order they were
+    // written in. `id` is deliberately NOT the tie-break: seeded notes carry
+    // ids like `m-en-1`, which compare *after* `m-1797…` and would shove the
+    // welcome notes in front of a note written a moment later in the same
+    // second — the test suite catches exactly that.
+    doc.messages.sort_by(|a, b| a.effective_at().cmp(b.effective_at()));
+
     // Persist structured JSON + clean AI-friendly Markdown file side-by-side!
     std::fs::write(
         entries_dir.join(format!("{entry_slug}.json")),
@@ -731,9 +770,25 @@ pub fn append_message_rich(
     reply_to: Option<String>,
     audio_duration_ms: Option<u64>,
     attachments: Vec<MessageAttachment>,
+    custom_timestamp: Option<String>,
 ) -> Result<EntryDoc> {
     let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
     let now = now_rfc3339();
+
+    // No custom stamp -> ordinary "send now". A stamp in the past backdates the
+    // note straight into history; a stamp in the future queues it as upcoming.
+    let (created_at, scheduled_for) = match custom_timestamp {
+        Some(raw) if !raw.trim().is_empty() => {
+            let ts = normalize_rfc3339(&raw)?;
+            if ts > now {
+                (ts.clone(), Some(ts))
+            } else {
+                (ts, None)
+            }
+        }
+        _ => (now.clone(), None),
+    };
+
     let msg = EntryMessage {
         id: format!("m-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)),
         kind,
@@ -745,8 +800,9 @@ pub fn append_message_rich(
         reply_to: reply_to.filter(|s| !s.trim().is_empty()),
         audio_duration_ms,
         attachments,
-        created_at: now.clone(),
+        created_at,
         updated_at: now,
+        scheduled_for,
     };
     entry.messages.push(msg);
     save_entry(workspace_dir, book_slug, &entry)
@@ -773,6 +829,7 @@ pub fn append_message(
         None,
         None,
         Vec::new(),
+        None,
     )
 }
 
@@ -1005,6 +1062,84 @@ pub fn delete_message(
     save_entry(workspace_dir, book_slug, &entry)
 }
 
+/// Moves one note to an arbitrary moment: backwards into history (backdating)
+/// or forwards into the queue (rescheduling). `send_now` instead delivers an
+/// already-queued note immediately.
+pub fn set_message_timestamp(
+    workspace_dir: &Path,
+    book_slug: &str,
+    entry_slug: &str,
+    msg_id: &str,
+    timestamp: Option<String>,
+    send_now: bool,
+) -> Result<EntryDoc> {
+    let mut entry = load_entry(workspace_dir, book_slug, entry_slug)?;
+    let now = now_rfc3339();
+    let found = entry
+        .messages
+        .iter_mut()
+        .find(|m| m.id == msg_id)
+        .ok_or_else(|| StudioError::InvalidName(format!("message '{msg_id}' not found")))?;
+
+    if send_now {
+        found.created_at = now.clone();
+        found.scheduled_for = None;
+    } else {
+        let raw = timestamp
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| StudioError::InvalidTimestamp("missing timestamp".into()))?;
+        let ts = normalize_rfc3339(&raw)?;
+        found.created_at = ts.clone();
+        found.scheduled_for = (ts > now).then_some(ts);
+    }
+    found.updated_at = now;
+    save_entry(workspace_dir, book_slug, &entry)
+}
+
+/// Delivers every queued note whose moment has arrived, turning it into an
+/// ordinary timeline entry. `created_at` already holds the scheduled moment, so
+/// promotion never changes a note's chronological position.
+///
+/// Runs on a 30-second timer in `main.rs`; returns how many notes went live.
+pub fn promote_due_messages(workspace_dir: &Path) -> Result<usize> {
+    let now = now_rfc3339();
+    let mut promoted = 0usize;
+
+    for book in list_books(workspace_dir)? {
+        let entries_dir = workspace_dir.join(&book.slug).join("src/content/entries");
+        if !entries_dir.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&entries_dir)? {
+            let path = file?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let raw = match std::fs::read_to_string(&path) {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            let mut doc = match serde_json::from_str::<EntryDoc>(&raw) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+
+            let mut due_here = false;
+            for msg in &mut doc.messages {
+                if msg.scheduled_for.as_deref().is_some_and(|ts| ts <= now.as_str()) {
+                    msg.scheduled_for = None;
+                    due_here = true;
+                    promoted += 1;
+                }
+            }
+            if due_here {
+                save_entry(workspace_dir, &book.slug, &doc)?;
+            }
+        }
+    }
+    Ok(promoted)
+}
+
 pub fn list_media(workspace_dir: &Path, book_slug: &str) -> Result<Vec<MediaItem>> {
     let book_slug = sanitize_slug(book_slug)?;
     let media_dir = workspace_dir.join(&book_slug).join("public/media");
@@ -1077,7 +1212,10 @@ pub fn entry_to_clean_markdown(entry: &EntryDoc) -> String {
     );
 
     for msg in &entry.messages {
-        md.push_str(&format!("<!-- {} · {} -->\n", msg.created_at, msg.kind));
+        md.push_str(&format!("<!-- {} · {} -->\n", msg.effective_at(), msg.kind));
+        if let Some(ts) = &msg.scheduled_for {
+            md.push_str(&format!("[Scheduled: {ts}]\n\n"));
+        }
         if let Some(url) = &msg.media_url {
             let label = msg.media_name.as_deref().unwrap_or(url.as_str());
             md.push_str(&format!("![{label}]({url})\n\n"));
@@ -1236,8 +1374,19 @@ fn classify_media_kind(mime: &str) -> &'static str {
     }
 }
 
-fn now_rfc3339() -> String {
-    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+/// Canonical workspace timestamp: UTC, second precision, `Z` suffix — which is
+/// what makes `scheduled_for > now` a valid chronological string comparison.
+pub fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Accepts any RFC 3339 timestamp (any offset, with or without fractional
+/// seconds) and rewrites it in the canonical UTC form used everywhere else.
+pub fn normalize_rfc3339(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let parsed = DateTime::parse_from_rfc3339(trimmed)
+        .map_err(|_| StudioError::InvalidTimestamp(trimmed.to_string()))?;
+    Ok(parsed.to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 fn default_cover_svg(title: &str, accent: &str) -> String {

@@ -323,6 +323,8 @@ async function renderPaletteResults() {
     { icon: '🗂️', title: 'Open Media & Voice Vault', sub: 'Browse all voice memos, photos & files', run: () => callbacks.switchMode('media') },
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '☁️', title: 'Publish & Delta Sync', sub: 'Export .oru + incremental sync + Mobile LAN', run: () => callbacks.switchMode('publish') },
+    { icon: '⏳', title: 'View Upcoming Scheduled Notes', sub: 'Open the Journal upcoming queue', run: () => callbacks.viewUpcomingQueue() },
+    { icon: '🕒', title: 'Schedule / Backdate Current Note', sub: 'Pick a past or future date for the composer', run: () => callbacks.openScheduleModal() },
     { icon: '⏻', title: 'Quit Oru Studio', sub: 'Stop the local service and close the app', run: () => callbacks.quitStudio() },
   ];
 

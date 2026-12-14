@@ -6,11 +6,17 @@ import {
   api,
   arrayBufferToBase64,
   escapeHtml,
+  effectiveAt,
+  formatCountdown,
   formatDateHeading,
   formatDuration,
+  formatLocalDateTime,
+  formatLocalTime,
   formatRelativeTime,
   hasRichMarkers,
   hydrateRichContent,
+  isUpcoming,
+  localDayKey,
   openLightbox,
   showConfirmDialog,
   showToast,
@@ -87,6 +93,13 @@ export function initStreamAndComposer(cbs) {
 
   input.addEventListener('keydown', (e) => {
     if (popoverMode && handlePopoverKeydown(e)) return;
+    // Checked before the send shortcut so Ctrl+Shift+Enter never fires a note
+    // when the send shortcut itself is Ctrl+Enter.
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+      e.preventDefault();
+      openScheduleModal();
+      return;
+    }
     const isSend =
       state.sendShortcut === 'ctrl-enter'
         ? e.key === 'Enter' && (e.ctrlKey || e.metaKey)
@@ -96,6 +109,9 @@ export function initStreamAndComposer(cbs) {
       document.getElementById('composerForm').requestSubmit();
     }
   });
+
+  document.getElementById('scheduleBtn').addEventListener('click', () => openScheduleModal());
+  initScheduleModal();
 
   // Clipboard image paste
   input.addEventListener('paste', async (e) => {
@@ -326,6 +342,30 @@ export function renderTopicsSidebar() {
   }
 }
 
+/** Compact chip at the top of a topic that jumps to its queued notes. */
+function buildUpcomingJumpBar(count) {
+  const bar = document.createElement('div');
+  bar.className = 'upcoming-jumpbar';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'chip-btn';
+  btn.textContent = `⏳ ${count} Upcoming Scheduled`;
+  btn.addEventListener('click', () => {
+    document.getElementById('upcomingSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  bar.appendChild(btn);
+  return bar;
+}
+
+/** Section header introducing the queued notes at the forward end of the stream. */
+function buildUpcomingDivider(dayKey) {
+  const div = document.createElement('div');
+  div.id = 'upcomingSection';
+  div.className = 'date-divider upcoming-divider';
+  div.innerHTML = `<span>⏳ Upcoming Scheduled${dayKey ? ` · ${escapeHtml(formatDateHeading(dayKey))}` : ''}</span>`;
+  return div;
+}
+
 export function updatePinnedBanner(entry) {
   const banner = document.getElementById('pinnedBanner');
   const pinned = (entry?.messages || []).filter((m) => m.pinned);
@@ -492,11 +532,25 @@ export async function renderMessageStream(entry, opts = {}) {
   }
 
   const msgById = new Map(msgs.map((m) => [m.id, m]));
+  const nowMs = Date.now();
+  const upcomingCount = msgs.filter((m) => isUpcoming(m, nowMs)).length;
   let lastDate = '';
+  let upcomingHeaderShown = false;
+
+  if (upcomingCount) stream.appendChild(buildUpcomingJumpBar(upcomingCount));
 
   for (const msg of msgs) {
-    const dayKey = (msg.created_at || '').slice(0, 10);
-    if (dayKey && dayKey !== lastDate) {
+    const upcoming = isUpcoming(msg, nowMs);
+    // Group by the viewer's LOCAL calendar day of the *effective* time, so a
+    // late-night note lands on the day the writer experienced it and queued
+    // notes sit under their future date.
+    const dayKey = localDayKey(effectiveAt(msg));
+
+    if (upcoming && !upcomingHeaderShown) {
+      upcomingHeaderShown = true;
+      stream.appendChild(buildUpcomingDivider(dayKey));
+      lastDate = dayKey; // the section header already names this day
+    } else if (dayKey && dayKey !== lastDate) {
       const div = document.createElement('div');
       div.className = 'date-divider';
       div.innerHTML = `<span>${escapeHtml(formatDateHeading(dayKey))}</span>`;
@@ -505,7 +559,7 @@ export async function renderMessageStream(entry, opts = {}) {
     }
 
     const el = document.createElement('article');
-    el.className = `bubble ${msg.starred ? 'starred' : ''}`;
+    el.className = `bubble ${msg.starred ? 'starred' : ''} ${upcoming ? 'upcoming' : ''}`;
     el.dataset.msgId = msg.id;
     if (state.editMode === 'textmaker' && state.tmMsgId === msg.id) {
       el.classList.add('tm-selected');
@@ -578,9 +632,17 @@ export async function renderMessageStream(entry, opts = {}) {
     const foot = document.createElement('div');
     foot.className = 'bubble-foot';
     const badges = `${msg.pinned ? '📌 ' : ''}${msg.starred ? '⭐ ' : ''}`;
+    const whenLabel = upcoming
+      ? `⏳ ${escapeHtml(formatCountdown(msg.scheduled_for))}`
+      : escapeHtml(formatRelativeTime(effectiveAt(msg)));
+    const quickActions = upcoming
+      ? `<button type="button" class="tiny-btn accent-text act-sendnow" title="Deliver this note immediately">⚡ Send Now</button>
+         <button type="button" class="tiny-btn act-reschedule" title="Change date">🕒 Reschedule</button>`
+      : '';
     foot.innerHTML = `
-      <span>${badges}${escapeHtml(formatRelativeTime(msg.created_at))} · ${escapeHtml(msg.kind)}</span>
+      <span>${badges}${whenLabel} · ${escapeHtml(msg.kind)}</span>
       <div class="bubble-actions">
+        ${quickActions}
         <button type="button" class="tiny-btn act-reply" title="Reply / Quote">↩</button>
         <button type="button" class="tiny-btn act-star" title="Star / Bookmark">${msg.starred ? '★' : '☆'}</button>
         <button type="button" class="tiny-btn act-pin" title="Pin to topic top">📌</button>
@@ -633,9 +695,23 @@ export async function renderMessageStream(entry, opts = {}) {
       ev.stopPropagation();
       callbacks.openMessageInTextMaker(msg.id);
     });
+    if (upcoming) {
+      foot.querySelector('.act-sendnow').addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        await sendNowMessage(entry, msg);
+      });
+      foot.querySelector('.act-reschedule').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openScheduleModal({ entry, msg });
+      });
+    }
     foot.querySelector('.act-more').addEventListener('click', (ev) => {
       ev.stopPropagation();
       callbacks.showContextMenu(ev.clientX, ev.clientY, [
+        { label: '🕒 Change Date / Reschedule…', onClick: () => openScheduleModal({ entry, msg }) },
+        ...(isUpcoming(msg)
+          ? [{ label: '⚡ Send Now', onClick: () => sendNowMessage(entry, msg) }]
+          : []),
         { label: '📦 Move to Another Topic...', onClick: () => callbacks.openMoveMessageModal(msg.id) },
         {
           label: '📋 Copy Markdown',
@@ -786,6 +862,227 @@ function renderAttachmentsTray() {
   });
 }
 
+// ── SCHEDULE / BACKDATE PICKER ────────────────────────────────────────────────────
+// `scheduleTarget == null` stages the timestamp for the next send; otherwise the
+// picker reschedules an already-written note instead.
+let scheduleTarget = null;
+
+const SCHEDULE_FUTURE_PRESETS = [
+  { label: 'Later Today (+3h)', at: () => new Date(Date.now() + 3 * 3600e3) },
+  { label: 'Tomorrow 09:00', at: () => atLocalHour(1, 9) },
+  { label: 'Tomorrow 20:00', at: () => atLocalHour(1, 20) },
+  { label: 'Next Monday 09:00', at: nextMondayAt9 },
+  { label: 'Next Month', at: nextMonthSameDay },
+];
+
+const SCHEDULE_PAST_PRESETS = [
+  { label: '1 Hour Ago', at: () => new Date(Date.now() - 3600e3) },
+  { label: 'Yesterday 20:00', at: () => atLocalHour(-1, 20) },
+  { label: 'Last Week', at: () => new Date(Date.now() - 7 * 86400e3) },
+];
+
+function atLocalHour(dayOffset, hour) {
+  const d = new Date();
+  d.setDate(d.getDate() + dayOffset);
+  d.setHours(hour, 0, 0, 0);
+  return d;
+}
+
+function nextMondayAt9() {
+  const d = new Date();
+  d.setHours(9, 0, 0, 0);
+  // 0 = Sunday … 6 = Saturday; `|| 7` keeps "next Monday" a full week away when today IS Monday.
+  d.setDate(d.getDate() + (((8 - d.getDay()) % 7) || 7));
+  return d;
+}
+
+function nextMonthSameDay() {
+  const d = new Date();
+  const day = d.getDate();
+  d.setMonth(d.getMonth() + 1);
+  if (d.getDate() !== day) d.setDate(0); // e.g. 31 Jan -> 28 Feb, never 3 Mar
+  return d;
+}
+
+/** "Now" means the note just goes out, so it must not be staged at all. */
+function isNowish(d) {
+  return Math.abs(d.getTime() - Date.now()) < 60000;
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function fillScheduleInputs(d) {
+  document.getElementById('schedDate').value =
+    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  document.getElementById('schedTime').value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function readScheduleDate() {
+  const dv = document.getElementById('schedDate').value;
+  const tv = document.getElementById('schedTime').value;
+  if (!dv || !tv) return null;
+  const [y, m, d] = dv.split('-').map(Number);
+  const [hh, mm] = tv.split(':').map(Number);
+  const out = new Date(y, m - 1, d, hh, mm, 0, 0);
+  return Number.isNaN(out.getTime()) ? null : out;
+}
+
+function updateScheduleStatus(d) {
+  const el = document.getElementById('scheduleStatus');
+  if (!d) {
+    el.textContent = '';
+    el.className = 'schedule-status';
+    return;
+  }
+  const delta = d.getTime() - Date.now();
+  if (Math.abs(delta) < 60000) {
+    el.textContent = '🕓 Now (sends immediately)';
+    el.className = 'schedule-status is-now';
+  } else if (delta > 0) {
+    el.textContent = '⏳ Upcoming (Future Schedule)';
+    el.className = 'schedule-status is-future';
+  } else {
+    el.textContent = '🕰️ Backdated (Past History)';
+    el.className = 'schedule-status is-past';
+  }
+}
+
+function renderPresetButtons(containerId, presets) {
+  const box = document.getElementById(containerId);
+  box.innerHTML = '';
+  for (const p of presets) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ghost-btn compact-btn';
+    b.textContent = p.label;
+    b.addEventListener('click', () => {
+      const d = p.at();
+      fillScheduleInputs(d);
+      updateScheduleStatus(d);
+    });
+    box.appendChild(b);
+  }
+}
+
+function initScheduleModal() {
+  const modal = document.getElementById('scheduleModal');
+  renderPresetButtons('futurePresets', SCHEDULE_FUTURE_PRESETS);
+  renderPresetButtons('pastPresets', SCHEDULE_PAST_PRESETS);
+
+  const sync = () => updateScheduleStatus(readScheduleDate());
+  for (const id of ['schedDate', 'schedTime']) {
+    document.getElementById(id).addEventListener('input', sync);
+    document.getElementById(id).addEventListener('change', sync);
+  }
+
+  document.getElementById('schedCancelBtn').addEventListener('click', () => modal.close());
+  document.getElementById('schedResetBtn').addEventListener('click', () => {
+    fillScheduleInputs(new Date());
+    sync();
+  });
+
+  document.getElementById('scheduleForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const picked = readScheduleDate();
+    if (!picked) {
+      showToast('Pick a valid local date and time first');
+      return;
+    }
+    modal.close();
+
+    // Existing note -> persist the new timestamp straight away.
+    if (scheduleTarget) {
+      const { entry, msg } = scheduleTarget;
+      scheduleTarget = null;
+      await setMessageTimestamp(entry, msg, { timestamp: picked.toISOString() });
+      showToast(
+        isNowish(picked)
+          ? 'Note delivered now'
+          : `${picked.getTime() > Date.now() ? '⏳ Rescheduled to' : '🕰️ Moved to'} ${formatLocalDateTime(picked.toISOString())}`
+      );
+      return;
+    }
+
+    // Fresh note -> stage it for the next send (or clear it when "now").
+    state.stagedTimestamp = isNowish(picked) ? null : picked.toISOString();
+    renderStagedTimeBanner();
+    document.getElementById('composerInput')?.focus();
+  });
+}
+
+/** Opens the picker for the composer, or for one existing note when given a target. */
+export function openScheduleModal(target = null) {
+  scheduleTarget = target;
+  const modal = document.getElementById('scheduleModal');
+  document.getElementById('scheduleModalHeading').textContent = target
+    ? '🕒 Change Date / Reschedule'
+    : '🕒 Schedule / Backdate This Note';
+
+  const initial = target
+    ? new Date(target.msg.scheduled_for || target.msg.created_at || Date.now())
+    : state.stagedTimestamp
+      ? new Date(state.stagedTimestamp)
+      : new Date();
+  fillScheduleInputs(initial);
+  updateScheduleStatus(initial);
+  if (!modal.open) modal.showModal();
+}
+
+/** Banner above the composer + dynamic Send button label. */
+export function renderStagedTimeBanner() {
+  const banner = document.getElementById('stagedTimeBanner');
+  const sendBtn = document.getElementById('sendBtn');
+  const ts = state.stagedTimestamp;
+
+  if (!ts) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    if (sendBtn) {
+      sendBtn.textContent = 'Send';
+      sendBtn.classList.remove('is-schedule', 'is-backdate');
+    }
+    return;
+  }
+
+  const future = new Date(ts).getTime() > Date.now();
+  banner.hidden = false;
+  banner.innerHTML = `
+    <span class="staged-time-label">${future ? '⏳ Scheduled for' : '🕰️ Backdating to'}
+      <strong>${escapeHtml(formatLocalDateTime(ts))}</strong></span>
+    <span class="staged-time-actions">
+      <button type="button" class="tiny-btn staged-edit">Edit</button>
+      <button type="button" class="tiny-btn staged-clear" title="Clear and send now">✕</button>
+    </span>`;
+  banner.querySelector('.staged-edit').addEventListener('click', () => openScheduleModal());
+  banner.querySelector('.staged-clear').addEventListener('click', () => {
+    state.stagedTimestamp = null;
+    renderStagedTimeBanner();
+    document.getElementById('composerInput')?.focus();
+  });
+
+  if (sendBtn) {
+    sendBtn.textContent = future ? '⏳ Schedule' : '🕰️ Log to Past';
+    sendBtn.classList.toggle('is-schedule', future);
+    sendBtn.classList.toggle('is-backdate', !future);
+  }
+}
+
+/** Moves an existing note to another moment, or pushes a queued note live. */
+async function setMessageTimestamp(entry, msg, body) {
+  await api(
+    `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(entry.slug)}/messages/${encodeURIComponent(msg.id)}/timestamp`,
+    { method: 'POST', body: JSON.stringify(body) }
+  );
+  await callbacks.reloadCurrentBook({ preserveScroll: true });
+}
+
+export async function sendNowMessage(entry, msg) {
+  await setMessageTimestamp(entry, msg, { send_now: true });
+  showToast('⚡ Note delivered now');
+}
+
 async function submitComposer() {
   if (!state.book || !state.entrySlug) return;
   const input = document.getElementById('composerInput');
@@ -801,6 +1098,7 @@ async function submitComposer() {
     size_bytes: a.size_bytes,
   }));
   const kind = primary ? primary.kind : hasRichMarkers(body) ? 'component' : 'text';
+  const stagedTs = state.stagedTimestamp || null;
 
   await api(
     `/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(state.entrySlug)}/messages`,
@@ -814,6 +1112,7 @@ async function submitComposer() {
         reply_to: state.replyToMsgId || null,
         audio_duration_ms: primary?.duration_ms || null,
         attachments: extras,
+        custom_timestamp: stagedTs,
       }),
     }
   );
@@ -822,8 +1121,20 @@ async function submitComposer() {
   input.style.height = 'auto';
   state.stagedAttachments = [];
   renderAttachmentsTray();
+  state.stagedTimestamp = null;
+  renderStagedTimeBanner();
   setReplyTarget(null);
   closeComposerPopover();
+
+  if (stagedTs) {
+    const future = new Date(stagedTs).getTime() > Date.now();
+    showToast(
+      future
+        ? `⏳ Scheduled for ${formatLocalDateTime(stagedTs)}`
+        : `🕰️ Logged to ${formatLocalDateTime(stagedTs)}`
+    );
+  }
+
   await callbacks.reloadCurrentBook();
   input.focus();
 }
@@ -1009,6 +1320,13 @@ function detectComposerPopover(ta) {
             ta.value = ta.value.slice(0, start) + ta.value.slice(pos);
             closeComposerPopover();
             startVoiceRecording();
+            return;
+          }
+          if (c.action === 'schedule') {
+            ta.value = ta.value.slice(0, start) + ta.value.slice(pos);
+            autoResizeTextarea(ta);
+            closeComposerPopover();
+            openScheduleModal();
             return;
           }
           const txt = typeof c.snippet === 'function' ? c.snippet() : c.snippet;

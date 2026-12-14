@@ -14,6 +14,7 @@ import {
 import { getActiveEntry, state } from './modules/state.js';
 import {
   initStreamAndComposer,
+  openScheduleModal,
   renderFolderTabs,
   renderMessageStream,
   renderTopicsSidebar,
@@ -200,6 +201,12 @@ const sharedCallbacks = {
   renderInspector,
   showContextMenu,
   quitStudio,
+  openScheduleModal,
+  /** Ctrl+K shortcut: jump straight to the Journal's upcoming queue. */
+  viewUpcomingQueue() {
+    state.journalFilter = 'upcoming';
+    switchMode('journal');
+  },
 };
 
 try {

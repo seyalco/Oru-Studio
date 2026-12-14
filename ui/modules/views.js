@@ -1,7 +1,22 @@
 // Secondary Workspaces: Daily Journal Calendar Heatmap, Media Vault, Built-in .oru Book Viewer,
 // Publish & Delta Sync, Mobile LAN Companion, and Book/Studio Settings.
 
-import { api, escapeHtml, formatBytes, formatDateHeading, formatRelativeTime, openLightbox, showToast } from './api.js';
+import {
+  api,
+  escapeHtml,
+  formatBytes,
+  effectiveAt,
+  formatCountdown,
+  formatDateHeading,
+  formatLocalDateTime,
+  formatLocalTime,
+  formatRelativeTime,
+  isUpcoming,
+  localDayKey,
+  openLightbox,
+  showToast,
+} from './api.js';
+import { renderStagedTimeBanner, sendNowMessage, openScheduleModal } from './stream.js';
 import { state } from './state.js';
 
 let callbacks = {};
@@ -24,7 +39,28 @@ export function initSecondaryViews(cbs) {
     const now = new Date();
     state.calYear = now.getFullYear();
     state.calMonth = now.getMonth();
-    state.selectedJournalDay = now.toISOString().slice(0, 10);
+    state.selectedJournalDay = localDayKey(now);
+    state.journalFilter = 'day';
+    renderJournalView();
+  });
+
+  // Segmented filter: the clicked day vs the cross-topic upcoming agenda.
+  document.querySelectorAll('#journalFilterBar .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.journalFilter = b.dataset.jfilter;
+      renderJournalView();
+    });
+  });
+
+  // Skip ahead to the next month that actually holds queued notes.
+  document.getElementById('journalNextUpcomingBtn').addEventListener('click', () => {
+    const target = nextUpcomingMonth(state.calYear, state.calMonth);
+    if (!target) {
+      showToast('No queued notes ahead — schedule one with 🕒 next to Send');
+      return;
+    }
+    state.calYear = target.y;
+    state.calMonth = target.m;
     renderJournalView();
   });
 
@@ -116,6 +152,7 @@ export function initSecondaryViews(cbs) {
           single_html: document.getElementById('pubSingleHtml').checked,
           sync_remote: document.getElementById('pubSyncRemote').checked,
           changelog: document.getElementById('pubChangelog').value.trim() || null,
+          include_upcoming: document.getElementById('pubIncludeUpcoming').checked,
         }),
       });
       log.textContent = JSON.stringify(res, null, 2);
@@ -183,18 +220,90 @@ export function initSecondaryViews(cbs) {
 }
 
 // DAILY JOURNAL & ACTIVITY CALENDAR VIEW
-export function renderJournalView() {
-  if (!state.book) return;
-  const byDay = new Map();
-  for (const e of state.book.entries || []) {
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/** Every note in the book bucketed by the viewer's LOCAL calendar day. */
+function collectJournalBuckets() {
+  const logged = new Map();
+  const upcoming = new Map();
+  const now = Date.now();
+  for (const e of state.book?.entries || []) {
     for (const m of e.messages || []) {
-      const day = (m.created_at || '').slice(0, 10);
+      const day = localDayKey(effectiveAt(m));
       if (!day) continue;
-      if (!byDay.has(day)) byDay.set(day, []);
-      byDay.get(day).push({ entry: e, msg: m });
+      const bucket = isUpcoming(m, now) ? upcoming : logged;
+      if (!bucket.has(day)) bucket.set(day, []);
+      bucket.get(day).push({ entry: e, msg: m });
     }
   }
+  const byTime = (a, b) => effectiveAt(a.msg).localeCompare(effectiveAt(b.msg));
+  logged.forEach((v) => v.sort(byTime));
+  upcoming.forEach((v) => v.sort(byTime));
+  return { logged, upcoming };
+}
 
+/** Next month (searched forward, then backward) that holds a queued note. */
+function nextUpcomingMonth(fromYear, fromMonth) {
+  if (!state.book) return null;
+  const days = new Set();
+  const now = Date.now();
+  for (const e of state.book.entries || []) {
+    for (const m of e.messages || []) {
+      if (isUpcoming(m, now)) days.add(localDayKey(effectiveAt(m)));
+    }
+  }
+  if (!days.size) return null;
+
+  for (const dir of [1, -1]) {
+    let y = fromYear;
+    let m = fromMonth;
+    for (let i = 0; i < 24; i++) {
+      m += dir;
+      if (m > 11) { m = 0; y += 1; }
+      if (m < 0) { m = 11; y -= 1; }
+      const prefix = `${y}-${pad2(m + 1)}-`;
+      for (const day of days) {
+        if (day.startsWith(prefix)) return { y, m };
+      }
+    }
+  }
+  return null;
+}
+
+/** Stage a note for the given calendar day and drop the user into the composer. */
+async function scheduleNoteForDay(iso) {
+  const entries = state.book?.entries || [];
+  if (!entries.length) {
+    showToast('Create a topic first — notes live inside a topic.');
+    return;
+  }
+  if (!state.entrySlug || !entries.some((e) => e.slug === state.entrySlug)) {
+    await callbacks.selectEntry(entries[0].slug);
+  }
+
+  if (iso === localDayKey(new Date())) {
+    // Today: queue the next full hour, but never roll past midnight.
+    const nextHour = new Date(Date.now() + 3600e3);
+    state.stagedTimestamp = localDayKey(nextHour) === iso ? nextHour.toISOString() : null;
+  } else {
+    const [y, m, d] = iso.split('-').map(Number);
+    const at = new Date(y, m - 1, d, 9, 0, 0, 0);
+    state.stagedTimestamp = at.toISOString();
+  }
+
+  renderStagedTimeBanner();
+  callbacks.switchMode('notebook');
+  setTimeout(() => document.getElementById('composerInput')?.focus(), 60);
+  showToast(
+    state.stagedTimestamp
+      ? `🕒 Staged for ${formatLocalDateTime(state.stagedTimestamp)}`
+      : 'Composer ready — it is already too late today to queue another hour'
+  );
+}
+
+function renderCalendarGrid(logged, upcoming, todayKey) {
   const monthDate = new Date(state.calYear, state.calMonth, 1);
   document.getElementById('calMonthLabel').textContent = monthDate.toLocaleDateString([], {
     month: 'long',
@@ -210,50 +319,175 @@ export function renderJournalView() {
     empty.className = 'cal-day empty';
     grid.appendChild(empty);
   }
+
+  let monthUpcoming = 0;
   for (let d = 1; d <= daysInMonth; d++) {
-    const iso = `${state.calYear}-${String(state.calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    const count = byDay.get(iso)?.length || 0;
-    const cls = count >= 6 ? 'has-6' : count >= 3 ? 'has-3' : count >= 1 ? 'has-1' : '';
+    const iso = `${state.calYear}-${pad2(state.calMonth + 1)}-${pad2(d)}`;
+    const loggedCount = logged.get(iso)?.length || 0;
+    const upCount = upcoming.get(iso)?.length || 0;
+    monthUpcoming += upCount;
+
+    const level = loggedCount >= 6 ? 'has-6' : loggedCount >= 3 ? 'has-3' : loggedCount >= 1 ? 'has-1' : '';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `cal-day ${cls} ${state.selectedJournalDay === iso ? 'selected' : ''}`;
-    btn.title = `${iso}: ${count} note(s)`;
-    btn.textContent = String(d);
+    btn.className = [
+      'cal-day',
+      level,
+      iso === todayKey ? 'is-today' : '',
+      upCount ? 'has-upcoming' : '',
+      iso === state.selectedJournalDay ? 'selected' : '',
+    ].filter(Boolean).join(' ');
+    btn.title = upCount
+      ? `${iso}: ${loggedCount} logged · ${upCount} scheduled`
+      : `${iso}: ${loggedCount} note(s)`;
+    btn.innerHTML = `${d}${upCount ? `<span class="cal-up-badge">${upCount}</span>` : ''}`;
     btn.addEventListener('click', () => {
       state.selectedJournalDay = iso;
+      state.journalFilter = 'day';
       renderJournalView();
     });
     grid.appendChild(btn);
   }
 
-  // Render feed for selected day
-  const items = (byDay.get(state.selectedJournalDay) || []).sort((a, b) =>
-    (a.msg.created_at || '').localeCompare(b.msg.created_at || '')
+  // Offer a shortcut to the next month with queued notes when this one has none.
+  document.getElementById('journalNextUpcomingBtn').hidden = monthUpcoming > 0;
+}
+
+function renderSelectedDay(logged, upcoming) {
+  const iso = state.selectedJournalDay;
+  const items = [...(logged.get(iso) || []), ...(upcoming.get(iso) || [])].sort((a, b) =>
+    effectiveAt(a.msg).localeCompare(effectiveAt(b.msg))
   );
-  document.getElementById('journalDayTitle').textContent = formatDateHeading(state.selectedJournalDay);
+
+  document.getElementById('journalDayTitle').textContent = formatDateHeading(iso);
   document.getElementById('journalDayCount').textContent = `${items.length} note(s)`;
+
+  const actions = document.getElementById('journalDayActions');
+  actions.innerHTML = '';
+  const schedBtn = document.createElement('button');
+  schedBtn.type = 'button';
+  schedBtn.className = 'ghost-btn compact-btn';
+  schedBtn.textContent = `+ Schedule Note for ${iso}`;
+  schedBtn.addEventListener('click', () => scheduleNoteForDay(iso));
+  actions.appendChild(schedBtn);
+
   const feed = document.getElementById('journalDayFeed');
   feed.innerHTML = '';
 
   if (!items.length) {
-    feed.innerHTML = '<div class="muted">No notes logged on this date. Pick a highlighted day on the calendar or capture a new thought in Topics.</div>';
+    feed.innerHTML = `<div class="muted">No notes on this date. Pick a highlighted day on the calendar, or schedule one for <strong>${escapeHtml(iso)}</strong>.</div>`;
     return;
   }
 
   for (const { entry, msg } of items) {
     const card = document.createElement('button');
     card.type = 'button';
-    card.className = 'insp-item';
+    card.className = `insp-item ${isUpcoming(msg) ? 'is-queued' : ''}`;
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
         <strong>${escapeHtml(entry.icon)} ${escapeHtml(entry.title)}</strong>
-        <span class="sub">${escapeHtml(formatRelativeTime(msg.created_at))} · ${escapeHtml(msg.kind)}</span>
+        <span class="sub">${isUpcoming(msg) ? '⏳ ' + escapeHtml(formatCountdown(msg.scheduled_for)) : escapeHtml(formatRelativeTime(effectiveAt(msg)))} · ${escapeHtml(msg.kind)}</span>
       </div>
       <div dir="auto" style="color:var(--fg-soft);">${escapeHtml((msg.body || msg.media_name || 'Media note').slice(0, 220))}</div>
     `;
     card.addEventListener('click', () => callbacks.jumpToTopic(entry.slug, msg.id));
     feed.appendChild(card);
   }
+}
+
+function renderUpcomingQueue(upcoming, todayKey) {
+  const box = document.getElementById('upcomingQueue');
+  box.innerHTML = '';
+
+  const all = [];
+  for (const [day, items] of upcoming) {
+    for (const it of items) all.push({ ...it, day });
+  }
+  all.sort((a, b) => effectiveAt(a.msg).localeCompare(effectiveAt(b.msg)));
+
+  if (!all.length) {
+    box.innerHTML =
+      '<div class="muted">Nothing queued. Press 🕒 beside <strong>Send</strong> (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) to schedule a note for later.</div>';
+    return;
+  }
+
+  const tomorrowKey = localDayKey(new Date(Date.now() + 86400e3));
+  const sat = new Date();
+  sat.setDate(sat.getDate() + ((6 - sat.getDay() + 7) % 7));
+  sat.setHours(23, 59, 59, 999);
+  const weekEndKey = localDayKey(sat);
+
+  const groups = [
+    { label: '📅 Today (Later)', items: [] },
+    { label: '🌅 Tomorrow', items: [] },
+    { label: '📆 This Week', items: [] },
+    { label: '🗓️ Later', items: [] },
+  ];
+  for (const it of all) {
+    if (it.day === todayKey) groups[0].items.push(it);
+    else if (it.day === tomorrowKey) groups[1].items.push(it);
+    else if (it.day <= weekEndKey) groups[2].items.push(it);
+    else groups[3].items.push(it);
+  }
+
+  for (const g of groups) {
+    if (!g.items.length) continue;
+    const head = document.createElement('div');
+    head.className = 'date-divider';
+    head.innerHTML = `<span>${escapeHtml(g.label)} · ${g.items.length}</span>`;
+    box.appendChild(head);
+    for (const it of g.items) box.appendChild(buildUpcomingCard(it.entry, it.msg, it.day));
+  }
+}
+
+function buildUpcomingCard(entry, msg, day) {
+  const card = document.createElement('div');
+  card.className = 'insp-item upcoming-item';
+  const hasMedia = Boolean(msg.media_url || (msg.attachments || []).length);
+  card.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+      <strong>${escapeHtml(entry.icon)} ${escapeHtml(entry.title)}</strong>
+      <span class="sub">⏳ ${escapeHtml(formatLocalTime(msg.scheduled_for))} · ${escapeHtml(formatCountdown(msg.scheduled_for))}</span>
+    </div>
+    <div class="sub">${escapeHtml(formatDateHeading(day))}${hasMedia ? ' · 📎 media' : ''}</div>
+    <div dir="auto" style="color:var(--fg-soft);">${escapeHtml((msg.body || msg.media_name || 'Media note').slice(0, 200))}</div>
+    <div class="row-gap">
+      <button type="button" class="tiny-btn q-open">📂 Open in Topic</button>
+      <button type="button" class="tiny-btn q-reschedule">🕒 Reschedule</button>
+      <button type="button" class="tiny-btn accent-text q-send">⚡ Send Now</button>
+    </div>`;
+  card.querySelector('.q-open').addEventListener('click', () => callbacks.jumpToTopic(entry.slug, msg.id));
+  card.querySelector('.q-reschedule').addEventListener('click', () => openScheduleModal({ entry, msg }));
+  card.querySelector('.q-send').addEventListener('click', () => sendNowMessage(entry, msg));
+  return card;
+}
+
+export function renderJournalView() {
+  if (!state.book) return;
+  const { logged, upcoming } = collectJournalBuckets();
+  const todayKey = localDayKey(new Date());
+
+  const upcomingTotal = [...upcoming.values()].reduce((n, v) => n + v.length, 0);
+  document.getElementById('upcomingCount').textContent = String(upcomingTotal);
+
+  const queueView = state.journalFilter === 'upcoming';
+  document.querySelectorAll('#journalFilterBar .seg-btn').forEach((b) => {
+    const on = b.dataset.jfilter === state.journalFilter;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.getElementById('journalDayHeader').hidden = queueView;
+  document.getElementById('journalDayActions').hidden = queueView;
+  document.getElementById('journalDayFeed').hidden = queueView;
+  document.getElementById('upcomingQueue').hidden = !queueView;
+
+  if (queueView) {
+    renderUpcomingQueue(upcoming, todayKey);
+    return;
+  }
+
+  renderCalendarGrid(logged, upcoming, todayKey);
+  renderSelectedDay(logged, upcoming);
 }
 
 // MEDIA & VOICE VAULT VIEW

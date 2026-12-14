@@ -35,9 +35,10 @@ use tokio::sync::{Notify, RwLock};
 use workspace::{
     append_message_rich, compute_backlinks, create_book, delete_entry, delete_media,
     delete_message, export_ai_context, list_books, load_book, move_message_to_entry,
-    sanitize_media_filename, sanitize_slug, save_book_meta, save_entry, save_media, search_book,
-    toggle_entry_pin, toggle_message_pin, toggle_message_star, update_entry_meta, update_message,
-    EntryDoc, EntryMetaPatch, MessageAttachment, StudioBookMeta,
+    promote_due_messages, sanitize_media_filename, sanitize_slug, save_book_meta, save_entry,
+    save_media, search_book, set_message_timestamp, toggle_entry_pin, toggle_message_pin,
+    toggle_message_star, update_entry_meta, update_message, EntryDoc, EntryMetaPatch,
+    MessageAttachment, StudioBookMeta,
 };
 
 const STUDIO_HTML: &str = include_str!("../../../ui/index.html");
@@ -180,6 +181,10 @@ fn build_app_router(state: StudioState) -> Router {
         .route(
             "/api/books/{slug}/entries/{entry}/messages/{msg_id}/move",
             post(api_move_message),
+        )
+        .route(
+            "/api/books/{slug}/entries/{entry}/messages/{msg_id}/timestamp",
+            post(api_set_message_timestamp),
         )
         .route("/api/books/{slug}/ai-export", get(api_ai_export))
         .route("/api/books/{slug}/render-preview", post(api_render_preview))
@@ -526,6 +531,10 @@ struct AppendMessageBody {
     audio_duration_ms: Option<u64>,
     #[serde(default)]
     attachments: Vec<MessageAttachment>,
+    /// Optional RFC 3339 stamp: in the past the note is backdated into history,
+    /// in the future it is queued as upcoming.
+    #[serde(default)]
+    custom_timestamp: Option<String>,
 }
 
 fn default_text_kind() -> String {
@@ -548,6 +557,7 @@ async fn api_append_message(
         req.reply_to,
         req.audio_duration_ms,
         req.attachments,
+        req.custom_timestamp,
     ) {
         Ok(doc) => (StatusCode::CREATED, Json(doc)).into_response(),
         Err(e) => (
@@ -602,6 +612,38 @@ async fn api_move_message(
             Json(json!({ "from": from_doc, "to": to_doc })),
         )
             .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetTimestampBody {
+    /// RFC 3339 moment to move the note to (past = backdate, future = reschedule).
+    timestamp: Option<String>,
+    /// Deliver an already-queued note immediately instead.
+    #[serde(default)]
+    send_now: bool,
+}
+
+/// Backdates or reschedules one note, or pushes a queued note live right now.
+async fn api_set_message_timestamp(
+    State(st): State<StudioState>,
+    AxumPath((slug, entry, msg_id)): AxumPath<(String, String, String)>,
+    Json(req): Json<SetTimestampBody>,
+) -> Response {
+    match set_message_timestamp(
+        &st.workspace_dir,
+        &slug,
+        &entry,
+        &msg_id,
+        req.timestamp,
+        req.send_now,
+    ) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -812,6 +854,7 @@ async fn api_build_for_viewer(
         single_html: false,
         sync_remote: false,
         changelog: None,
+        include_upcoming: false,
     };
     match export_and_publish(&st.workspace_dir, &slug, &req) {
         Ok(outcome) => (
@@ -1112,6 +1155,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Oru Studio running at {url}");
     println!("Managed workspace: {}", workspace_dir.display());
 
+    // Deliver queued notes the moment their scheduled time arrives.
+    {
+        let sched_dir = workspace_dir.clone();
+        rt.spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                match promote_due_messages(&sched_dir) {
+                    Ok(0) => {}
+                    Ok(n) => println!("Delivered {n} scheduled note(s)."),
+                    Err(e) => eprintln!("warning: could not deliver scheduled notes: {e}"),
+                }
+            }
+        });
+    }
+
     let shutdown_state = state.clone();
     let server_state = state.clone();
     let server_handle = rt.spawn(async move {
@@ -1300,14 +1360,60 @@ fn open_browser(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::load_entry;
     use tempfile::TempDir;
+
+    // ── timeline / scheduling helpers ────────────────────────────────────
+    fn seed_entry(ws: &Path, book: &str, slug: &str) {
+        save_entry(
+            ws,
+            book,
+            &EntryDoc {
+                slug: slug.to_string(),
+                title: "Timeline".to_string(),
+                locale: "en".to_string(),
+                pinned: false,
+                icon: "📓".to_string(),
+                folder: None,
+                parent_slug: None,
+                color: None,
+                archived: false,
+                order: None,
+                tags: Vec::new(),
+                messages: Vec::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+        )
+        .unwrap();
+    }
+
+    fn push(ws: &Path, book: &str, entry: &str, body: &str, at: Option<&str>) {
+        append_message_rich(
+            ws,
+            book,
+            entry,
+            "text".to_string(),
+            body.to_string(),
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            at.map(str::to_string),
+        )
+        .unwrap();
+    }
+
+    fn bodies(entry: &EntryDoc) -> Vec<&str> {
+        entry.messages.iter().map(|m| m.body.as_str()).collect()
+    }
 
     /// Regression test: an empty workspace used to leave the UI on an empty
     /// state whose "Create First Topic" button had no book to write into and
     /// therefore did nothing at all.
     #[test]
-    fn first_launch_seeds_an_empty_workspace_with_a_usable_starter_book() {
-        let dir = TempDir::new().unwrap();
+    fn first_launch_seeds_an_empty_workspace_with_a_usable_starter_book() {        let dir = TempDir::new().unwrap();
         let workspace = dir.path();
 
         bootstrap_workspace(workspace);
@@ -1327,6 +1433,222 @@ mod tests {
             !detail.entries.is_empty(),
             "the starter book must ship its welcome entry"
         );
+    }
+
+    /// A backdated note must slot into its historical position rather than the
+    /// end of the thread, and must not carry a schedule.
+    #[test]
+    fn backdated_message_sorts_into_history_not_the_end() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path();
+        let book = create_book(ws, "Timeline", None, None, Some("en")).unwrap();
+        let slug = book.meta.slug.clone();
+        seed_entry(ws, &slug, "t1");
+
+        push(ws, &slug, "t1", "first", None);
+        push(ws, &slug, "t1", "second", None);
+        push(ws, &slug, "t1", "way back", Some("2020-01-01T00:00:00Z"));
+
+        let entry = load_entry(ws, &slug, "t1").unwrap();
+        assert_eq!(bodies(&entry), vec!["way back", "first", "second"]);
+
+        let old = &entry.messages[0];
+        assert_eq!(old.created_at, "2020-01-01T00:00:00Z");
+        assert!(old.scheduled_for.is_none(), "past notes are history, not a queue");
+        assert!(!old.is_upcoming(&crate::workspace::now_rfc3339()));
+
+        // A rejected stamp must never reach disk.
+        assert!(
+            append_message_rich(
+                ws,
+                &slug,
+                "t1",
+                "text".into(),
+                "bad".into(),
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                Some("yesterday afternoon".into()),
+            )
+            .is_err()
+        );
+        assert_eq!(bodies(&load_entry(ws, &slug, "t1").unwrap()).len(), 3);
+    }
+
+    /// A queued note is set up correctly and embargoed from the compiled site,
+    /// the offline search index and the packed `.oru` until opted in.
+    #[test]
+    fn future_message_is_queued_and_embargoed_until_include_upcoming() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path();
+        let book = create_book(ws, "Queued", None, None, Some("en")).unwrap();
+        let slug = book.meta.slug.clone();
+        seed_entry(ws, &slug, "t1");
+
+        push(ws, &slug, "t1", "published later", Some("2030-01-01T00:00:00Z"));
+        push(ws, &slug, "t1", "visible now", None);
+
+        let now = crate::workspace::now_rfc3339();
+        let entry = load_entry(ws, &slug, "t1").unwrap();
+        let queued = entry
+            .messages
+            .iter()
+            .find(|m| m.body == "published later")
+            .expect("queued note present");
+        assert_eq!(queued.scheduled_for.as_deref(), Some("2030-01-01T00:00:00Z"));
+        assert!(queued.is_upcoming(&now));
+        // Sorted to the forward end of the timeline.
+        assert_eq!(entry.messages.last().unwrap().body, "published later");
+
+        let book = load_book(ws, &slug).unwrap();
+
+        // Default build: embargoed everywhere.
+        let dist = renderer::render_instant_dist(&book, false).unwrap();
+        let page = std::fs::read_to_string(dist.join("en/t1/index.html")).unwrap();
+        assert!(page.contains("visible now"));
+        assert!(!page.contains("published later"), "queued note must not ship");
+        let index = std::fs::read_to_string(dist.join("search-index.json")).unwrap();
+        assert!(!index.contains("published later"));
+
+        // …and therefore absent from the packed `.oru` as well.
+        let book_path = ws.join(&slug);
+        let oru = book_path.join("out").join(format!("{slug}.oru"));
+        std::fs::create_dir_all(oru.parent().unwrap()).unwrap();
+        oru_maker_core::pack_dist_directory(
+            &book_path,
+            &dist,
+            &oru_maker_core::PackOptions {
+                project_dir: book_path.clone(),
+                output_oru: oru.clone(),
+                skip_build: true,
+                single_html_out: None,
+                allow_origins: Vec::new(),
+                deterministic_timestamp: Some("2026-01-01T00:00:00Z".to_string()),
+            },
+        )
+        .unwrap();
+        let arch = OruArchive::open(&oru).unwrap();
+        let key = arch
+            .entries()
+            .keys()
+            .find(|k| k.ends_with("en/t1/index.html"))
+            .cloned()
+            .expect("topic page is always packed");
+        let packed = String::from_utf8_lossy(&arch.read_entry(&key).unwrap().bytes).into_owned();
+        assert!(packed.contains("visible now"));
+        assert!(!packed.contains("published later"), "queued note leaked into .oru");
+
+        // Opting in ships it, wearing the scheduled badge.
+        let dist = renderer::render_instant_dist(&book, true).unwrap();
+        let page = std::fs::read_to_string(dist.join("en/t1/index.html")).unwrap();
+        assert!(page.contains("published later"));
+        assert!(page.contains("⏳ Scheduled"));
+        let index = std::fs::read_to_string(dist.join("search-index.json")).unwrap();
+        assert!(index.contains("published later"));
+    }
+
+    /// Moving a note between past and future, and pushing it live, all persist.
+    #[test]
+    fn rescheduling_moves_between_past_and_future_and_send_now_promotes() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path();
+        let book = create_book(ws, "Reschedule", None, None, Some("en")).unwrap();
+        let slug = book.meta.slug.clone();
+        seed_entry(ws, &slug, "t1");
+        push(ws, &slug, "t1", "a note", None);
+
+        let id = load_entry(ws, &slug, "t1").unwrap().messages[0].id.clone();
+        let now = crate::workspace::now_rfc3339();
+
+        // now -> future
+        let doc = set_message_timestamp(
+            ws,
+            &slug,
+            "t1",
+            &id,
+            Some("2030-06-01T12:00:00Z".into()),
+            false,
+        )
+        .unwrap();
+        let m = &doc.messages[0];
+        assert_eq!(m.scheduled_for.as_deref(), Some("2030-06-01T12:00:00Z"));
+        assert_eq!(m.created_at, "2030-06-01T12:00:00Z");
+        assert!(m.is_upcoming(&now));
+
+        // future -> past
+        let doc = set_message_timestamp(
+            ws,
+            &slug,
+            "t1",
+            &id,
+            Some("2019-05-05T08:30:00Z".into()),
+            false,
+        )
+        .unwrap();
+        let m = &doc.messages[0];
+        assert!(m.scheduled_for.is_none());
+        assert_eq!(m.created_at, "2019-05-05T08:30:00Z");
+        assert!(!m.is_upcoming(&now));
+
+        // past -> future -> send now
+        set_message_timestamp(ws, &slug, "t1", &id, Some("2031-01-01T00:00:00Z".into()), false)
+            .unwrap();
+        assert!(load_entry(ws, &slug, "t1").unwrap().messages[0].is_upcoming(&now));
+
+        let doc = set_message_timestamp(ws, &slug, "t1", &id, None, true).unwrap();
+        let m = &doc.messages[0];
+        assert!(m.scheduled_for.is_none());
+        assert!(!m.is_upcoming(&now));
+
+        // …and it survives a fresh read from disk.
+        let reloaded = load_entry(ws, &slug, "t1").unwrap();
+        assert!(reloaded.messages[0].scheduled_for.is_none());
+        assert!(!reloaded.messages[0].is_upcoming(&now));
+
+        // Neither an invalid stamp nor a missing one is accepted.
+        assert!(set_message_timestamp(ws, &slug, "t1", &id, Some("noon".into()), false).is_err());
+        assert!(set_message_timestamp(ws, &slug, "t1", &id, None, false).is_err());
+    }
+
+    /// A queued note whose moment has passed is delivered automatically,
+    /// keeping its exact place in the timeline.
+    #[test]
+    fn due_messages_are_promoted_without_losing_their_position() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path();
+        let book = create_book(ws, "Promote", None, None, Some("en")).unwrap();
+        let slug = book.meta.slug.clone();
+        seed_entry(ws, &slug, "t1");
+
+        push(ws, &slug, "t1", "older", Some("2021-03-03T00:00:00Z"));
+        push(ws, &slug, "t1", "brand new", None);
+
+        // Simulate a note whose scheduled moment already elapsed: a real queued
+        // note carries its schedule in `created_at` too, and is still queued
+        // until the promoter runs (its time has passed, so it is no longer
+        // "upcoming").
+        let mut entry = load_entry(ws, &slug, "t1").unwrap();
+        entry.messages[0].created_at = "2022-07-07T07:07:07Z".into();
+        entry.messages[0].scheduled_for = Some("2022-07-07T07:07:07Z".into());
+        save_entry(ws, &slug, &entry).unwrap();
+        assert_eq!(
+            load_entry(ws, &slug, "t1").unwrap().messages[0].scheduled_for.as_deref(),
+            Some("2022-07-07T07:07:07Z"),
+            "a due note stays queued until the promoter runs"
+        );
+
+        assert_eq!(promote_due_messages(ws).unwrap(), 1);
+        assert_eq!(promote_due_messages(ws).unwrap(), 0, "promotion is idempotent");
+
+        let after = load_entry(ws, &slug, "t1").unwrap();
+        let m = &after.messages[0];
+        assert_eq!(m.body, "older");
+        assert!(m.scheduled_for.is_none());
+        assert_eq!(m.created_at, "2022-07-07T07:07:07Z", "position is preserved");
+        assert_eq!(bodies(&after), vec!["older", "brand new"]);
+        assert!(!m.is_upcoming(&crate::workspace::now_rfc3339()));
     }
 
     #[tokio::test]

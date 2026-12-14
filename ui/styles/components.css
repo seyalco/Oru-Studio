@@ -237,6 +237,7 @@
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .bubble.starred { border-color: rgba(251, 191, 36, 0.55); }
+.bubble.upcoming { border-style: dashed; border-color: var(--accent); }
 .bubble.flash-highlight { box-shadow: 0 0 0 3px var(--accent-ring); border-color: var(--accent); }
 .chat-workspace.textmaker-open .bubble { cursor: pointer; }
 .chat-workspace.textmaker-open .bubble:hover { border-color: var(--accent); }
@@ -630,6 +631,80 @@
 .cal-day.has-6 { background: var(--accent); color: #fff; font-weight: 800; }
 .cal-day.selected { border-color: var(--warning); box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.35); }
 .cal-day.empty { background: transparent; cursor: default; }
+
+/* Today marker (outline, so it never fights the `.selected` ring or the
+   dashed `.has-upcoming` border on days that are both). */
+.cal-day.is-today { outline: 2px solid var(--fg); outline-offset: -3px; font-weight: 800; }
+/* Future days that hold queued notes. */
+.cal-day.has-upcoming { position: relative; border: 1px dashed var(--accent); }
+.cal-up-badge {
+  position: absolute;
+  top: 0.1rem;
+  inset-inline-end: 0.15rem;
+  min-inline-size: 0.85rem;
+  padding: 0 0.18rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.58rem;
+  font-weight: 800;
+  line-height: 0.85rem;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+/* ── SCHEDULE / BACKDATE ───────────────────────────────────────────────── */
+.staged-time-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px dashed var(--accent);
+  border-radius: 0.55rem;
+  background: var(--accent-soft);
+  font-size: 0.8rem;
+  color: var(--fg);
+}
+.staged-time-banner[hidden] { display: none; }
+.staged-time-actions { display: flex; gap: 0.25rem; flex: 0 0 auto; }
+
+.send-btn.is-schedule { background: var(--accent); }
+.send-btn.is-backdate { background: #b45309; }
+.send-btn.is-backdate:hover { background: #92400e; }
+
+.schedule-status {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.schedule-status.is-future { background: var(--accent-soft); color: var(--accent); }
+.schedule-status.is-past { background: rgba(245, 158, 11, 0.18); color: #f59e0b; }
+.schedule-status.is-now { background: var(--surface-2); color: var(--muted); }
+
+.sched-presets { display: flex; flex-direction: column; gap: 0.75rem; }
+.sched-group { display: flex; flex-direction: column; gap: 0.4rem; }
+.sched-group .row-gap { flex-wrap: wrap; }
+
+/* ── UPCOMING QUEUE ───────────────────────────────────────────────────── */
+.upcoming-jumpbar {
+  display: flex;
+  justify-content: center;
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  padding-block: 0.3rem;
+}
+.date-divider.upcoming-divider span { color: var(--accent); font-weight: 800; }
+.date-divider.upcoming-divider::before,
+.date-divider.upcoming-divider::after {
+  background: repeating-linear-gradient(to right, var(--accent) 0 6px, transparent 6px 12px);
+}
+.insp-item.is-queued { border-inline-start: 3px dashed var(--accent); }
+.upcoming-item { border: 1px dashed var(--accent); background: var(--surface-2); }
+.upcoming-item .row-gap { margin-block-start: 0.35rem; }
 
 /* MEDIA VAULT GALLERY */
 .vault-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr)); gap: 0.85rem; }

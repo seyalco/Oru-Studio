@@ -20,6 +20,8 @@ export const SLASH_COMMANDS = [
   { cmd: '/table', icon: '📊', label: 'Table', snippet: ':::table\nColumn A | Column B\nValue 1 | Value 2\n:::' },
   { cmd: '/spoiler', icon: '🫣', label: 'Spoiler Box', snippet: '<Spoiler label="Click to reveal">\nHidden details\n</Spoiler>' },
   { cmd: '/date', icon: '📅', label: 'Insert Today Date', snippet: () => `**${new Date().toISOString().slice(0, 10)}** — ` },
+  { cmd: '/schedule', icon: '🕒', label: 'Schedule / Backdate This Note', action: 'schedule' },
+  { cmd: '/backdate', icon: '🕰️', label: 'Log This Note to a Past Date', action: 'schedule' },
   { cmd: '/voice', icon: '🎙️', label: 'Start Voice Memo', action: 'record-voice' },
 ];
 
@@ -312,6 +314,7 @@ export const state = {
   showArchived: false,
   // Composer staging
   stagedAttachments: [], // [{ kind, media_url, media_name, size_bytes, duration_ms }]
+  stagedTimestamp: null, // ISO-8601 UTC chosen in the schedule modal (past = backdate, future = queue)
   replyToMsgId: null,
   // Voice recorder
   mediaRecorder: null,
@@ -341,7 +344,13 @@ export const state = {
   // Journal calendar
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth(),
-  selectedJournalDay: new Date().toISOString().slice(0, 10),
+  // Local calendar day (never `toISOString()`, which is UTC and would push
+  // late-night notes onto the previous day).
+  selectedJournalDay: (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })(),
+  journalFilter: 'day', // 'day' | 'upcoming'
   // Media vault filter
   mediaFilter: 'all',
   // Move message modal target

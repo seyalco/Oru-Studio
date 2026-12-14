@@ -153,6 +153,9 @@
                       <!-- MULTI-ATTACHMENT STAGING TRAY -->
                       <div id="attachmentsTray" class="attachments-tray" hidden></div>
 
+                      <!-- STAGED SCHEDULE / BACKDATE BANNER -->
+                      <div id="stagedTimeBanner" class="staged-time-banner" hidden></div>
+
                       <form id="composerForm" class="composer-bar">
                         <div class="composer-tools">
                           <button id="recordVoiceBtn" class="icon-btn" type="button" title="Record Voice Memo (with live waveform &amp; caption)">🎙️</button>
@@ -160,6 +163,7 @@
                           <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
                           <label class="icon-btn" for="attachMediaInput" title="Attach Photos, Videos, or Files">📎</label>
                           <input id="attachMediaInput" type="file" multiple hidden />
+                          <button id="scheduleBtn" class="icon-btn" type="button" title="Schedule or backdate this note (Ctrl+Shift+Enter)">🕒</button>
                         </div>
 
                         <textarea
@@ -169,7 +173,7 @@
                           placeholder="Write a note, type / for commands or [[ to link a topic... (Enter to send)"
                         ></textarea>
 
-                        <button class="primary-btn send-btn" type="submit">Send</button>
+                        <button id="sendBtn" class="primary-btn send-btn" type="submit">Send</button>
                       </form>
                     </div>
                   </div>
@@ -273,7 +277,10 @@
                 <h2 style="margin:0;">📅 Daily Journal &amp; Activity Calendar</h2>
                 <div class="sub">Browse all diary entries, thoughts, and voice memos chronologically by day across every topic.</div>
               </div>
-              <button id="journalTodayBtn" class="ghost-btn compact-btn" type="button">Jump to Today</button>
+              <div class="row-gap">
+                <button id="journalTodayBtn" class="ghost-btn compact-btn" type="button">Jump to Today</button>
+                <button id="journalNextUpcomingBtn" class="ghost-btn compact-btn" type="button" hidden title="Jump to the next month that holds queued notes">⏭ Next Upcoming</button>
+              </div>
             </div>
             <div class="journal-grid">
               <div class="card">
@@ -288,11 +295,19 @@
                 <div id="calDaysGrid" class="cal-days" style="margin-block-start:0.35rem;"></div>
               </div>
               <div class="card stack">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div class="edit-mode-switch" id="journalFilterBar" role="tablist" aria-label="Journal view">
+                  <button type="button" class="seg-btn active" data-jfilter="day" role="tab" aria-selected="true">📅 Selected Day</button>
+                  <button type="button" class="seg-btn" data-jfilter="upcoming" role="tab" aria-selected="false">⏳ Upcoming Queue (<span id="upcomingCount">0</span>)</button>
+                </div>
+
+                <div id="journalDayHeader" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
                   <strong id="journalDayTitle">Select a day</strong>
                   <span id="journalDayCount" class="sub"></span>
                 </div>
+                <div id="journalDayActions" class="row-gap"></div>
                 <div id="journalDayFeed" class="stack"></div>
+
+                <div id="upcomingQueue" class="stack" hidden></div>
               </div>
             </div>
           </div>
@@ -395,6 +410,15 @@
                 <label class="check-row"><input id="pubSingleHtml" type="checkbox" /> Also export `--single-html`</label>
                 <label class="check-row"><input id="pubSyncRemote" type="checkbox" checked /> Upload &amp; update remote</label>
               </div>
+              <label class="check-row">
+                <input id="pubIncludeUpcoming" type="checkbox" />
+                Include future scheduled (upcoming) notes in compiled <code>.oru</code>
+              </label>
+              <p class="sub" style="margin:0;">
+                Queued notes are embargoed by default so a future chapter cannot leak early through
+                subscription sync. Applies to the Instant renderer; a full Astro build reads your
+                source notes directly.
+              </p>
               <div><button class="primary-btn" type="submit">🚀 Export &amp; Delta Sync</button></div>
               <div id="subLinkBox" class="sub-link-box" hidden>
                 <strong>One-Click Oru Viewer Subscription Link:</strong>
@@ -523,6 +547,42 @@
         <div class="row-gap" style="justify-content:flex-end;">
           <button id="cancelNewBook" class="ghost-btn" type="button">Cancel</button>
           <button class="primary-btn" type="submit">Create Book</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 2b. SCHEDULE / BACKDATE PICKER -->
+    <dialog id="scheduleModal" class="modal-dlg">
+      <form id="scheduleForm" class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <h3 id="scheduleModalHeading" style="margin:0;">🕒 Schedule / Backdate This Note</h3>
+          <span id="scheduleStatus" class="schedule-status"></span>
+        </div>
+        <p class="muted" style="margin:0;">
+          Pick any moment in the past to log the note into history, or any moment in the
+          future to queue it. Times are entered in your local timezone and stored as UTC.
+        </p>
+
+        <div class="sched-presets">
+          <div class="sched-group">
+            <strong class="sub">⏳ Upcoming presets</strong>
+            <div class="row-gap" id="futurePresets"></div>
+          </div>
+          <div class="sched-group">
+            <strong class="sub">🕰️ Backdate presets</strong>
+            <div class="row-gap" id="pastPresets"></div>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <label><span>Local date</span><input id="schedDate" type="date" dir="ltr" /></label>
+          <label><span>Local time</span><input id="schedTime" type="time" dir="ltr" /></label>
+        </div>
+
+        <div class="row-gap" style="justify-content:flex-end;">
+          <button id="schedResetBtn" class="ghost-btn" type="button">Reset to Now</button>
+          <button id="schedCancelBtn" class="ghost-btn" type="button">Cancel</button>
+          <button class="primary-btn" type="submit">Apply</button>
         </div>
       </form>
     </dialog>

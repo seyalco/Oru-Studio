@@ -28,6 +28,10 @@ pub struct PublishRequest {
     #[serde(default = "default_true")]
     pub sync_remote: bool,
     pub changelog: Option<String>,
+    /// Publish notes that are still waiting for their scheduled moment instead
+    /// of embargoing them from the compiled `.oru`.
+    #[serde(default)]
+    pub include_upcoming: bool,
 }
 
 fn default_mode() -> String {
@@ -86,7 +90,7 @@ pub fn export_and_publish(
     let pack = if req.mode == "astro" {
         pack_astro_project(&pack_opts)?
     } else {
-        let dist_dir = render_instant_dist(&book)?;
+        let dist_dir = render_instant_dist(&book, req.include_upcoming)?;
         pack_dist_directory(&book.path, &dist_dir, &pack_opts)?
     };
 
