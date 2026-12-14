@@ -90,9 +90,9 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        // The desktop hands the phone a pairing URL on http://…, so mixed content
-        // has to be tolerated for LAN sync while the page itself stays loopback.
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBLE);
+        // No mixed-content mode is set: this WebView only ever loads the
+        // loopback page, and every other host is handed to the system browser
+        // in shouldOverrideUrlLoading below.
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
