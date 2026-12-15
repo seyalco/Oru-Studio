@@ -169,13 +169,6 @@ export function initPaletteAndModals(cbs) {
       if (parent_slug) {
         state.sidebarScopeSlug = parent_slug;
       }
-      if (folder) {
-        const fKey = `${state.book.meta.slug}::${folder}`;
-        state.collapsedFolders.delete(fKey);
-        try {
-          localStorage.setItem('oru-studio-collapsed-folders', JSON.stringify([...state.collapsedFolders]));
-        } catch {}
-      }
       state.entrySlug = created.slug;
       await callbacks.reloadCurrentBook();
       showToast(parent_slug ? `Created child topic "${title}"` : `Created topic "${title}"`);

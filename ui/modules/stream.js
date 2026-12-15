@@ -23,10 +23,8 @@ import {
 } from './api.js';
 import {
   getActiveEntry,
-  isFolderCollapsed,
   SLASH_COMMANDS,
   state,
-  toggleFolderCollapsed,
 } from './state.js';
 
 let callbacks = {};
@@ -260,28 +258,51 @@ function buildTopicCard(e, opts = {}) {
   const avatarBorder = e.color ? `${e.color}66` : 'var(--border)';
 
   const subPillText = descendantCount > childCount
-    ? `↳ ${childCount} (${descendantCount})`
+    ? `↳ ${childCount} · ${descendantCount}`
     : `↳ ${childCount}`;
+
+  // Avoid noisy redundant folder pill when the folder name already matches the topic title.
+  const normFolder = (e.folder || '').trim();
+  const normTitle = (e.title || '').trim();
+  const displayFolderPill =
+    showFolderPill &&
+    normFolder &&
+    normFolder.toLowerCase() !== normTitle.toLowerCase();
+
+  const pills = [];
+  if (isScopedParent) {
+    pills.push('<span class="topic-pill topic-pill-accent">Parent</span>');
+  }
+  if (parentTitle) {
+    pills.push(`<span class="topic-pill" title="Child of ${escapeHtml(parentTitle)}">↳ ${escapeHtml(parentTitle)}</span>`);
+  }
+  if (!isScopedParent && childCount > 0) {
+    pills.push(
+      `<span class="topic-pill topic-pill-sub" title="${childCount} direct sub-topic(s)${descendantCount > childCount ? `, ${descendantCount} total` : ''}">${subPillText}</span>`
+    );
+  }
+  if (displayFolderPill) {
+    pills.push(`<span class="topic-pill topic-pill-folder">${escapeHtml(normFolder)}</span>`);
+  }
+  if (e.archived) {
+    pills.push('<span class="topic-pill">Archived</span>');
+  }
 
   card.innerHTML = `
     <div class="topic-avatar" style="background:${avatarBg};border-color:${avatarBorder};">${escapeHtml(e.icon || '📓')}</div>
     <div class="topic-info">
       <div class="topic-top">
-        <span class="topic-title">${e.pinned ? '📌 ' : ''}${escapeHtml(e.title)}</span>
+        <span class="topic-title" dir="auto">${e.pinned ? '📌 ' : ''}${escapeHtml(e.title)}</span>
         <span class="topic-time">${escapeHtml(formatRelativeTime(e.updated_at))}</span>
       </div>
-      <div class="topic-preview" dir="auto">${escapeHtml(preview.replace(/\s+/g, ' ').slice(0, 72))}</div>
-      <div class="topic-badges">
-        ${isScopedParent ? '<span class="topic-pill">Parent Topic</span>' : ''}
-        ${parentTitle ? `<span class="topic-pill" title="Child of ${escapeHtml(parentTitle)}">↳ ${escapeHtml(parentTitle)}</span>` : ''}
-        ${showFolderPill && e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
-        ${!isScopedParent && childCount > 0 ? `<span class="topic-pill" title="${childCount} direct sub-topic(s)${descendantCount > childCount ? `, ${descendantCount} total` : ''}">${subPillText}</span>` : ''}
-        ${e.archived ? `<span class="topic-pill">Archived</span>` : ''}
-        <span class="topic-count">${msgCount}</span>
+      <div class="topic-mid">
+        <span class="topic-preview" dir="auto">${escapeHtml(preview.replace(/\s+/g, ' ').slice(0, 72))}</span>
+        <span class="topic-count" title="${msgCount} note(s)">${msgCount}</span>
       </div>
+      ${pills.length ? `<div class="topic-badges">${pills.join('')}</div>` : ''}
     </div>
     <div class="topic-right-actions">
-      <button type="button" class="topic-menu-btn" title="Topic options">⋯</button>
+      <button type="button" class="topic-menu-btn" title="Topic options" aria-label="Topic options">⋯</button>
       ${canDrill ? '<span class="topic-drill-chevron" aria-hidden="true">›</span>' : ''}
     </div>
   `;
@@ -289,11 +310,13 @@ function buildTopicCard(e, opts = {}) {
   card.addEventListener('click', (ev) => {
     if (ev.target.closest('.topic-menu-btn')) return;
     if (canDrill) {
-      // Telegram Forum Group UX: clicking a parent topic drills the sidebar into it
-      // (showing the parent + 1 level below) while opening its notes in the chat pane!
+      // Telegram Forum Group UX: clicking a parent topic opens it pinned at the top of the sidebar
+      // (showing 1 level of direct children below) while displaying its notes in the chat pane.
       state.sidebarScopeSlug = e.slug;
       callbacks.selectEntry(e.slug, { openMobileChat: false });
       renderTopicsSidebar();
+      const entriesList = document.getElementById('entriesList');
+      if (entriesList) entriesList.scrollTop = 0;
       return;
     }
     callbacks.selectEntry(e.slug, { openMobileChat: true });
@@ -375,7 +398,6 @@ function buildTopicCard(e, opts = {}) {
 export function renderTopicsSidebar() {
   const list = document.getElementById('entriesList');
   if (!list || !state.book) return;
-  const bookSlug = state.book.meta.slug;
   const q = (document.getElementById('entrySearch').value || '').trim().toLowerCase();
   const allEntries = state.book.entries || [];
   const allBySlug = new Map(allEntries.map((e) => [e.slug, e]));
@@ -442,6 +464,7 @@ export function renderTopicsSidebar() {
     backBtn.addEventListener('click', () => {
       state.sidebarScopeSlug = upParent ? upParent.slug : null;
       renderTopicsSidebar();
+      list.scrollTop = 0;
     });
     navRow.appendChild(backBtn);
 
@@ -603,64 +626,19 @@ export function renderTopicsSidebar() {
   }
 
   const frag = document.createDocumentFragment();
-  const folderNamesPresent = new Set(roots.map((r) => (r.folder || '').trim()).filter(Boolean));
-  const shouldGroupByFolder = state.activeFolder === 'All' && folderNamesPresent.size > 0;
+  const showFolderTag = state.activeFolder === 'All';
 
-  const renderRootCard = (r, showFolderPill) => {
+  for (const r of roots) {
     const directKids = allChildrenMap.get(r.slug) || [];
     const totalDesc = directKids.length ? collectDescendants(r.slug).length : 0;
-    return buildTopicCard(r, {
-      childCount: directKids.length,
-      descendantCount: totalDesc,
-      canDrill: directKids.length > 0,
-      showFolderPill,
-    });
-  };
-
-  if (shouldGroupByFolder) {
-    const metaFolders = state.book.meta.folders?.length ? state.book.meta.folders : [];
-    const groups = new Map();
-    for (const f of metaFolders) groups.set(f, []);
-    for (const r of roots) {
-      const key = (r.folder || '').trim() || '__uncategorized__';
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(r);
-    }
-
-    for (const [folderKey, groupRoots] of groups.entries()) {
-      if (!groupRoots.length) continue;
-      const isUncat = folderKey === '__uncategorized__';
-      const label = isUncat ? 'Uncategorized' : folderKey;
-      const collapsed = isFolderCollapsed(bookSlug, folderKey);
-
-      const headerBtn = document.createElement('button');
-      headerBtn.type = 'button';
-      headerBtn.className = `folder-group-header ${collapsed ? 'collapsed' : ''}`;
-      headerBtn.setAttribute('aria-expanded', String(!collapsed));
-      headerBtn.title = collapsed ? `Expand ${label}` : `Collapse ${label}`;
-      headerBtn.innerHTML = `
-        <span class="folder-group-label">${isUncat ? '📂' : '📁'} ${escapeHtml(label)}</span>
-        <span class="folder-group-right">
-          <span class="folder-group-count">${groupRoots.length}</span>
-          <span class="collapse-chevron">▾</span>
-        </span>
-      `;
-      headerBtn.addEventListener('click', () => {
-        toggleFolderCollapsed(bookSlug, folderKey);
-        renderTopicsSidebar();
-      });
-      frag.appendChild(headerBtn);
-
-      if (!collapsed) {
-        for (const r of groupRoots) {
-          frag.appendChild(renderRootCard(r, false));
-        }
-      }
-    }
-  } else {
-    for (const r of roots) {
-      frag.appendChild(renderRootCard(r, false));
-    }
+    frag.appendChild(
+      buildTopicCard(r, {
+        childCount: directKids.length,
+        descendantCount: totalDesc,
+        canDrill: directKids.length > 0,
+        showFolderPill: showFolderTag,
+      })
+    );
   }
 
   list.appendChild(frag);
