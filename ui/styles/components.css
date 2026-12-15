@@ -126,20 +126,14 @@ html[dir='rtl'] .topic-card.active .topic-drill-chevron {
   transform: scaleX(-1) translateX(2px);
 }
 
-/* TELEGRAM FORUM-STYLE STICKY SCOPED PARENT HEADER IN SIDEBAR */
+/* TELEGRAM FORUM-STYLE SCOPED PARENT HEADER IN SIDEBAR */
 .sidebar-scope-bar {
-  position: sticky;
-  top: 0;
-  z-index: 6;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  padding: 0.55rem 0.58rem 0.6rem;
-  margin-block-end: 0.25rem;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  gap: 0.35rem;
+  padding: 0.32rem 0.2rem 0.38rem;
+  margin-block-end: 0.1rem;
+  border-block-end: 1px solid var(--border);
 }
 .sidebar-scope-nav {
   display: flex;
@@ -190,9 +184,8 @@ html[dir='rtl'] .topic-card.active .topic-drill-chevron {
 }
 .sidebar-scope-crumbs button:hover { text-decoration: underline; }
 .sidebar-scope-parent {
-  border: 1px solid var(--accent-ring);
-  background: var(--surface);
-  padding: 0.54rem 0.62rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
 }
 .scope-section-label {
   display: flex;

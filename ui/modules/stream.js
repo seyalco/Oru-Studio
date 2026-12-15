@@ -520,14 +520,15 @@ export function renderTopicsSidebar() {
       scopeBar.appendChild(crumbs);
     }
 
-    // Parent topic card itself (clickable to read/write in the parent topic!)
-    scopeBar.appendChild(
+    frag.appendChild(scopeBar);
+
+    // Parent topic card itself as the topmost scrollable entry (clickable to read/write in the parent topic)
+    frag.appendChild(
       buildTopicCard(parent, {
         isScopedParent: true,
         canDrill: false,
       })
     );
-    frag.appendChild(scopeBar);
 
     const directChildren = allChildrenMap.get(parent.slug) || [];
     const allDescendants = collectDescendants(parent.slug);
