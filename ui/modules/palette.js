@@ -5,6 +5,9 @@ import { getActiveEntry, state, TOPIC_COLORS } from './state.js';
 
 let callbacks = {};
 let selectedTopicColor = TOPIC_COLORS[0];
+let activeShareTarget = null; // { kind: 'authored', slug, title } | { kind: 'received', id, title }
+let qrCamStream = null;
+let qrScanTimer = null;
 
 /**
  * A topic only exists inside a book, so every topic entry point must have one.
@@ -39,6 +42,15 @@ export function initPaletteAndModals(cbs) {
     document.getElementById('vaultModal').close();
     callbacks.switchMode('received');
   });
+  document.getElementById('openScanQrFromVault')?.addEventListener('click', () => {
+    document.getElementById('vaultModal').close();
+    openScanQrModal();
+  });
+  document.getElementById('openScanQrFromSubsBtn')?.addEventListener('click', () => {
+    openScanQrModal();
+  });
+
+  initShareAndScanQrModals();
 
   // New book dialog
   document.getElementById('cancelNewBook').addEventListener('click', () => document.getElementById('newBookDialog').close());
@@ -224,9 +236,12 @@ export function openVaultModal() {
   list.innerHTML = '';
   for (const b of state.books || []) {
     const active = state.book?.meta?.slug === b.slug;
+    const row = document.createElement('div');
+    row.className = 'vault-row';
+
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `insp-item`;
+    btn.className = 'insp-item';
     if (active) btn.style.borderColor = 'var(--accent)';
     btn.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
@@ -240,7 +255,20 @@ export function openVaultModal() {
       state.entrySlug = null;
       await callbacks.loadBook(b.slug);
     });
-    list.appendChild(btn);
+
+    const qrBtn = document.createElement('button');
+    qrBtn.type = 'button';
+    qrBtn.className = 'vault-qr-btn';
+    qrBtn.title = `Share "${b.title}" via QR Code`;
+    qrBtn.textContent = '📱 QR';
+    qrBtn.addEventListener('click', () => {
+      document.getElementById('vaultModal').close();
+      openShareQrModal({ kind: 'authored', slug: b.slug, title: b.title });
+    });
+
+    row.appendChild(btn);
+    row.appendChild(qrBtn);
+    list.appendChild(row);
   }
 
   const recSec = document.getElementById('vaultReceivedSection');
@@ -251,6 +279,9 @@ export function openVaultModal() {
     if (subs.length) {
       recSec.hidden = false;
       for (const s of subs) {
+        const row = document.createElement('div');
+        row.className = 'vault-row';
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'insp-item';
@@ -269,13 +300,287 @@ export function openVaultModal() {
             callbacks.switchMode('received');
           }
         });
-        recList.appendChild(btn);
+
+        const qrBtn = document.createElement('button');
+        qrBtn.type = 'button';
+        qrBtn.className = 'vault-qr-btn';
+        qrBtn.title = `Share Read-Only "${s.title}" via QR Code`;
+        qrBtn.textContent = '📱 QR';
+        qrBtn.addEventListener('click', () => {
+          document.getElementById('vaultModal').close();
+          openShareQrModal({ kind: 'received', id: s.id, title: s.title });
+        });
+
+        row.appendChild(btn);
+        row.appendChild(qrBtn);
+        recList.appendChild(row);
       }
     } else {
       recSec.hidden = true;
     }
   }
   document.getElementById('vaultModal').showModal();
+}
+
+// ── SHARE BOOK VIA QR & SCAN QR / PASTE LINK MODALS ─────────────────────────
+
+async function loadShareQrPayload() {
+  if (!activeShareTarget) return;
+  const stage = document.getElementById('shareQrStage');
+  const notice = document.getElementById('shareQrNotice');
+  const linkBox = document.getElementById('shareQrLinkBox');
+  const linkCode = document.getElementById('shareQrLinkCode');
+  const linkLabel = document.getElementById('shareQrLinkLabel');
+  const sub = document.getElementById('shareQrSub');
+  const srcWrap = document.getElementById('shareQrSourceWrap');
+  const srcChk = document.getElementById('shareQrIncludeSource');
+
+  stage.innerHTML = '<div class="sub">Preparing QR code…</div>';
+  notice.hidden = true;
+  linkBox.hidden = true;
+
+  try {
+    let data;
+    if (activeShareTarget.kind === 'authored') {
+      const includeSource = Boolean(srcChk.checked);
+      data = await api(`/api/share/book/${encodeURIComponent(activeShareTarget.slug)}/qr`, {
+        method: 'POST',
+        body: JSON.stringify({ include_source: includeSource }),
+      });
+    } else {
+      data = await api(`/api/share/subscription/${encodeURIComponent(activeShareTarget.id)}/qr`, {
+        method: 'POST',
+      });
+    }
+
+    const modeBadge = data.mode === 'source'
+      ? '✍️ Editable Astro Source (LAN)'
+      : '🔒 Read-Only Subscription';
+    sub.textContent = `${modeBadge}${data.edition ? ` · v${data.edition}` : ''}`;
+
+    srcWrap.hidden = !data.can_include_source;
+    if (!data.can_include_source) srcChk.checked = false;
+
+    if (data.notice) {
+      notice.hidden = false;
+      notice.className = `share-qr-notice ${data.same_network_required || data.mode === 'source' ? 'is-warn' : ''}`;
+      notice.textContent = `${data.same_network_required ? '📡 ' : '🌐 '}${data.notice}`;
+    }
+
+    if (data.ok && data.qr_svg) {
+      stage.innerHTML = data.qr_svg;
+      linkBox.hidden = false;
+      linkLabel.textContent = data.mode === 'source'
+        ? 'Editable Astro Source Link (LAN)'
+        : 'Read-Only Subscription Link';
+      linkCode.textContent = data.share_url || data.raw_url || '';
+    } else {
+      stage.innerHTML = `<div class="muted" style="text-align:center;padding:0.8rem;">${escapeHtml(data.notice || 'QR code unavailable right now.')}</div>`;
+    }
+  } catch (err) {
+    stage.innerHTML = `<div class="sync-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+export function openShareQrModal(target) {
+  activeShareTarget = target;
+  document.getElementById('shareQrTitle').textContent = `📱 Share "${target.title}"`;
+  const srcChk = document.getElementById('shareQrIncludeSource');
+  // Strict Read-Only by default! User must explicitly opt-in to share Astro source.
+  if (srcChk) srcChk.checked = false;
+  document.getElementById('shareQrSourceWrap').hidden = target.kind !== 'authored';
+  document.getElementById('shareQrModal').showModal();
+  loadShareQrPayload();
+}
+
+function stopQrCamera() {
+  if (qrScanTimer) {
+    clearInterval(qrScanTimer);
+    qrScanTimer = null;
+  }
+  if (qrCamStream) {
+    qrCamStream.getTracks().forEach((t) => t.stop());
+    qrCamStream = null;
+  }
+  const camBox = document.getElementById('scanQrCamBox');
+  const video = document.getElementById('scanQrVideo');
+  const startBtn = document.getElementById('scanQrStartCamBtn');
+  const stopBtn = document.getElementById('scanQrStopCamBtn');
+  if (video) video.srcObject = null;
+  if (camBox) camBox.hidden = true;
+  if (startBtn) startBtn.hidden = false;
+  if (stopBtn) stopBtn.hidden = true;
+}
+
+async function startQrCamera() {
+  const statusEl = document.getElementById('scanQrStatus');
+  if (!navigator.mediaDevices?.getUserMedia) {
+    statusEl.textContent = 'Camera is not available here — paste the link from your clipboard below.';
+    return;
+  }
+  if (typeof window.BarcodeDetector !== 'function') {
+    statusEl.textContent = 'Built-in camera QR scanning requires BarcodeDetector (supported on Android WebView/Chrome). You can scan with your phone camera or paste the link below.';
+    return;
+  }
+  try {
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    qrCamStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false,
+    });
+    const video = document.getElementById('scanQrVideo');
+    video.srcObject = qrCamStream;
+    await video.play();
+    document.getElementById('scanQrCamBox').hidden = false;
+    document.getElementById('scanQrStartCamBtn').hidden = true;
+    document.getElementById('scanQrStopCamBtn').hidden = false;
+    statusEl.textContent = 'Point your camera at an Oru Studio QR code…';
+
+    qrScanTimer = setInterval(async () => {
+      if (!video || video.readyState < 2) return;
+      try {
+        const hits = await detector.detect(video);
+        const val = hits?.[0]?.rawValue?.trim();
+        if (val) {
+          stopQrCamera();
+          document.getElementById('scanQrLinkInput').value = val;
+          statusEl.textContent = '✓ QR code detected — importing…';
+          await handleBookDeepLink(val, {
+            autoUpdate: Boolean(document.getElementById('scanQrAutoUpdate')?.checked),
+            receiveNow: false,
+            closeModal: true,
+          });
+        }
+      } catch {}
+    }, 300);
+  } catch (err) {
+    stopQrCamera();
+    statusEl.textContent = `Camera error: ${err.message}. You can paste the link below instead.`;
+  }
+}
+
+export function openScanQrModal(prefill = '') {
+  const dlg = document.getElementById('scanQrModal');
+  const input = document.getElementById('scanQrLinkInput');
+  const statusEl = document.getElementById('scanQrStatus');
+  stopQrCamera();
+  input.value = prefill;
+  document.getElementById('scanQrAutoUpdate').checked = false;
+  statusEl.textContent = '';
+  dlg.showModal();
+  input.focus();
+}
+
+export async function handleBookDeepLink(rawLink, opts = {}) {
+  const link = String(rawLink || '').trim();
+  if (!link) return;
+  const statusEl = document.getElementById('scanQrStatus');
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = msg;
+  };
+
+  try {
+    if (link.startsWith('oru://import-source')) {
+      setStatus('Importing editable Astro source over LAN…');
+      showToast('Importing editable Astro source over LAN…');
+      const res = await api('/api/books/import-source', {
+        method: 'POST',
+        body: JSON.stringify({ source_link: link }),
+      });
+      if (opts.closeModal) {
+        stopQrCamera();
+        document.getElementById('scanQrModal')?.close();
+      }
+      await callbacks.reloadBooks(res.slug);
+      callbacks.switchMode('notebook');
+      showToast(`✅ Imported editable book "${res.title}" (${res.files_imported} files)`);
+      return;
+    }
+
+    // Read-Only subscription link (`oru://subscribe?url=...`, HTTP/HTTPS, LAN, or local path)
+    setStatus(opts.receiveNow ? 'Subscribing & receiving read-only .oru…' : 'Adding Read-Only subscription…');
+    const sub = await api('/api/subscriptions', {
+      method: 'POST',
+      body: JSON.stringify({
+        source: link,
+        auto_update: Boolean(opts.autoUpdate),
+        receive_now: Boolean(opts.receiveNow),
+      }),
+    });
+    if (opts.closeModal) {
+      stopQrCamera();
+      document.getElementById('scanQrModal')?.close();
+    }
+    await callbacks.refreshSubscriptions({ silent: true });
+    callbacks.switchMode('received');
+    showToast(
+      opts.receiveNow
+        ? `✅ Received Read-Only book "${sub.title}"`
+        : `✅ Added "${sub.title}" to Subscriptions — click Receive to download`
+    );
+  } catch (err) {
+    setStatus(`Error: ${err.message}`);
+    showToast(err.message);
+  }
+}
+
+function initShareAndScanQrModals() {
+  document.getElementById('closeShareQrBtn')?.addEventListener('click', () => {
+    document.getElementById('shareQrModal')?.close();
+  });
+  document.getElementById('shareQrIncludeSource')?.addEventListener('change', () => {
+    loadShareQrPayload();
+  });
+  document.getElementById('copyShareQrLinkBtn')?.addEventListener('click', () => {
+    navigator.clipboard?.writeText(document.getElementById('shareQrLinkCode')?.textContent || '');
+    showToast('Copied book share link');
+  });
+
+  const scanDlg = document.getElementById('scanQrModal');
+  document.getElementById('closeScanQrBtn')?.addEventListener('click', () => {
+    stopQrCamera();
+    scanDlg?.close();
+  });
+  scanDlg?.addEventListener('close', stopQrCamera);
+  document.getElementById('scanQrStartCamBtn')?.addEventListener('click', startQrCamera);
+  document.getElementById('scanQrStopCamBtn')?.addEventListener('click', stopQrCamera);
+  document.getElementById('scanQrPasteBtn')?.addEventListener('click', async () => {
+    const statusEl = document.getElementById('scanQrStatus');
+    try {
+      const txt = (await navigator.clipboard.readText()).trim();
+      if (!txt) {
+        statusEl.textContent = 'Clipboard is empty.';
+        return;
+      }
+      document.getElementById('scanQrLinkInput').value = txt;
+      statusEl.textContent = 'Pasted link from clipboard.';
+    } catch {
+      statusEl.textContent = 'Clipboard read blocked — press Ctrl+V (or long-press Paste) inside the input box.';
+      document.getElementById('scanQrLinkInput')?.focus();
+    }
+  });
+  document.getElementById('scanQrForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = document.getElementById('scanQrLinkInput').value.trim();
+    if (!val) return;
+    await handleBookDeepLink(val, {
+      autoUpdate: Boolean(document.getElementById('scanQrAutoUpdate')?.checked),
+      receiveNow: false,
+      closeModal: true,
+    });
+  });
+  document.getElementById('scanQrReceiveNowBtn')?.addEventListener('click', async () => {
+    const val = document.getElementById('scanQrLinkInput').value.trim();
+    if (!val) {
+      document.getElementById('scanQrLinkInput')?.focus();
+      return;
+    }
+    await handleBookDeepLink(val, {
+      autoUpdate: Boolean(document.getElementById('scanQrAutoUpdate')?.checked),
+      receiveNow: true,
+      closeModal: true,
+    });
+  });
 }
 
 function collectDescendantSlugs(entries, rootSlug) {
@@ -439,6 +744,7 @@ async function renderPaletteResults() {
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '🚀', title: 'Publish New Read-Only Release', sub: 'Build & release a new version for local/network subscribers', run: () => callbacks.openQuickPublishModal() },
     { icon: '📥', title: 'Received Books & Subscriptions', sub: 'Subscribe, explicitly receive updates, or read Read-Only books', run: () => callbacks.switchMode('received') },
+    { icon: '📷', title: 'Scan QR / Paste Book Link', sub: 'Scan a book QR code or paste an oru:// link from clipboard', run: () => openScanQrModal() },
     { icon: '🔍', title: 'Check All Subscriptions for Updates', sub: 'Check feeds for newer releases without auto-downloading', run: () => { callbacks.switchMode('received'); callbacks.checkAllSubscriptionsNow(); } },
     { icon: '☁️', title: 'Publish & Delta Sync Settings', sub: 'Export .oru + incremental sync + LAN Read-Only Share', run: () => callbacks.switchMode('publish') },
     { icon: '⏳', title: 'View Upcoming Scheduled Notes', sub: 'Open the Journal upcoming queue', run: () => callbacks.viewUpcomingQueue() },

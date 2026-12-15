@@ -1340,6 +1340,91 @@ html[dir='rtl'] .topic-card.active .topic-drill-chevron {
   color: var(--muted);
   word-break: break-all;
 }
+
+/* VAULT SWITCHER QR SHARE & SCANNER */
+.vault-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.4rem;
+}
+.vault-row > .insp-item { flex: 1; min-width: 0; }
+.vault-qr-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.22rem;
+  padding: 0 0.65rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.vault-qr-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.share-qr-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  min-block-size: 13.5rem;
+}
+.share-qr-stage svg {
+  inline-size: min(228px, 68vw);
+  block-size: min(228px, 68vw);
+  border-radius: 0.65rem;
+  background: #fff;
+  padding: 6px;
+  box-shadow: var(--shadow-md);
+}
+.share-qr-notice {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  padding: 0.55rem 0.72rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+.share-qr-notice.is-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+}
+.share-source-optin {
+  font-size: 0.8rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.55rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.scan-qr-cam-box {
+  position: relative;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #050810;
+  border: 1px solid var(--border);
+  aspect-ratio: 4 / 3;
+}
+.scan-qr-cam-box[hidden] { display: none; }
+.scan-qr-cam-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.scan-qr-frame {
+  position: absolute;
+  inset: 18%;
+  border: 2px solid var(--accent);
+  border-radius: 0.75rem;
+  box-shadow: 0 0 0 999px rgba(5, 8, 16, 0.45);
+  pointer-events: none;
+}
 .sub-link-box {
   background: var(--surface-2);
   border: 1px solid var(--border);

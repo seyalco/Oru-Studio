@@ -86,10 +86,12 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileChooser;
     private volatile String activeUrl;
     private volatile boolean pageReady;
+    private volatile String pendingDeepLink;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        captureDeepLinkIntent(getIntent());
         configureSystemBars();
         requestNeededPermissions();
 
@@ -110,6 +112,36 @@ public class MainActivity extends Activity {
         setContentView(rootLayout);
         configureWebView(web);
         bootEmbeddedRuntime();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureDeepLinkIntent(intent);
+        flushPendingDeepLink();
+    }
+
+    private void captureDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data != null && "oru".equalsIgnoreCase(data.getScheme())) {
+            pendingDeepLink = data.toString();
+        }
+    }
+
+    private void flushPendingDeepLink() {
+        final String link = pendingDeepLink;
+        if (link == null || !pageReady || web == null) return;
+        pendingDeepLink = null;
+        final String jsArg = org.json.JSONObject.quote(link);
+        runOnUiThread(() -> {
+            if (web != null) {
+                web.evaluateJavascript(
+                        "(function(){try{if(window.__oruHandleDeepLink)window.__oruHandleDeepLink(" + jsArg + ");}catch(e){console.error(e);}})()",
+                        null);
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -268,6 +300,7 @@ public class MainActivity extends Activity {
                 if (url != null && (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:"))) {
                     pageReady = true;
                     hideSplash();
+                    flushPendingDeepLink();
                 }
             }
 

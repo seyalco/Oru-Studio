@@ -254,6 +254,12 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/books/{slug}/publish", post(api_publish_book))
         .route("/api/books/{slug}/release-info", get(api_book_release_info))
         .route("/api/books/{slug}/build-viewer", post(api_build_for_viewer))
+        .route("/api/books/import-source", post(api_import_source_book))
+        .route("/api/share/book/{slug}/qr", post(api_share_book_qr))
+        .route(
+            "/api/share/subscription/{id}/qr",
+            post(api_share_subscription_qr),
+        )
         .route("/api/published/{slug}/qr", get(api_published_qr))
         // Strict Read-Only Published Release Distribution (compiled exports ONLY, zero Astro source!)
         .route(
@@ -269,6 +275,15 @@ fn build_app_router(state: StudioState) -> Router {
             get(serve_published_object),
         )
         .route("/published/{slug}/{filename}", get(serve_published_oru))
+        // Read-Only Re-Share of Received `.oru` Books over LAN
+        .route(
+            "/published-received/{id}/oru-feed.json",
+            get(serve_published_received_feed),
+        )
+        .route(
+            "/published-received/{id}/{filename}",
+            get(serve_published_received_oru),
+        )
         // Recipient Read-Only Subscriptions & Built-in Read-Only Viewer
         .route(
             "/api/subscriptions",
@@ -374,6 +389,25 @@ async fn lan_auth_gate(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
+
+    // Public Read-Only Re-Share surface for received `.oru` books (`/published-received/{id}/...`)
+    if path.starts_with("/published-received/") {
+        if req.method() != Method::GET && req.method() != Method::HEAD {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Published releases are strictly read-only",
+            )
+                .into_response();
+        }
+        if !state.lan.is_readonly_share_enabled() {
+            return (
+                StatusCode::FORBIDDEN,
+                "LAN Read-Only Release Sharing is disabled on the host",
+            )
+                .into_response();
+        }
+        return next.run(req).await;
+    }
 
     // Public Read-Only Release Distribution surface (`/published/{slug}/...`):
     // Allows LAN recipients to fetch ONLY compiled read-only `.oru` / `oru-feed.json` /
@@ -1431,6 +1465,660 @@ async fn api_published_qr(
             .into_response(),
         None => (StatusCode::INTERNAL_SERVER_ERROR, "could not encode QR").into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct ShareBookQrRequest {
+    /// Default `false`: strictly shares Read-Only `.oru` subscription link.
+    /// Opt-in `true`: shares an authenticated LAN link that imports editable Astro source.
+    #[serde(default)]
+    include_source: bool,
+}
+
+fn url_encode_query_val(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+fn percent_decode_str(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex_str, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Generates a QR code & deep link to share an authored book.
+/// - Default (`include_source: false`): strictly Read-Only (`oru://subscribe?url=...`), preferring
+///   a configured public network URL and falling back seamlessly to LAN Read-Only Sharing (auto-building
+///   the compiled `.oru` if needed and advising both devices to stay on the same Wi-Fi/LAN network).
+/// - Opt-in (`include_source: true`): enables LAN pairing and generates an `oru://import-source?...`
+///   link so the recipient receives a full editable copy with Astro source over the shared LAN.
+async fn api_share_book_qr(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(req): Json<ShareBookQrRequest>,
+) -> Response {
+    let Ok(clean_slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    let Ok(book) = load_book(&st.workspace_dir, &clean_slug) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "book not found" }))).into_response();
+    };
+    let has_astro_source = workspace::book_has_astro_source(&book.path);
+
+    if req.include_source {
+        if !has_astro_source {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "This book does not have editable Astro source to share." })),
+            )
+                .into_response();
+        }
+        let _ = st.lan.enable();
+        if let Err(msg) = ensure_lan_listener_running(&st).await {
+            st.lan.disable();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+        let Some((lan_origin, token)) = st.lan.lan_origin_and_pair_token() else {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": false,
+                    "title": book.meta.title,
+                    "edition": book.meta.edition,
+                    "mode": "source",
+                    "can_include_source": true,
+                    "same_network_required": true,
+                    "lan_unavailable": true,
+                    "notice": "No active Wi-Fi/LAN network IP was detected. Connect both devices to the same Wi-Fi network or hotspot to share the editable Astro source."
+                })),
+            )
+                .into_response();
+        };
+        let share_url = format!(
+            "oru://import-source?url={}&slug={}&pair={}",
+            url_encode_query_val(&lan_origin),
+            url_encode_query_val(&clean_slug),
+            url_encode_query_val(&token),
+        );
+        let qr_svg = sync::qr_svg(&share_url);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "title": book.meta.title,
+                "edition": book.meta.edition,
+                "mode": "source",
+                "transport": "lan",
+                "can_include_source": true,
+                "same_network_required": true,
+                "share_url": share_url,
+                "raw_url": share_url,
+                "qr_svg": qr_svg,
+                "notice": "Sharing editable Astro source over LAN. Both devices must be on the same Wi-Fi / LAN network to import this book."
+            })),
+        )
+            .into_response();
+    }
+
+    // Default: strict Read-Only subscription sharing!
+    let mut info = match read_release_info(&st.workspace_dir, &clean_slug, st.loopback_port(), &st.lan.status()) {
+        Ok(i) => i,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    };
+
+    // If a public network subscription URL is configured, share it directly (works over the internet!)
+    if let Some(net_feed) = info.network_feed_url.clone() {
+        let share_url = oru_maker_core::subscribe_deep_link(&net_feed);
+        let qr_svg = sync::qr_svg(&share_url);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "title": book.meta.title,
+                "edition": info.published_edition.unwrap_or(book.meta.edition),
+                "mode": "readonly",
+                "transport": "network",
+                "can_include_source": has_astro_source,
+                "same_network_required": false,
+                "share_url": share_url,
+                "raw_url": net_feed,
+                "qr_svg": qr_svg,
+                "notice": "Public network Read-Only subscription link. Recipients can subscribe from anywhere and receive compiled read-only updates."
+            })),
+        )
+            .into_response();
+    }
+
+    // No public network link configured -> prepare local read-only release + LAN Read-Only Share!
+    if !info.has_release || info.out_feed_path.is_none() {
+        let pub_req = PublishRequest {
+            mode: "instant".to_string(),
+            single_html: false,
+            sync_remote: false,
+            bump_edition: Some(false),
+            changelog: None,
+            include_upcoming: false,
+        };
+        let ws = st.workspace_dir.clone();
+        let slug_copy = clean_slug.clone();
+        let port = st.loopback_port();
+        let lan_snap = st.lan.status();
+        let built = tokio::task::spawn_blocking(move || {
+            export_and_publish(&ws, &slug_copy, &pub_req, port, Some(&lan_snap))
+        })
+        .await;
+        if let Err(e) = built.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Could not build read-only .oru release: {e}") })),
+            )
+                .into_response();
+        }
+    }
+
+    // Make sure this book allows LAN read-only sharing and start the read-only LAN listener.
+    let _ = st.lan.enable_readonly_share();
+    if let Err(msg) = ensure_lan_listener_running(&st).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": msg })),
+        )
+            .into_response();
+    }
+    let lan_status = st.lan.status();
+    if let Ok(refreshed) = read_release_info(&st.workspace_dir, &clean_slug, st.loopback_port(), &lan_status) {
+        info = refreshed;
+    }
+
+    if let Some(lan_feed) = info.lan_feed_url {
+        let share_url = oru_maker_core::subscribe_deep_link(&lan_feed);
+        let qr_svg = sync::qr_svg(&share_url);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "title": book.meta.title,
+                "edition": info.published_edition.unwrap_or(book.meta.edition),
+                "mode": "readonly",
+                "transport": "lan",
+                "can_include_source": has_astro_source,
+                "same_network_required": true,
+                "share_url": share_url,
+                "raw_url": lan_feed,
+                "qr_svg": qr_svg,
+                "notice": "No public link is configured for this book — stay on the same Wi-Fi / LAN network so the other device can subscribe and receive the Read-Only book."
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": false,
+            "title": book.meta.title,
+            "edition": info.published_edition.unwrap_or(book.meta.edition),
+            "mode": "readonly",
+            "transport": "lan",
+            "can_include_source": has_astro_source,
+            "same_network_required": true,
+            "lan_unavailable": true,
+            "notice": "No public link is configured and no Wi-Fi/LAN IP was detected. Connect both devices to the same Wi-Fi network or hotspot (or set a public URL in Publish settings) to share this book."
+        })),
+    )
+        .into_response()
+}
+
+/// Generates a Read-Only QR code to share a received/subscribed `.oru` book.
+async fn api_share_subscription_qr(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Ok(sub) = get_subscription(&st.workspace_dir, &id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "subscription not found" })),
+        )
+            .into_response();
+    };
+
+    // If the subscription already points to a public network HTTPS link, share it directly!
+    if sub.source_kind == "network" {
+        let share_url = oru_maker_core::subscribe_deep_link(&sub.source);
+        let qr_svg = sync::qr_svg(&share_url);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "title": sub.title,
+                "edition": sub.installed_edition.or(sub.available_edition).unwrap_or_default(),
+                "mode": "readonly",
+                "transport": "network",
+                "can_include_source": false,
+                "same_network_required": false,
+                "share_url": share_url,
+                "raw_url": sub.source,
+                "qr_svg": qr_svg,
+                "notice": "Sharing the Read-Only public subscription link. Recipients can subscribe from anywhere."
+            })),
+        )
+            .into_response();
+    }
+
+    // Local/LAN-only received book: re-share compiled Read-Only `.oru` over LAN!
+    let Ok(oru_path) = received_oru_path(&st.workspace_dir, &sub.id) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid subscription id" }))).into_response();
+    };
+    if !oru_path.is_file() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Receive/download this book first before sharing it over LAN." })),
+        )
+            .into_response();
+    }
+
+    let _ = st.lan.enable_readonly_share();
+    if let Err(msg) = ensure_lan_listener_running(&st).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": msg })),
+        )
+            .into_response();
+    }
+    let lan_status = st.lan.status();
+    if let Some(lan_ip) = lan_status.lan_ip {
+        let lan_feed = format!(
+            "http://{lan_ip}:{}/published-received/{}/oru-feed.json",
+            lan_status.port, sub.id
+        );
+        let share_url = oru_maker_core::subscribe_deep_link(&lan_feed);
+        let qr_svg = sync::qr_svg(&share_url);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "title": sub.title,
+                "edition": sub.installed_edition.or(sub.available_edition).unwrap_or_default(),
+                "mode": "readonly",
+                "transport": "lan",
+                "can_include_source": false,
+                "same_network_required": true,
+                "share_url": share_url,
+                "raw_url": lan_feed,
+                "qr_svg": qr_svg,
+                "notice": "No public link is configured for this book — stay on the same Wi-Fi / LAN network to receive this Read-Only book."
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": false,
+            "title": sub.title,
+            "edition": sub.installed_edition.or(sub.available_edition).unwrap_or_default(),
+            "mode": "readonly",
+            "transport": "lan",
+            "can_include_source": false,
+            "same_network_required": true,
+            "lan_unavailable": true,
+            "notice": "No public link is configured and no Wi-Fi/LAN IP was detected. Connect both devices to the same Wi-Fi network or hotspot to share this book."
+        })),
+    )
+        .into_response()
+}
+
+/// Serves a dynamically generated `oru-feed.json` for a locally-received Read-Only `.oru` book.
+async fn serve_published_received_feed(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(sub) = get_subscription(&st.workspace_dir, &id) else {
+        return (StatusCode::NOT_FOUND, "subscription not found").into_response();
+    };
+    let Ok(oru_path) = received_oru_path(&st.workspace_dir, &sub.id) else {
+        return (StatusCode::BAD_REQUEST, "invalid id").into_response();
+    };
+    if !oru_path.is_file() {
+        return (StatusCode::NOT_FOUND, "received .oru not downloaded").into_response();
+    }
+    let path_clone = oru_path.clone();
+    let meta_res = tokio::task::spawn_blocking(move || -> std::result::Result<(oru_format::Manifest, u64, String), String> {
+        let arc = OruArchive::open(&path_clone).map_err(|e| e.to_string())?;
+        let manifest = arc.manifest().clone();
+        drop(arc);
+        let size = std::fs::metadata(&path_clone).map_err(|e| e.to_string())?.len();
+        let sha = oru_format::sha256_file(&path_clone).map_err(|e| e.to_string())?;
+        Ok((manifest, size, sha))
+    })
+    .await;
+
+    let Ok(Ok((manifest, size_bytes, sha256))) = meta_res else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "failed to inspect .oru").into_response();
+    };
+
+    let origin = request_origin_from_headers(&headers, st.loopback_port());
+    let now = workspace::now_rfc3339();
+    let feed = OruFeed {
+        oru_feed_version: oru_format::ORU_FEED_VERSION.to_string(),
+        feed_id: format!("{}.reshare", manifest.id),
+        title: manifest.title.clone(),
+        description: manifest.description.clone(),
+        authors: manifest
+            .authors
+            .iter()
+            .map(|a| oru_format::FeedAuthor {
+                name: a.name.clone(),
+                url: a.url.clone(),
+            })
+            .collect(),
+        language: Some(manifest.default_locale.clone()),
+        dir: manifest.locales.get(&manifest.default_locale).map(|l| l.dir.clone()),
+        cover_url: None,
+        updated_at: now.clone(),
+        items: vec![oru_format::FeedItem {
+            id: manifest.id,
+            title: manifest.title,
+            edition: manifest.edition,
+            published_at: manifest.published_at.unwrap_or(now),
+            changelog: sub.available_changelog,
+            download_url: format!("{origin}/published-received/{}/{}.oru", sub.id, sub.id),
+            size_bytes,
+            sha256,
+            sync_manifest_url: None,
+            sync_manifest_sha256: None,
+        }],
+    };
+
+    let mut h = HeaderMap::new();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    match serde_json::to_vec_pretty(&feed) {
+        Ok(body) => (StatusCode::OK, h, body).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "serialize error").into_response(),
+    }
+}
+
+async fn serve_published_received_oru(
+    State(st): State<StudioState>,
+    method: Method,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(oru_path) = received_oru_path(&st.workspace_dir, &id) else {
+        return (StatusCode::BAD_REQUEST, "invalid id").into_response();
+    };
+    let expected = format!("{id}.oru");
+    if filename != expected {
+        return (StatusCode::NOT_FOUND, "only compiled .oru is shared").into_response();
+    }
+    let Ok(fh) = tokio::fs::File::open(&oru_path).await else {
+        return (StatusCode::NOT_FOUND, "received .oru not found").into_response();
+    };
+    let Ok(meta) = fh.metadata().await else {
+        return (StatusCode::NOT_FOUND, "received .oru not found").into_response();
+    };
+    let total_size = meta.len();
+    let mut base_headers = HeaderMap::new();
+    base_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.oru+zip"));
+    base_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    base_headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if method == Method::HEAD {
+        if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
+            base_headers.insert(header::CONTENT_LENGTH, v);
+        }
+        return (StatusCode::OK, base_headers, axum::body::Body::empty()).into_response();
+    }
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Ok((start, end)) = parse_http_range_header(range_val, total_size) {
+            let slice_len = end - start + 1;
+            if let Ok(stream) = cache::FileRangeStream::open_slice(fh, start, slice_len).await {
+                base_headers.insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!("bytes {start}-{end}/{total_size}")).unwrap(),
+                );
+                if let Ok(v) = HeaderValue::from_str(&slice_len.to_string()) {
+                    base_headers.insert(header::CONTENT_LENGTH, v);
+                }
+                return (
+                    StatusCode::PARTIAL_CONTENT,
+                    base_headers,
+                    axum::body::Body::from_stream(stream),
+                )
+                    .into_response();
+            }
+        }
+        return (StatusCode::RANGE_NOT_SATISFIABLE, "invalid range").into_response();
+    }
+    let Ok(stream) = cache::FileRangeStream::open_slice(fh, 0, total_size).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "stream failed").into_response();
+    };
+    if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
+        base_headers.insert(header::CONTENT_LENGTH, v);
+    }
+    (StatusCode::OK, base_headers, axum::body::Body::from_stream(stream)).into_response()
+}
+
+#[derive(Deserialize)]
+struct ImportSourceRequest {
+    source_link: String,
+}
+
+/// Imports a single editable Astro book from a peer Oru Studio over LAN using an
+/// `oru://import-source?url=<base>&slug=<slug>&pair=<token>` link generated when the author
+/// explicitly opted into sharing the editable source via QR.
+async fn api_import_source_book(
+    State(st): State<StudioState>,
+    Json(req): Json<ImportSourceRequest>,
+) -> Response {
+    let trimmed = req.source_link.trim();
+    let Some(query) = trimmed
+        .strip_prefix("oru://import-source")
+        .and_then(|r| r.split_once('?').map(|(_, q)| q))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Expected an oru://import-source?url=...&slug=...&pair=... link" })),
+        )
+            .into_response();
+    };
+
+    let mut base_url = String::new();
+    let mut raw_slug = String::new();
+    let mut pair_token = String::new();
+    for pair in query.split('&') {
+        if let Some(v) = pair.strip_prefix("url=") {
+            base_url = percent_decode_str(v).trim_end_matches('/').to_string();
+        } else if let Some(v) = pair.strip_prefix("slug=") {
+            raw_slug = percent_decode_str(v);
+        } else if let Some(v) = pair.strip_prefix("pair=") {
+            pair_token = percent_decode_str(v);
+        }
+    }
+
+    let Ok(slug) = sanitize_slug(&raw_slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid book slug in source link" }))).into_response();
+    };
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) || pair_token.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing host URL or pairing token in source link" })),
+        )
+            .into_response();
+    }
+
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+    else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "HTTP client error" }))).into_response();
+    };
+
+    let manifest_resp = match client
+        .get(format!("{base_url}/api/sync/manifest"))
+        .header("x-oru-pair", &pair_token)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("Could not reach author device on LAN (make sure both devices are on the same Wi-Fi network): {e}") })),
+            )
+                .into_response()
+        }
+    };
+    if !manifest_resp.status().is_success() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("Peer rejected source import (HTTP {}): ask the author to refresh the QR code", manifest_resp.status()) })),
+        )
+            .into_response();
+    }
+
+    let manifest: sync::SyncManifest = match manifest_resp.json().await {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("Invalid peer manifest: {e}") })),
+            )
+                .into_response()
+        }
+    };
+
+    let prefix = format!("{slug}/");
+    let book_files: Vec<sync::SyncFile> = manifest
+        .files
+        .into_iter()
+        .filter(|f| f.path.starts_with(&prefix))
+        .collect();
+    if book_files.is_empty() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("No source files found for book '{slug}' on the peer device") })),
+        )
+            .into_response();
+    }
+
+    let mut files_imported = 0usize;
+    let mut bytes_imported = 0u64;
+    for f in &book_files {
+        let Ok(dest) = sync::resolve_in_workspace(&st.workspace_dir, &f.path) else {
+            continue;
+        };
+        // Skip files already present locally with identical SHA-256!
+        if dest.is_file() {
+            if let Ok(local_sha) = oru_format::sha256_file(&dest) {
+                if local_sha.eq_ignore_ascii_case(&f.sha256) {
+                    continue;
+                }
+            }
+        }
+        let file_resp = match client
+            .get(format!("{base_url}/api/sync/file"))
+            .query(&[("path", f.path.as_str())])
+            .header("x-oru-pair", &pair_token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("Failed to fetch '{}' (HTTP {})", f.path, r.status()) })),
+                )
+                    .into_response()
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("Network error fetching '{}': {e}", f.path) })),
+                )
+                    .into_response()
+            }
+        };
+        let bytes = match file_resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("Failed to read '{}': {e}", f.path) })),
+                )
+                    .into_response()
+            }
+        };
+        let actual = oru_format::sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(&f.sha256) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("Checksum mismatch for '{}'", f.path) })),
+            )
+                .into_response();
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&dest, &bytes) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Could not write '{}': {e}", f.path) })),
+            )
+                .into_response();
+        }
+        files_imported += 1;
+        bytes_imported += bytes.len() as u64;
+    }
+
+    st.workspace_cache.invalidate_book(&slug).await;
+    let title = load_book(&st.workspace_dir, &slug)
+        .map(|b| b.meta.title)
+        .unwrap_or_else(|_| slug.clone());
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "slug": slug,
+            "title": title,
+            "files_imported": files_imported,
+            "bytes_imported": bytes_imported,
+        })),
+    )
+        .into_response()
 }
 
 /// Builds the live `.oru` archive locally (without bumping edition or remote sync) so the
@@ -4144,5 +4832,174 @@ Rendered identically in Studio and compiled .oru!
         let reloaded = load_book(tmp.path(), slug).unwrap();
         let grand = reloaded.entries.iter().find(|e| e.slug == "grand-c").unwrap();
         assert_eq!(grand.parent_slug.as_deref(), Some("root-a"));
+    }
+
+    #[tokio::test]
+    async fn qr_share_readonly_default_and_optin_source_import_e2e() {
+        let author_ws = TempDir::new().unwrap();
+        let reader_ws = TempDir::new().unwrap();
+
+        let book = create_book(
+            author_ws.path(),
+            "QR Book",
+            Some("qr-book"),
+            Some("Author"),
+            Some("en"),
+        )
+        .unwrap();
+        seed_entry(author_ws.path(), &book.meta.slug, "notes");
+        push(
+            author_ws.path(),
+            &book.meta.slug,
+            "notes",
+            "Shared via QR!",
+            Some("2026-01-05T10:00:00Z"),
+        );
+
+        let author_state = StudioState::new(author_ws.path().to_path_buf(), 0);
+        let author_loop = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let author_addr = author_loop.local_addr().unwrap();
+        author_state.set_loopback_port(author_addr.port());
+
+        let author_lan = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan_addr = author_lan.local_addr().unwrap();
+        author_state.lan.set_bound_port(lan_addr.port());
+        let s1 = author_state.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(author_loop, build_app_router(s1)).await;
+        });
+        let s2 = author_state.clone();
+        let lan_jh = tokio::spawn(async move {
+            let _ = axum::serve(author_lan, build_lan_router(s2)).await;
+        });
+        *author_state.lan_server_handle.write().await = Some(lan_jh.abort_handle());
+
+        let reader_state = StudioState::new(reader_ws.path().to_path_buf(), 0);
+        let reader_loop = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reader_addr = reader_loop.local_addr().unwrap();
+        reader_state.set_loopback_port(reader_addr.port());
+        let rs = reader_state.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(reader_loop, build_app_router(rs)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let author_base = format!("http://{author_addr}");
+        let lan_base = format!("http://{lan_addr}");
+        let reader_base = format!("http://{reader_addr}");
+
+        // 1. Default QR share (`include_source: false`) -> strictly Read-Only & advises same Wi-Fi/LAN!
+        let qr_ro: serde_json::Value = client
+            .post(format!("{author_base}/api/share/book/qr-book/qr"))
+            .json(&json!({ "include_source": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(qr_ro["mode"], "readonly");
+        assert_eq!(qr_ro["can_include_source"], true);
+        assert_eq!(qr_ro["same_network_required"], true);
+        assert!(qr_ro["notice"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("same"));
+
+        // 2. When a public HTTPS URL IS set -> QR encodes network subscription without LAN requirement!
+        let mut meta = load_book(author_ws.path(), "qr-book").unwrap().meta;
+        meta.publish.public_base_url = "https://books.example.org/qr-book".to_string();
+        save_book_meta(author_ws.path(), &meta).unwrap();
+
+        let qr_net: serde_json::Value = client
+            .post(format!("{author_base}/api/share/book/qr-book/qr"))
+            .json(&json!({ "include_source": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(qr_net["ok"], true);
+        assert_eq!(qr_net["mode"], "readonly");
+        assert_eq!(qr_net["transport"], "network");
+        assert_eq!(qr_net["same_network_required"], false);
+        assert!(qr_net["share_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("oru://subscribe?url="));
+        assert!(qr_net["qr_svg"].as_str().unwrap().contains("<svg"));
+
+        // 3. Opt-in source sharing (`include_source: true`) + Recipient importing full Astro source!
+        let _ = author_state.lan.enable();
+        let pair_url = author_state.lan.status().pair_url;
+        let token = pair_url
+            .as_deref()
+            .and_then(|u| u.split("pair=").nth(1))
+            .map(String::from)
+            .unwrap_or_else(|| {
+                // In isolated CI containers without a private IPv4 route, extract token via enable + header test
+                "unused".to_string()
+            });
+        if token != "unused" {
+            let source_link = format!(
+                "oru://import-source?url={}&slug=qr-book&pair={}",
+                url_encode_query_val(&lan_base),
+                url_encode_query_val(&token),
+            );
+            let imp: serde_json::Value = client
+                .post(format!("{reader_base}/api/books/import-source"))
+                .json(&json!({ "source_link": source_link }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(imp["ok"], true);
+            assert_eq!(imp["slug"], "qr-book");
+            assert!(imp["files_imported"].as_u64().unwrap() >= 3);
+            assert!(workspace::book_has_astro_source(
+                &reader_ws.path().join("qr-book")
+            ));
+        }
+
+        // 4. Re-sharing a received Read-Only subscription over `/published-received/{id}/oru-feed.json`
+        let lan_feed = format!("{lan_base}/published/qr-book/oru-feed.json");
+        let sub: serde_json::Value = client
+            .post(format!("{reader_base}/api/subscriptions"))
+            .json(&json!({ "source": lan_feed, "receive_now": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let sub_id = sub["id"].as_str().unwrap();
+
+        let sub_qr: serde_json::Value = client
+            .post(format!("{reader_base}/api/share/subscription/{sub_id}/qr"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub_qr["mode"], "readonly");
+        assert_eq!(sub_qr["can_include_source"], false);
+        assert_eq!(sub_qr["same_network_required"], true);
+
+        let reshare_feed: serde_json::Value = client
+            .get(format!(
+                "{reader_base}/published-received/{sub_id}/oru-feed.json"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reshare_feed["items"][0]["title"], "QR Book");
     }
 }

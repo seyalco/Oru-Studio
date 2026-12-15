@@ -108,6 +108,17 @@ impl LanAuthState {
         g.enabled || g.readonly_share_enabled
     }
 
+    /// Returns `(lan_origin, pair_token)` when full Mobile LAN / Source Sync is enabled.
+    pub fn lan_origin_and_pair_token(&self) -> Option<(String, String)> {
+        let g = self.inner.read().unwrap();
+        if !g.enabled {
+            return None;
+        }
+        let ip = detect_private_ipv4()?;
+        let tok = g.pair_token.clone()?;
+        Some((format!("http://{ip}:{}", g.port), tok))
+    }
+
     pub fn exchange_pair_token(&self, token: &str) -> Option<String> {
         let mut g = self.inner.write().unwrap();
         if !g.enabled {

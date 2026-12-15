@@ -422,7 +422,10 @@
                   <h3 style="margin:0;">📚 Received Library</h3>
                   <div id="subsCountLabel" class="sub">Updates are manual by default — click Receive/Update when you want the newest edition, or toggle Auto-Update per book.</div>
                 </div>
-                <button id="checkAllSubsBtn" class="ghost-btn compact-btn" type="button">🔍 Check All Updates</button>
+                <div class="row-gap">
+                  <button id="openScanQrFromSubsBtn" class="ghost-btn compact-btn" type="button">📷 Scan QR / Paste Link</button>
+                  <button id="checkAllSubsBtn" class="ghost-btn compact-btn" type="button">🔍 Check All Updates</button>
+                </div>
               </div>
               <div id="subscriptionsList" class="subs-list"></div>
             </div>
@@ -661,11 +664,85 @@
           <div class="sub" style="margin-block-start:0.35rem;">📥 Received Subscriptions (Read-Only Export)</div>
           <div id="vaultReceivedList" class="stack"></div>
         </div>
-        <div class="row-gap">
-          <button id="openNewBookFromVault" class="primary-btn" style="flex:1;" type="button">+ New Authored Book</button>
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <button id="openNewBookFromVault" class="primary-btn" style="flex:1;" type="button">+ New Book</button>
+          <button id="openScanQrFromVault" class="ghost-btn" type="button">📷 Scan QR / Paste Link</button>
           <button id="openSubsFromVault" class="ghost-btn" type="button">📥 Subscriptions</button>
         </div>
       </div>
+    </dialog>
+
+    <!-- 1c. SHARE BOOK VIA QR MODAL (READ-ONLY BY DEFAULT, OPT-IN ASTRO SOURCE) -->
+    <dialog id="shareQrModal" class="modal-dlg">
+      <div class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <div>
+            <h3 id="shareQrTitle" style="margin:0;">📱 Share Book via QR</h3>
+            <div id="shareQrSub" class="sub"></div>
+          </div>
+          <button id="closeShareQrBtn" class="tiny-btn" type="button">✕</button>
+        </div>
+
+        <div id="shareQrNotice" class="share-qr-notice" hidden></div>
+
+        <div id="shareQrStage" class="share-qr-stage">
+          <div class="sub">Generating QR code…</div>
+        </div>
+
+        <label id="shareQrSourceWrap" class="check-row share-source-optin" hidden>
+          <input id="shareQrIncludeSource" type="checkbox" />
+          <span>Also include editable Astro source (LAN only — unchecked = Read-Only subscription)</span>
+        </label>
+
+        <div id="shareQrLinkBox" class="sub-link-box" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+            <strong id="shareQrLinkLabel">Subscription Link</strong>
+            <button id="copyShareQrLinkBtn" class="ghost-btn compact-btn" type="button">📋 Copy Link</button>
+          </div>
+          <code id="shareQrLinkCode" dir="ltr"></code>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 1d. SCAN QR CODE OR PASTE LINK MODAL -->
+    <dialog id="scanQrModal" class="modal-dlg">
+      <form id="scanQrForm" class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <h3 style="margin:0;">📷 Scan QR or Paste Book Link</h3>
+          <button id="closeScanQrBtn" class="tiny-btn" type="button">✕</button>
+        </div>
+        <p class="muted" style="margin:0;">
+          Scan a book QR code from another Oru Studio device, or paste an <code>oru://subscribe?...</code>, <code>oru://import-source?...</code>, HTTPS, LAN, or local link.
+        </p>
+
+        <div id="scanQrCamBox" class="scan-qr-cam-box" hidden>
+          <video id="scanQrVideo" playsinline muted autoplay></video>
+          <div class="scan-qr-frame" aria-hidden="true"></div>
+        </div>
+
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <button id="scanQrStartCamBtn" class="ghost-btn compact-btn" type="button">📷 Start Camera Scanner</button>
+          <button id="scanQrStopCamBtn" class="ghost-btn compact-btn danger" type="button" hidden>⏹ Stop Camera</button>
+          <button id="scanQrPasteBtn" class="ghost-btn compact-btn" type="button">📋 Paste from Clipboard</button>
+        </div>
+
+        <label>
+          <span>Book Link (QR / Clipboard)</span>
+          <input id="scanQrLinkInput" type="text" dir="ltr" required placeholder="oru://subscribe?url=... or https://.../oru-feed.json" />
+        </label>
+
+        <label class="check-row">
+          <input id="scanQrAutoUpdate" type="checkbox" />
+          <span>Enable Auto-Update for this subscription (unchecked = manual Receive button)</span>
+        </label>
+
+        <div id="scanQrStatus" class="sub"></div>
+
+        <div class="row-gap" style="justify-content:flex-end;flex-wrap:wrap;">
+          <button id="scanQrReceiveNowBtn" class="ghost-btn" type="button">⬇ Add &amp; Receive Now</button>
+          <button id="scanQrSubmitBtn" class="primary-btn" type="submit">➕ Add Subscription / Import</button>
+        </div>
+      </form>
     </dialog>
 
     <!-- 1b. QUICK PUBLISH NEW RELEASE MODAL -->

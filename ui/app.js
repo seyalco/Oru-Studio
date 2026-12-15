@@ -5,9 +5,12 @@
 import { api, showConfirmDialog, showToast, wireGlobalToastAndLightbox } from './modules/api.js';
 import { initInspector, renderInspector, setInspectorOpen } from './modules/inspector.js';
 import {
+  handleBookDeepLink,
   initPaletteAndModals,
   openCommandPalette,
   openMoveMessageModal,
+  openScanQrModal,
+  openShareQrModal,
   openTopicModal,
   showContextMenu,
 } from './modules/palette.js';
@@ -439,6 +442,11 @@ async function quitStudio() {
 
 document.getElementById('quitStudioBtn')?.addEventListener('click', quitStudio);
 document.getElementById('mobileBackToTopicsBtn')?.addEventListener('click', () => setMobileChatOpen(false));
+
+// Incoming `oru://subscribe?url=...` and `oru://import-source?...` deep links (from Android QR scan / OS handler)
+window.__oruHandleDeepLink = (rawLink) => {
+  handleBookDeepLink(rawLink, { autoUpdate: false, receiveNow: false, closeModal: true });
+};
 
 // Android hardware/gesture Back navigation: unwind overlays & mobile drill-down before exiting.
 window.__oruHandleAndroidBack = () => {
