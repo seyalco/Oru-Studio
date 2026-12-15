@@ -6,6 +6,7 @@ mod desktop_window;
 mod lan;
 mod publish;
 mod renderer;
+mod subscriptions;
 mod sync;
 mod workspace;
 
@@ -21,17 +22,23 @@ use desktop_window::NativeWindowOutcome;
 use lan::LanAuthState;
 use oru_format::{
     build_book_csp, inject_guest_bridge_html, parse_http_range_header, resolve_site_path,
-    OruArchive,
+    OruArchive, OruFeed,
 };
-use publish::{export_and_publish, PublishRequest};
+use publish::{export_and_publish, read_release_info, PublishRequest};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use subscriptions::{
+    add_subscription, check_all_subscriptions, check_subscription, get_subscription,
+    list_subscriptions, receive_subscription, received_oru_path, remove_subscription,
+    run_auto_updates, update_subscription_settings, AddSubscriptionRequest,
+    UpdateSubscriptionSettingsRequest,
+};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock, Semaphore};
 use workspace::{
@@ -146,12 +153,13 @@ struct CachedOruArchive {
 #[derive(Clone)]
 struct StudioState {
     workspace_dir: Arc<PathBuf>,
+    loopback_port: Arc<AtomicU16>,
     lan: Arc<LanAuthState>,
     lan_server_handle: Arc<RwLock<Option<tokio::task::AbortHandle>>>,
     /// Ephemeral preview KV store for the built-in Oru Viewer (`book_slug -> key -> value`).
     viewer_kv: Arc<RwLock<HashMap<String, HashMap<String, serde_json::Value>>>>,
-    /// Cached open `.oru` ZIP indices keyed by book slug so large 1GB+ books serve
-    /// assets in microseconds without reparsing the Central Directory per request.
+    /// Cached open `.oru` ZIP indices keyed by book slug or `received:{id}` so large 1GB+ books
+    /// serve assets in microseconds without reparsing the Central Directory per request.
     archive_cache: Arc<RwLock<HashMap<String, CachedOruArchive>>>,
     /// In-memory workspace index, rendered HTML cache, backlinks, and media catalog.
     workspace_cache: Arc<cache::WorkspaceCache>,
@@ -164,6 +172,7 @@ impl StudioState {
     fn new(workspace_dir: PathBuf, lan_port: u16) -> Self {
         Self {
             workspace_dir: Arc::new(workspace_dir),
+            loopback_port: Arc::new(AtomicU16::new(3350)),
             lan: Arc::new(LanAuthState::new(lan_port)),
             lan_server_handle: Arc::new(RwLock::new(None)),
             viewer_kv: Arc::new(RwLock::new(HashMap::new())),
@@ -172,6 +181,14 @@ impl StudioState {
             thumb_sem: Arc::new(Semaphore::new(2)),
             lifecycle: Arc::new(LifecycleState::new()),
         }
+    }
+
+    fn set_loopback_port(&self, port: u16) {
+        self.loopback_port.store(port, Ordering::Relaxed);
+    }
+
+    fn loopback_port(&self) -> u16 {
+        self.loopback_port.load(Ordering::Relaxed)
     }
 }
 
@@ -235,7 +252,50 @@ fn build_app_router(state: StudioState) -> Router {
         )
         .route("/media/{slug}/{filename}", get(serve_raw_media))
         .route("/api/books/{slug}/publish", post(api_publish_book))
+        .route("/api/books/{slug}/release-info", get(api_book_release_info))
         .route("/api/books/{slug}/build-viewer", post(api_build_for_viewer))
+        .route("/api/published/{slug}/qr", get(api_published_qr))
+        // Strict Read-Only Published Release Distribution (compiled exports ONLY, zero Astro source!)
+        .route(
+            "/published/{slug}/oru-feed.json",
+            get(serve_published_feed),
+        )
+        .route(
+            "/published/{slug}/oru-sync.json",
+            get(serve_published_sync_manifest),
+        )
+        .route(
+            "/published/{slug}/objects/{shard}/{hash}",
+            get(serve_published_object),
+        )
+        .route("/published/{slug}/{filename}", get(serve_published_oru))
+        // Recipient Read-Only Subscriptions & Built-in Read-Only Viewer
+        .route(
+            "/api/subscriptions",
+            get(api_list_subscriptions).post(api_add_subscription),
+        )
+        .route(
+            "/api/subscriptions/check-all",
+            post(api_check_all_subscriptions),
+        )
+        .route(
+            "/api/subscriptions/{id}/check",
+            post(api_check_subscription),
+        )
+        .route(
+            "/api/subscriptions/{id}/receive",
+            post(api_receive_subscription),
+        )
+        .route(
+            "/api/subscriptions/{id}/settings",
+            put(api_update_subscription_settings),
+        )
+        .route("/api/subscriptions/{id}", delete(api_delete_subscription))
+        .route(
+            "/api/received-viewer/{id}/info",
+            get(api_received_viewer_info),
+        )
+        .route("/received-viewer/{id}/{*path}", get(serve_received_oru_entry))
         .route("/api/viewer/{slug}/info", get(api_viewer_info))
         .route("/api/viewer/{slug}/manifest", get(api_viewer_manifest))
         .route(
@@ -248,6 +308,8 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/lan/status", get(api_lan_status))
         .route("/api/lan/enable", post(api_lan_enable))
         .route("/api/lan/disable", post(api_lan_disable))
+        .route("/api/lan/readonly/enable", post(api_lan_readonly_enable))
+        .route("/api/lan/readonly/disable", post(api_lan_readonly_disable))
         // Incremental device<->host sync (reachable by a paired LAN client).
         .route("/api/sync/manifest", get(api_sync_manifest))
         .route("/api/sync/file", get(api_sync_file))
@@ -295,7 +357,7 @@ async fn lan_cors(req: Request, next: Next) -> Response {
             );
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+                HeaderValue::from_static("GET, HEAD, POST, PUT, DELETE, OPTIONS"),
             );
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
@@ -311,12 +373,57 @@ async fn lan_auth_gate(
     req: Request,
     next: Next,
 ) -> Response {
+    let path = req.uri().path();
+
+    // Public Read-Only Release Distribution surface (`/published/{slug}/...`):
+    // Allows LAN recipients to fetch ONLY compiled read-only `.oru` / `oru-feed.json` /
+    // `oru-sync.json` / `objects/` without ever exposing raw Astro source or write APIs.
+    if let Some(rest) = path.strip_prefix("/published/") {
+        if req.method() != Method::GET && req.method() != Method::HEAD {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Published releases are strictly read-only",
+            )
+                .into_response();
+        }
+        if !state.lan.is_readonly_share_enabled() {
+            return (
+                StatusCode::FORBIDDEN,
+                "LAN Read-Only Release Sharing is disabled on the author's host",
+            )
+                .into_response();
+        }
+        let slug = rest.split('/').next().unwrap_or("");
+        let Ok(clean_slug) = sanitize_slug(slug) else {
+            return (StatusCode::BAD_REQUEST, "invalid book slug").into_response();
+        };
+        match load_book(&state.workspace_dir, &clean_slug) {
+            Ok(book) if book.meta.publish.lan_readonly_share => {
+                return next.run(req).await;
+            }
+            Ok(_) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "LAN Read-Only sharing is disabled for this book",
+                )
+                    .into_response();
+            }
+            Err(_) => {
+                return (StatusCode::NOT_FOUND, "published book not found").into_response();
+            }
+        }
+    }
+
     if !state.lan.is_enabled() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "LAN access disabled").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "Author editing & Mobile LAN Companion require pairing; only /published/<slug>/ read-only releases are open on LAN.",
+        )
+            .into_response();
     }
 
     // Never allow LAN clients to disable/toggle LAN or shut down the desktop host.
-    if req.uri().path().starts_with("/api/lan/") || req.uri().path() == "/api/shutdown" {
+    if path.starts_with("/api/lan/") || path == "/api/shutdown" {
         return (
             StatusCode::FORBIDDEN,
             "Host lifecycle and LAN controls can only be changed on the desktop host",
@@ -447,7 +554,7 @@ async fn api_tab_closing(State(st): State<StudioState>) -> impl IntoResponse {
 }
 
 async fn api_shutdown(State(st): State<StudioState>) -> impl IntoResponse {
-    st.lan.disable();
+    st.lan.disable_all();
     if let Some(h) = st.lan_server_handle.write().await.take() {
         h.abort();
     }
@@ -1260,13 +1367,69 @@ async fn api_publish_book(
     AxumPath(slug): AxumPath<String>,
     Json(req): Json<PublishRequest>,
 ) -> Response {
-    match export_and_publish(&st.workspace_dir, &slug, &req) {
-        Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
+    let lan_status = st.lan.status();
+    let port = st.loopback_port();
+    let ws = st.workspace_dir.clone();
+    let slug_for_task = slug.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        export_and_publish(&ws, &slug_for_task, &req, port, Some(&lan_status))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(outcome)) => {
+            st.workspace_cache.invalidate_book(&slug).await;
+            st.archive_cache.write().await.remove(&slug);
+            (StatusCode::OK, Json(outcome)).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("publish worker failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_book_release_info(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let lan_status = st.lan.status();
+    match read_release_info(&st.workspace_dir, &slug, st.loopback_port(), &lan_status) {
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+async fn api_published_qr(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let lan_status = st.lan.status();
+    let Ok(info) = read_release_info(&st.workspace_dir, &slug, st.loopback_port(), &lan_status)
+    else {
+        return (StatusCode::NOT_FOUND, "book not found").into_response();
+    };
+    let target = info
+        .lan_feed_url
+        .or(info.network_feed_url)
+        .unwrap_or(info.loopback_feed_url);
+    match sync::qr_svg(&target) {
+        Some(svg) => (
+            [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+            svg,
+        )
+            .into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "could not encode QR").into_response(),
     }
 }
 
@@ -1280,21 +1443,313 @@ async fn api_build_for_viewer(
         mode: "instant".to_string(),
         single_html: false,
         sync_remote: false,
+        bump_edition: Some(false),
         changelog: None,
         include_upcoming: false,
     };
-    match export_and_publish(&st.workspace_dir, &slug, &req) {
-        Ok(outcome) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "entry": outcome.pack.audit.manifest.entry,
-                "manifest": outcome.pack.audit.manifest,
-                "sha256": outcome.pack.sha256,
-                "size_bytes": outcome.pack.size_bytes,
-            })),
+    let lan_status = st.lan.status();
+    let port = st.loopback_port();
+    let ws = st.workspace_dir.clone();
+    let slug_for_task = slug.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        export_and_publish(&ws, &slug_for_task, &req, port, Some(&lan_status))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(outcome)) => {
+            st.archive_cache.write().await.remove(&slug);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "entry": outcome.pack.audit.manifest.entry,
+                    "manifest": outcome.pack.audit.manifest,
+                    "sha256": outcome.pack.sha256,
+                    "size_bytes": outcome.pack.size_bytes,
+                })),
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("build worker failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+// ── Strict Read-Only Published Release Distribution (`/published/{slug}/...`) ──
+//
+// Serves ONLY compiled release outputs from `<book>/out/` (`oru-feed.json`, `oru-sync.json`,
+// `objects/<ab>/<hash>`, and `<slug>.oru`). Raw Astro/Studio source (`src/`, `oru-book.json`,
+// `public/`) is NEVER accessible here.
+
+fn request_origin_from_headers(headers: &HeaderMap, fallback_port: u16) -> String {
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        let host = host.trim();
+        if !host.is_empty() && !host.contains('/') && !host.contains('\\') {
+            return format!("http://{host}");
+        }
+    }
+    format!("http://127.0.0.1:{fallback_port}")
+}
+
+async fn serve_published_feed(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(clean) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    let feed_path = st
+        .workspace_dir
+        .join(&clean)
+        .join("out")
+        .join("oru-feed.json");
+    let Ok(bytes) = tokio::fs::read(&feed_path).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            "No published release yet — the author must click Publish New Release first.",
+        )
+            .into_response();
+    };
+    let Ok(mut feed) = serde_json::from_slice::<OruFeed>(&bytes) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "invalid feed json").into_response();
+    };
+
+    // Dynamically rewrite download & sync URLs to the caller's origin so both loopback
+    // (`127.0.0.1:3350`) and LAN (`192.168.x.x:3351`) recipients resolve directly to this host!
+    let origin = request_origin_from_headers(&headers, st.loopback_port());
+    let base = format!("{origin}/published/{clean}");
+    let has_sync = st
+        .workspace_dir
+        .join(&clean)
+        .join("out")
+        .join("oru-sync.json")
+        .is_file();
+    for item in &mut feed.items {
+        item.download_url = format!("{base}/{clean}.oru");
+        if has_sync {
+            item.sync_manifest_url = Some(format!("{base}/oru-sync.json"));
+        }
+    }
+
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    match serde_json::to_vec_pretty(&feed) {
+        Ok(body) => (StatusCode::OK, h, body).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "serialize error").into_response(),
+    }
+}
+
+async fn serve_published_sync_manifest(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    let Ok(clean) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    let path = st
+        .workspace_dir
+        .join(&clean)
+        .join("out")
+        .join("oru-sync.json");
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            );
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "oru-sync.json not found").into_response(),
+    }
+}
+
+async fn serve_published_object(
+    State(st): State<StudioState>,
+    AxumPath((slug, shard, hash)): AxumPath<(String, String, String)>,
+) -> Response {
+    let Ok(clean) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    if shard.len() != 2
+        || hash.len() != 64
+        || !shard.chars().all(|c| c.is_ascii_hexdigit())
+        || !hash.chars().all(|c| c.is_ascii_hexdigit())
+        || !hash.to_ascii_lowercase().starts_with(&shard.to_ascii_lowercase())
+    {
+        return (StatusCode::BAD_REQUEST, "invalid content-addressed object hash").into_response();
+    }
+    let path = st
+        .workspace_dir
+        .join(&clean)
+        .join("out")
+        .join("objects")
+        .join(shard.to_ascii_lowercase())
+        .join(hash.to_ascii_lowercase());
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+            h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "object not found").into_response(),
+    }
+}
+
+async fn serve_published_oru(
+    State(st): State<StudioState>,
+    method: Method,
+    AxumPath((slug, filename)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(clean) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
+    };
+    let expected = format!("{clean}.oru");
+    if filename != expected {
+        return (
+            StatusCode::NOT_FOUND,
+            "Only the compiled .oru archive is exposed on /published/",
+        )
+            .into_response();
+    }
+    let path = st.workspace_dir.join(&clean).join("out").join(&expected);
+    let Ok(fh) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "published .oru not found").into_response();
+    };
+    let Ok(meta) = fh.metadata().await else {
+        return (StatusCode::NOT_FOUND, "published .oru not found").into_response();
+    };
+    let total_size = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag = format!("W/\"{total_size}-{mtime_secs}\"");
+
+    let mut base_headers = HeaderMap::new();
+    base_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.oru+zip"),
+    );
+    base_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    base_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        base_headers.insert(header::ETAG, v);
+    }
+    base_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return (StatusCode::NOT_MODIFIED, base_headers, axum::body::Body::empty()).into_response();
+    }
+
+    if method == Method::HEAD {
+        if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
+            base_headers.insert(header::CONTENT_LENGTH, v);
+        }
+        return (StatusCode::OK, base_headers, axum::body::Body::empty()).into_response();
+    }
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if total_size == 0 {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, "empty archive").into_response();
+        }
+        let Ok((start, end)) = parse_http_range_header(range_val, total_size) else {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, "invalid range").into_response();
+        };
+        let slice_len = end - start + 1;
+        let Ok(stream) = cache::FileRangeStream::open_slice(fh, start, slice_len).await else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
+        };
+        base_headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{total_size}")).unwrap(),
+        );
+        if let Ok(v) = HeaderValue::from_str(&slice_len.to_string()) {
+            base_headers.insert(header::CONTENT_LENGTH, v);
+        }
+        return (
+            StatusCode::PARTIAL_CONTENT,
+            base_headers,
+            axum::body::Body::from_stream(stream),
+        )
+            .into_response();
+    }
+
+    let Ok(stream) = cache::FileRangeStream::open_slice(fh, 0, total_size).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "stream failed").into_response();
+    };
+    if let Ok(v) = HeaderValue::from_str(&total_size.to_string()) {
+        base_headers.insert(header::CONTENT_LENGTH, v);
+    }
+    (
+        StatusCode::OK,
+        base_headers,
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+// ── Recipient Read-Only Subscriptions & Built-in Read-Only Viewer ─────────────
+
+async fn api_list_subscriptions(State(st): State<StudioState>) -> impl IntoResponse {
+    Json(list_subscriptions(&st.workspace_dir))
+}
+
+async fn api_add_subscription(
+    State(st): State<StudioState>,
+    Json(req): Json<AddSubscriptionRequest>,
+) -> Response {
+    match add_subscription(&st.workspace_dir, &req).await {
+        Ok(sub) => {
+            if req.receive_now {
+                st.archive_cache
+                    .write()
+                    .await
+                    .remove(&format!("received:{}", sub.id));
+            }
+            (StatusCode::CREATED, Json(sub)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -1303,24 +1758,93 @@ async fn api_build_for_viewer(
     }
 }
 
-async fn open_cached_oru(
+async fn api_check_all_subscriptions(State(st): State<StudioState>) -> impl IntoResponse {
+    Json(check_all_subscriptions(&st.workspace_dir).await)
+}
+
+async fn api_check_subscription(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match check_subscription(&st.workspace_dir, &id).await {
+        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_receive_subscription(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match receive_subscription(&st.workspace_dir, &id).await {
+        Ok(report) => {
+            st.archive_cache
+                .write()
+                .await
+                .remove(&format!("received:{id}"));
+            (StatusCode::OK, Json(report)).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_update_subscription_settings(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateSubscriptionSettingsRequest>,
+) -> Response {
+    match update_subscription_settings(&st.workspace_dir, &id, req.auto_update) {
+        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_subscription(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match remove_subscription(&st.workspace_dir, &id) {
+        Ok(()) => {
+            st.archive_cache
+                .write()
+                .await
+                .remove(&format!("received:{id}"));
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn open_cached_oru_at(
     st: &StudioState,
-    slug: &str,
+    cache_key: &str,
+    oru_path: PathBuf,
 ) -> std::result::Result<(Arc<OruArchive>, u64), String> {
-    let oru_path = st
-        .workspace_dir
-        .join(slug)
-        .join("out")
-        .join(format!("{slug}.oru"));
     let meta = tokio::fs::metadata(&oru_path)
         .await
-        .map_err(|e| format!("book .oru not built yet: {e}"))?;
+        .map_err(|e| format!("book .oru not available yet: {e}"))?;
     let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
     let size_bytes = meta.len();
 
     {
         let cache = st.archive_cache.read().await;
-        if let Some(hit) = cache.get(slug) {
+        if let Some(hit) = cache.get(cache_key) {
             if hit.mtime == mtime && hit.size_bytes == size_bytes {
                 return Ok((hit.archive.clone(), size_bytes));
             }
@@ -1336,7 +1860,7 @@ async fn open_cached_oru(
 
     let mut cache = st.archive_cache.write().await;
     cache.insert(
-        slug.to_string(),
+        cache_key.to_string(),
         CachedOruArchive {
             mtime,
             size_bytes,
@@ -1344,6 +1868,70 @@ async fn open_cached_oru(
         },
     );
     Ok((arc, size_bytes))
+}
+
+async fn open_cached_oru(
+    st: &StudioState,
+    slug: &str,
+) -> std::result::Result<(Arc<OruArchive>, u64), String> {
+    let oru_path = st
+        .workspace_dir
+        .join(slug)
+        .join("out")
+        .join(format!("{slug}.oru"));
+    open_cached_oru_at(st, slug, oru_path).await
+}
+
+async fn api_received_viewer_info(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Ok(sub) = get_subscription(&st.workspace_dir, &id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "subscription not found" })),
+        )
+            .into_response();
+    };
+    let Ok(oru_path) = received_oru_path(&st.workspace_dir, &sub.id) else {
+        return (StatusCode::BAD_REQUEST, "invalid subscription id").into_response();
+    };
+    let key = format!("received:{}", sub.id);
+    match open_cached_oru_at(&st, &key, oru_path).await {
+        Ok((arc, size_bytes)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "readonly": true,
+                "subscription": sub,
+                "entry": arc.manifest().entry,
+                "manifest": arc.manifest(),
+                "sha256": sub.installed_sha256,
+                "size_bytes": size_bytes,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn serve_received_oru_entry(
+    State(st): State<StudioState>,
+    AxumPath((id, req_path)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok(oru_path) = received_oru_path(&st.workspace_dir, &id) else {
+        return (StatusCode::BAD_REQUEST, "invalid subscription id").into_response();
+    };
+    let key = format!("received:{id}");
+    let Ok((archive, _)) = open_cached_oru_at(&st, &key, oru_path).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Subscribed book has not been downloaded yet — click Receive first.",
+        )
+            .into_response();
+    };
+    serve_oru_archive_entry(archive, &req_path, &headers).await
 }
 
 async fn api_viewer_info(
@@ -1422,19 +2010,26 @@ async fn serve_built_oru_entry(
     AxumPath((slug, req_path)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
-
     let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
     let Ok((archive, _)) = open_cached_oru(&st, &slug).await else {
         return (StatusCode::NOT_FOUND, "book .oru not built yet").into_response();
     };
+    serve_oru_archive_entry(archive, &req_path, &headers).await
+}
 
-    let lookup_path = if archive.manifest().cover.as_deref() == Some(req_path.as_str()) {
-        req_path.clone()
+async fn serve_oru_archive_entry(
+    archive: Arc<OruArchive>,
+    req_path: &str,
+    headers: &HeaderMap,
+) -> Response {
+    const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+
+    let lookup_path = if archive.manifest().cover.as_deref() == Some(req_path) {
+        req_path.to_string()
     } else {
-        match resolve_site_path(&req_path) {
+        match resolve_site_path(req_path) {
             Ok(p) => p,
             Err(_) => return (StatusCode::BAD_REQUEST, "unsafe path").into_response(),
         }
@@ -1607,14 +2202,13 @@ async fn api_lan_status(State(st): State<StudioState>) -> impl IntoResponse {
     Json(st.lan.status())
 }
 
-async fn api_lan_enable(State(st): State<StudioState>) -> Response {
-    let mut status = st.lan.enable();
+async fn ensure_lan_listener_running(st: &StudioState) -> std::result::Result<lan::LanStatus, String> {
     let mut handle_guard = st.lan_server_handle.write().await;
     if handle_guard.is_none() {
-        match bind_lan_with_fallback(status.port).await {
+        let preferred_port = st.lan.status().port;
+        match bind_lan_with_fallback(preferred_port).await {
             Ok((listener, actual_port)) => {
                 st.lan.set_bound_port(actual_port);
-                status = st.lan.status();
                 let lan_router = build_lan_router(st.clone());
                 let jh = tokio::spawn(async move {
                     let _ = axum::serve(listener, lan_router).await;
@@ -1622,24 +2216,53 @@ async fn api_lan_enable(State(st): State<StudioState>) -> Response {
                 *handle_guard = Some(jh.abort_handle());
             }
             Err(e) => {
-                st.lan.disable();
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("failed to bind LAN listener: {e}") })),
-                )
-                    .into_response();
+                return Err(format!("failed to bind LAN listener: {e}"));
             }
         }
     }
-    (StatusCode::OK, Json(status)).into_response()
+    Ok(st.lan.status())
+}
+
+async fn maybe_stop_lan_listener(st: &StudioState) {
+    if !st.lan.needs_listener() {
+        let mut handle_guard = st.lan_server_handle.write().await;
+        if let Some(h) = handle_guard.take() {
+            h.abort();
+        }
+    }
+}
+
+async fn api_lan_enable(State(st): State<StudioState>) -> Response {
+    let _ = st.lan.enable();
+    match ensure_lan_listener_running(&st).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(msg) => {
+            st.lan.disable();
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": msg }))).into_response()
+        }
+    }
 }
 
 async fn api_lan_disable(State(st): State<StudioState>) -> impl IntoResponse {
     let status = st.lan.disable();
-    let mut handle_guard = st.lan_server_handle.write().await;
-    if let Some(h) = handle_guard.take() {
-        h.abort();
+    maybe_stop_lan_listener(&st).await;
+    Json(status)
+}
+
+async fn api_lan_readonly_enable(State(st): State<StudioState>) -> Response {
+    let _ = st.lan.enable_readonly_share();
+    match ensure_lan_listener_running(&st).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(msg) => {
+            st.lan.disable_readonly_share();
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": msg }))).into_response()
+        }
     }
+}
+
+async fn api_lan_readonly_disable(State(st): State<StudioState>) -> impl IntoResponse {
+    let status = st.lan.disable_readonly_share();
+    maybe_stop_lan_listener(&st).await;
     Json(status)
 }
 
@@ -1718,18 +2341,12 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
     bootstrap_workspace(&workspace_dir);
 
     let state = StudioState::new(workspace_dir.clone(), cli.lan_port);
+    state.set_loopback_port(actual_port);
 
     if cli.lan {
         rt.block_on(async {
             let _ = state.lan.enable();
-            if let Ok((lan_listener, lan_port)) = bind_lan_with_fallback(cli.lan_port).await {
-                state.lan.set_bound_port(lan_port);
-                let lan_status = state.lan.status();
-                let lan_router = build_lan_router(state.clone());
-                let jh = tokio::spawn(async move {
-                    let _ = axum::serve(lan_listener, lan_router).await;
-                });
-                *state.lan_server_handle.write().await = Some(jh.abort_handle());
+            if let Ok(lan_status) = ensure_lan_listener_running(&state).await {
                 if let Some(url) = lan_status.pair_url {
                     println!("Mobile LAN Pairing URL: {url}");
                 }
@@ -1753,6 +2370,32 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(0) => {}
                     Ok(n) => println!("Delivered {n} scheduled note(s)."),
                     Err(e) => eprintln!("warning: could not deliver scheduled notes: {e}"),
+                }
+            }
+        });
+    }
+
+    // Background auto-update worker ONLY for subscribed books explicitly opted into `auto_update = true`.
+    // Books with `auto_update = false` (the default) are never auto-downloaded.
+    {
+        let sub_state = state.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = sub_state.lifecycle.shutdown.notified() => break,
+                    _ = ticker.tick() => {
+                        let updated = run_auto_updates(&sub_state.workspace_dir).await;
+                        if !updated.is_empty() {
+                            let mut cache = sub_state.archive_cache.write().await;
+                            for id in &updated {
+                                cache.remove(&format!("received:{id}"));
+                            }
+                            println!("Auto-updated {} opted-in subscription(s).", updated.len());
+                        }
+                    }
                 }
             }
         });
@@ -1793,7 +2436,7 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
             let mut interval = tokio::time::interval(Duration::from_secs(2));
             loop {
                 interval.tick().await;
-                if watch_state.lan.is_enabled() {
+                if watch_state.lan.needs_listener() {
                     continue;
                 }
                 if !watch_state.lifecycle.client_seen.load(Ordering::Relaxed) {
@@ -1869,6 +2512,7 @@ pub fn start_embedded_server(workspace_dir: PathBuf, preferred_port: u16) -> Res
     bootstrap_workspace(&workspace_dir);
 
     let state = StudioState::new(workspace_dir.clone(), 3351);
+    state.set_loopback_port(actual_port);
 
     // Deliver queued scheduled notes on time while the app is open.
     {
@@ -1888,6 +2532,30 @@ pub fn start_embedded_server(workspace_dir: PathBuf, preferred_port: u16) -> Res
         });
     }
 
+    // Background auto-update worker ONLY for subscribed books explicitly opted into `auto_update = true`.
+    {
+        let sub_state = state.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = sub_state.lifecycle.shutdown.notified() => break,
+                    _ = ticker.tick() => {
+                        let updated = run_auto_updates(&sub_state.workspace_dir).await;
+                        if !updated.is_empty() {
+                            let mut cache = sub_state.archive_cache.write().await;
+                            for id in &updated {
+                                cache.remove(&format!("received:{id}"));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     // Do NOT register OS signal handlers inside an Android JVM process; shut down
     // cleanly via `lifecycle.shutdown` when `stop_embedded_server()` is called.
     let shutdown_state = state.clone();
@@ -1896,7 +2564,7 @@ pub fn start_embedded_server(workspace_dir: PathBuf, preferred_port: u16) -> Res
         let _ = axum::serve(listener, build_app_router(server_state))
             .with_graceful_shutdown(async move {
                 shutdown_state.lifecycle.shutdown.notified().await;
-                shutdown_state.lan.disable();
+                shutdown_state.lan.disable_all();
                 if let Some(h) = shutdown_state.lan_server_handle.write().await.take() {
                     h.abort();
                 }
@@ -2076,7 +2744,7 @@ async fn wait_for_shutdown_signal(state: StudioState) {
         _ = terminate => {}
     }
 
-    state.lan.disable();
+    state.lan.disable_all();
     if let Some(h) = state.lan_server_handle.write().await.take() {
         h.abort();
     }
@@ -3044,5 +3712,360 @@ Rendered identically in Studio and compiled .oru!
             .await
             .unwrap();
         assert!(journal["items"].as_array().unwrap().len() >= 5);
+    }
+
+    #[tokio::test]
+    async fn author_publish_readonly_lan_and_explicit_vs_auto_receive_e2e() {
+        let author_ws = TempDir::new().unwrap();
+        let reader_ws = TempDir::new().unwrap();
+
+        let book = create_book(
+            author_ws.path(),
+            "Field Guide",
+            Some("field-guide"),
+            Some("Seyal"),
+            Some("en"),
+        )
+        .unwrap();
+        seed_entry(author_ws.path(), &book.meta.slug, "notes");
+        push(
+            author_ws.path(),
+            &book.meta.slug,
+            "notes",
+            "Edition 1 launch note.",
+            Some("2026-01-01T10:00:00Z"),
+        );
+
+        // Start Author loopback + Read-Only LAN servers (Mobile Companion stays DISABLED!)
+        let author_state = StudioState::new(author_ws.path().to_path_buf(), 0);
+        author_state.lan.enable_readonly_share();
+
+        let author_loopback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let author_addr = author_loopback.local_addr().unwrap();
+        author_state.set_loopback_port(author_addr.port());
+
+        let author_lan = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan_addr = author_lan.local_addr().unwrap();
+        author_state.lan.set_bound_port(lan_addr.port());
+
+        let s1 = author_state.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(author_loopback, build_app_router(s1)).await;
+        });
+        let s2 = author_state.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(author_lan, build_lan_router(s2)).await;
+        });
+
+        // Start Recipient Studio on a completely separate workspace!
+        let reader_state = StudioState::new(reader_ws.path().to_path_buf(), 0);
+        let reader_loopback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reader_addr = reader_loopback.local_addr().unwrap();
+        reader_state.set_loopback_port(reader_addr.port());
+        let rs = reader_state.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(reader_loopback, build_app_router(rs)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let author_base = format!("http://{author_addr}");
+        let lan_base = format!("http://{lan_addr}");
+        let reader_base = format!("http://{reader_addr}");
+
+        // 1. Author clicks "Publish New Release" (bumps 0.1.0 -> 0.1.1)
+        let pub1: serde_json::Value = client
+            .post(format!("{author_base}/api/books/field-guide/publish"))
+            .json(&json!({
+                "mode": "instant",
+                "sync_remote": false,
+                "bump_edition": true,
+                "changelog": "First release"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pub1["edition"], "0.1.1");
+
+        // 2. Strict Read-Only Security on LAN:
+        //    - `/published/field-guide/oru-feed.json` succeeds (200 OK)
+        //    - Raw source / editing / sync APIs on LAN are FORBIDDEN (403)
+        //    - POST to `/published/...` is METHOD_NOT_ALLOWED (405)
+        let lan_feed_url = format!("{lan_base}/published/field-guide/oru-feed.json");
+        let feed_resp = client.get(&lan_feed_url).send().await.unwrap();
+        assert_eq!(feed_resp.status(), StatusCode::OK);
+        let feed_json: serde_json::Value = feed_resp.json().await.unwrap();
+        assert_eq!(feed_json["items"][0]["edition"], "0.1.1");
+        assert!(feed_json["items"][0]["download_url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&lan_base));
+
+        assert_eq!(
+            client
+                .get(format!("{lan_base}/api/books"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            client
+                .get(format!("{lan_base}/api/books/field-guide"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            client
+                .get(format!("{lan_base}/api/sync/manifest"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            client
+                .post(&lan_feed_url)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        // 3. Recipient subscribes with default settings (`auto_update: false`, `receive_now: false`)
+        let sub_resp: serde_json::Value = client
+            .post(format!("{reader_base}/api/subscriptions"))
+            .json(&json!({ "source": lan_feed_url }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let sub_id = sub_resp["id"].as_str().unwrap().to_string();
+        assert_eq!(sub_resp["auto_update"], false);
+        assert_eq!(sub_resp["has_update"], true);
+        assert!(sub_resp["installed_edition"].is_null());
+        assert_eq!(sub_resp["available_edition"], "0.1.1");
+
+        // Auto-update runner MUST NOT download books with `auto_update: false`!
+        let auto_ran = run_auto_updates(reader_ws.path()).await;
+        assert!(auto_ran.is_empty());
+        assert!(get_subscription(reader_ws.path(), &sub_id)
+            .unwrap()
+            .installed_edition
+            .is_none());
+
+        // 4. Recipient explicitly clicks Receive -> downloads v0.1.1 & opens in Read-Only Viewer!
+        let rec1: serde_json::Value = client
+            .post(format!("{reader_base}/api/subscriptions/{sub_id}/receive"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rec1["updated"], true);
+        assert_eq!(rec1["strategy"], "cas_delta");
+        assert_eq!(rec1["subscription"]["installed_edition"], "0.1.1");
+        assert_eq!(rec1["subscription"]["has_update"], false);
+
+        let vinfo: serde_json::Value = client
+            .get(format!("{reader_base}/api/received-viewer/{sub_id}/info"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(vinfo["readonly"], true);
+        assert_eq!(vinfo["manifest"]["edition"], "0.1.1");
+
+        let entry_path = vinfo["entry"].as_str().unwrap();
+        let viewer_html = client
+            .get(format!("{reader_base}/received-viewer/{sub_id}/{entry_path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(viewer_html.status(), StatusCode::OK);
+        assert!(viewer_html.text().await.unwrap().contains("Field Guide"));
+
+        // Recipient workspace must contain ZERO editable source book folders for `field-guide`!
+        assert!(list_books(reader_ws.path()).unwrap().is_empty());
+
+        // 5. Author adds a new note and publishes v0.1.2
+        push(
+            author_ws.path(),
+            &book.meta.slug,
+            "notes",
+            "Edition 2 update note!",
+            Some("2026-01-02T10:00:00Z"),
+        );
+        let pub2: serde_json::Value = client
+            .post(format!("{author_base}/api/books/field-guide/publish"))
+            .json(&json!({
+                "mode": "instant",
+                "sync_remote": false,
+                "bump_edition": true,
+                "changelog": "Second release"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pub2["edition"], "0.1.2");
+
+        // Check detects v0.1.2 WITHOUT auto-downloading it!
+        let checked: serde_json::Value = client
+            .post(format!("{reader_base}/api/subscriptions/{sub_id}/check"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(checked["installed_edition"], "0.1.1");
+        assert_eq!(checked["available_edition"], "0.1.2");
+        assert_eq!(checked["has_update"], true);
+
+        // Background auto-update STILL does not download while `auto_update: false`
+        assert!(run_auto_updates(reader_ws.path()).await.is_empty());
+
+        // Explicit click on Receive Update -> delta-syncs reusing unchanged blobs!
+        let rec2: serde_json::Value = client
+            .post(format!("{reader_base}/api/subscriptions/{sub_id}/receive"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rec2["updated"], true);
+        assert_eq!(rec2["strategy"], "cas_delta");
+        assert!(rec2["reused_files"].as_u64().unwrap() > 0);
+        assert_eq!(rec2["subscription"]["installed_edition"], "0.1.2");
+
+        // 6. Recipient opts this book into `auto_update: true`, Author publishes v0.1.3 -> auto-updates!
+        let upd_set: serde_json::Value = client
+            .put(format!("{reader_base}/api/subscriptions/{sub_id}/settings"))
+            .json(&json!({ "auto_update": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(upd_set["auto_update"], true);
+
+        push(
+            author_ws.path(),
+            &book.meta.slug,
+            "notes",
+            "Edition 3 auto-update note!",
+            Some("2026-01-03T10:00:00Z"),
+        );
+        let pub3: serde_json::Value = client
+            .post(format!("{author_base}/api/books/field-guide/publish"))
+            .json(&json!({
+                "mode": "instant",
+                "sync_remote": false,
+                "bump_edition": true,
+                "changelog": "Third release"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pub3["edition"], "0.1.3");
+
+        let auto_updated = run_auto_updates(reader_ws.path()).await;
+        assert_eq!(auto_updated, vec![sub_id.clone()]);
+        let after_auto = get_subscription(reader_ws.path(), &sub_id).unwrap();
+        assert_eq!(after_auto.installed_edition.as_deref(), Some("0.1.3"));
+        assert!(!after_auto.has_update);
+    }
+
+    #[tokio::test]
+    async fn local_folder_release_and_delta_receive_e2e() {
+        let author_ws = TempDir::new().unwrap();
+        let shared_dir = TempDir::new().unwrap();
+        let reader_ws = TempDir::new().unwrap();
+
+        let mut book = create_book(
+            author_ws.path(),
+            "Local Handbook",
+            Some("local-handbook"),
+            Some("Author"),
+            Some("en"),
+        )
+        .unwrap();
+        book.meta.publish.transport = "local_folder".to_string();
+        book.meta.publish.local_target_dir = shared_dir.path().to_string_lossy().to_string();
+        save_book_meta(author_ws.path(), &book.meta).unwrap();
+
+        let req1 = PublishRequest {
+            mode: "instant".to_string(),
+            single_html: false,
+            sync_remote: true,
+            bump_edition: Some(true),
+            changelog: Some("v1 local".to_string()),
+            include_upcoming: false,
+        };
+        let out1 = export_and_publish(author_ws.path(), "local-handbook", &req1, 3350, None).unwrap();
+        assert_eq!(out1.edition, "0.1.1");
+        assert!(shared_dir.path().join("oru-feed.json").is_file());
+        assert!(shared_dir.path().join("oru-sync.json").is_file());
+        assert!(shared_dir.path().join("local-handbook.oru").is_file());
+
+        // Subscribe to the local folder path (manual receive by default)
+        let sub = add_subscription(
+            reader_ws.path(),
+            &AddSubscriptionRequest {
+                source: shared_dir.path().to_string_lossy().to_string(),
+                auto_update: false,
+                receive_now: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sub.source_kind, "local");
+        assert_eq!(sub.available_edition.as_deref(), Some("0.1.1"));
+        assert!(sub.installed_edition.is_none());
+
+        let rep1 = receive_subscription(reader_ws.path(), &sub.id).await.unwrap();
+        assert!(rep1.updated);
+        assert_eq!(rep1.strategy, "local_cas_delta");
+        assert_eq!(rep1.subscription.installed_edition.as_deref(), Some("0.1.1"));
+
+        // Publish v2 to local folder -> recipient explicitly receives delta update!
+        let req2 = PublishRequest {
+            changelog: Some("v2 local".to_string()),
+            ..req1
+        };
+        let out2 = export_and_publish(author_ws.path(), "local-handbook", &req2, 3350, None).unwrap();
+        assert_eq!(out2.edition, "0.1.2");
+
+        let checked = check_subscription(reader_ws.path(), &sub.id).await.unwrap();
+        assert!(checked.has_update);
+        assert_eq!(checked.installed_edition.as_deref(), Some("0.1.1"));
+        assert_eq!(checked.available_edition.as_deref(), Some("0.1.2"));
+
+        let rep2 = receive_subscription(reader_ws.path(), &sub.id).await.unwrap();
+        assert!(rep2.updated);
+        assert_eq!(rep2.strategy, "local_cas_delta");
+        assert!(rep2.reused_files > 0);
+        assert_eq!(rep2.subscription.installed_edition.as_deref(), Some("0.1.2"));
     }
 }

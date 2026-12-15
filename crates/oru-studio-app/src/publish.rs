@@ -7,8 +7,10 @@
 //! (`objects/` immutable delta blobs, `oru-sync.json`, `oru-feed.json`, and optional `<slug>.oru`)
 //! are synced to the configured target.
 
+use crate::lan::LanStatus;
 use crate::renderer::render_instant_dist;
 use crate::workspace::{bump_patch_edition, load_book, save_book_meta, Result, StudioError};
+use oru_format::OruFeed;
 use oru_maker_core::{
     export_sync_tree, feed_update, pack_astro_project, pack_dist_directory, subscribe_deep_link,
     FeedUpdateOptions, PackOptions, PackResult, SyncExportReport,
@@ -27,6 +29,9 @@ pub struct PublishRequest {
     /// If true, run configured transport (`rclone` / `local_folder`) after packaging.
     #[serde(default = "default_true")]
     pub sync_remote: bool,
+    /// Explicit control over semantic edition bump (`None` falls back to `sync_remote`).
+    #[serde(default)]
+    pub bump_edition: Option<bool>,
     pub changelog: Option<String>,
     /// Publish notes that are still waiting for their scheduled moment instead
     /// of embargoing them from the compiled `.oru`.
@@ -49,9 +54,104 @@ pub struct PublishOutcome {
     pub feed_path: Option<PathBuf>,
     pub feed_url: Option<String>,
     pub subscribe_link: Option<String>,
+    pub local_feed_url: String,
+    pub lan_feed_url: Option<String>,
+    pub local_folder_feed_path: Option<PathBuf>,
     pub delta_sync: Option<SyncExportReport>,
     pub sync_transport: String,
     pub sync_status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReleaseInfo {
+    pub slug: String,
+    pub title: String,
+    pub current_edition: String,
+    pub has_release: bool,
+    pub published_edition: Option<String>,
+    pub published_at: Option<String>,
+    pub sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub changelog: Option<String>,
+    pub has_delta_sync: bool,
+    pub lan_readonly_share: bool,
+    pub network_feed_url: Option<String>,
+    pub network_subscribe_link: Option<String>,
+    pub lan_feed_url: Option<String>,
+    pub loopback_feed_url: String,
+    pub local_folder_path: Option<String>,
+    pub out_feed_path: Option<String>,
+}
+
+/// Inspects the latest compiled read-only release artifacts in `<book>/out/` without rebuilding.
+pub fn read_release_info(
+    workspace_dir: &Path,
+    slug: &str,
+    loopback_port: u16,
+    lan: &LanStatus,
+) -> Result<ReleaseInfo> {
+    let book = load_book(workspace_dir, slug)?;
+    let out_dir = book.path.join("out");
+    let oru_path = out_dir.join(format!("{}.oru", book.meta.slug));
+    let feed_path = out_dir.join("oru-feed.json");
+    let sync_path = out_dir.join("oru-sync.json");
+
+    let has_release = oru_path.is_file();
+    let feed: Option<OruFeed> = feed_path
+        .is_file()
+        .then(|| std::fs::read_to_string(&feed_path).ok())
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    let feed_item = feed.as_ref().and_then(|f| f.items.first());
+
+    let size_bytes = feed_item
+        .map(|i| i.size_bytes)
+        .or_else(|| std::fs::metadata(&oru_path).ok().map(|m| m.len()));
+    let published_edition = feed_item.map(|i| i.edition.clone());
+    let published_at = feed_item.map(|i| i.published_at.clone());
+    let sha256 = feed_item.map(|i| i.sha256.clone());
+    let changelog = feed_item.and_then(|i| i.changelog.clone());
+
+    let network_feed_url = book.meta.publish.feed_url();
+    let network_subscribe_link = network_feed_url.as_deref().map(subscribe_deep_link);
+    let loopback_feed_url = format!(
+        "http://127.0.0.1:{loopback_port}/published/{}/oru-feed.json",
+        book.meta.slug
+    );
+    let lan_feed_url = if book.meta.publish.lan_readonly_share {
+        lan.readonly_base_url
+            .as_ref()
+            .map(|base| format!("{base}/{}/oru-feed.json", book.meta.slug))
+    } else {
+        None
+    };
+    let local_folder_path = if book.meta.publish.transport == "local_folder"
+        && !book.meta.publish.local_target_dir.trim().is_empty()
+    {
+        Some(book.meta.publish.local_target_dir.trim().to_string())
+    } else {
+        None
+    };
+
+    Ok(ReleaseInfo {
+        slug: book.meta.slug.clone(),
+        title: book.meta.title.clone(),
+        current_edition: book.meta.edition.clone(),
+        has_release,
+        published_edition,
+        published_at,
+        sha256,
+        size_bytes,
+        changelog,
+        has_delta_sync: sync_path.is_file(),
+        lan_readonly_share: book.meta.publish.lan_readonly_share,
+        network_feed_url,
+        network_subscribe_link,
+        lan_feed_url,
+        loopback_feed_url,
+        local_folder_path,
+        out_feed_path: feed_path.is_file().then(|| feed_path.to_string_lossy().to_string()),
+    })
 }
 
 /// Builds `.oru`, optionally exports content-addressed delta sync objects (`oru-sync.json` +
@@ -61,11 +161,14 @@ pub fn export_and_publish(
     workspace_dir: &Path,
     slug: &str,
     req: &PublishRequest,
+    loopback_port: u16,
+    lan: Option<&LanStatus>,
 ) -> Result<PublishOutcome> {
     let mut book = load_book(workspace_dir, slug)?;
 
     // Optional semantic edition bump on publish (keeps subscription feeds monotonically versioned).
-    if req.sync_remote && book.meta.publish.auto_bump_edition {
+    let should_bump = req.bump_edition.unwrap_or(req.sync_remote);
+    if should_bump && book.meta.publish.auto_bump_edition {
         book.meta.edition = bump_patch_edition(&book.meta.edition);
         save_book_meta(workspace_dir, &book.meta)?;
         book = load_book(workspace_dir, slug)?;
@@ -101,40 +204,60 @@ pub fn export_and_publish(
         None
     };
 
+    let local_base = format!(
+        "http://127.0.0.1:{loopback_port}/published/{}",
+        book.meta.slug
+    );
+    let local_feed_url = format!("{local_base}/oru-feed.json");
+    let lan_feed_url = if book.meta.publish.lan_readonly_share {
+        lan.and_then(|st| st.readonly_base_url.as_ref())
+            .map(|base| format!("{base}/{}/oru-feed.json", book.meta.slug))
+    } else {
+        None
+    };
+
     let feed_url = book.meta.publish.feed_url();
-    let download_url = book.meta.publish.oru_download_url(&book.meta.slug);
-    let sync_manifest_url = delta_sync
-        .as_ref()
-        .and_then(|_| book.meta.publish.sync_manifest_url());
+    let download_url = book
+        .meta
+        .publish
+        .oru_download_url(&book.meta.slug)
+        .unwrap_or_else(|| format!("{local_base}/{}.oru", book.meta.slug));
+    let sync_manifest_url = delta_sync.as_ref().map(|_| {
+        book.meta
+            .publish
+            .sync_manifest_url()
+            .unwrap_or_else(|| format!("{local_base}/oru-sync.json"))
+    });
     let sync_manifest_sha256 = delta_sync.as_ref().map(|d| d.sync_manifest_sha256.clone());
-    let mut feed_path: Option<PathBuf> = None;
 
-    if let Some(dl_url) = download_url {
-        let fp = out_dir.join("oru-feed.json");
-        feed_update(&FeedUpdateOptions {
-            feed_path: fp.clone(),
-            oru_path: output_oru.clone(),
-            download_url: dl_url,
-            changelog: req.changelog.clone(),
-            force: true,
-            sync_manifest_url,
-            sync_manifest_sha256,
-        })?;
-        feed_path = Some(fp);
-    }
+    let fp = out_dir.join("oru-feed.json");
+    feed_update(&FeedUpdateOptions {
+        feed_path: fp.clone(),
+        oru_path: output_oru.clone(),
+        download_url,
+        changelog: req.changelog.clone(),
+        force: true,
+        sync_manifest_url,
+        sync_manifest_sha256,
+    })?;
+    let feed_path = Some(fp);
 
-    let subscribe_link = feed_url.as_deref().map(subscribe_deep_link);
+    let subscribe_link = feed_url
+        .as_deref()
+        .or(lan_feed_url.as_deref())
+        .map(subscribe_deep_link);
     let transport = book.meta.publish.transport.clone();
     let upload_full_oru = book.meta.publish.upload_full_oru || delta_sync.is_none();
+    let mut local_folder_feed_path: Option<PathBuf> = None;
 
     let sync_status = if !req.sync_remote || transport == "none" {
         if let Some(ref d) = delta_sync {
             format!(
-                "Local export only — delta sync ready ({} new / {} reused objects, {} new bytes).",
+                "Published read-only release locally — delta sync ready ({} new / {} reused objects, {} new bytes).",
                 d.new_objects, d.reused_objects, d.new_bytes
             )
         } else {
-            "Local export only (no remote sync configured).".to_string()
+            "Published read-only release locally (no external remote configured).".to_string()
         }
     } else if transport == "local_folder" {
         let target = book.meta.publish.local_target_dir.trim();
@@ -158,10 +281,12 @@ pub fn export_and_publish(
             )?;
         }
         if let Some(fp) = &feed_path {
-            std::fs::copy(fp, target_dir.join("oru-feed.json"))?;
+            let dst_feed = target_dir.join("oru-feed.json");
+            std::fs::copy(fp, &dst_feed)?;
+            local_folder_feed_path = Some(dst_feed);
         }
         format!(
-            "Incrementally synced to {} (delta objects copied: {}, full .oru uploaded: {}).",
+            "Incrementally synced read-only release to {} (delta objects copied: {}, full .oru: {}).",
             target_dir.display(),
             copied_objects,
             upload_full_oru
@@ -185,7 +310,7 @@ pub fn export_and_publish(
             run_rclone_copy(fp, remote)?;
         }
         format!(
-            "Delta-synced via rclone to {remote} (delta objects: {}, full .oru: {}).",
+            "Delta-synced read-only release via rclone to {remote} (delta objects: {}, full .oru: {}).",
             delta_sync.is_some(),
             upload_full_oru
         )
@@ -201,6 +326,9 @@ pub fn export_and_publish(
         feed_path,
         feed_url,
         subscribe_link,
+        local_feed_url,
+        lan_feed_url,
+        local_folder_feed_path,
         delta_sync,
         sync_transport: transport,
         sync_status,

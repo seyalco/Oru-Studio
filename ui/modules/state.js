@@ -362,8 +362,12 @@ export const state = {
   streamVisibleCount: 60,
   // Move message modal target
   moveMsgId: null,
-  // Viewer manifest
+  // Viewer manifest & active target ({ kind: 'authored', slug } | { kind: 'received', id })
   viewerManifest: null,
+  viewerTarget: null,
+  // Author release status & Recipient read-only subscriptions
+  releaseInfo: null,
+  subscriptions: [],
 };
 
 export function getActiveEntry() {

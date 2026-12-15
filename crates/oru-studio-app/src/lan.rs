@@ -15,9 +15,11 @@ use std::sync::RwLock;
 #[derive(Debug, Clone, Serialize)]
 pub struct LanStatus {
     pub enabled: bool,
+    pub readonly_share_enabled: bool,
     pub lan_ip: Option<String>,
     pub port: u16,
     pub pair_url: Option<String>,
+    pub readonly_base_url: Option<String>,
     pub active_sessions: usize,
 }
 
@@ -27,6 +29,7 @@ pub struct LanAuthState {
 
 struct LanInner {
     enabled: bool,
+    readonly_share_enabled: bool,
     port: u16,
     pair_token: Option<String>,
     sessions: HashSet<String>,
@@ -37,6 +40,7 @@ impl LanAuthState {
         Self {
             inner: RwLock::new(LanInner {
                 enabled: false,
+                readonly_share_enabled: false,
                 port,
                 pair_token: None,
                 sessions: HashSet::new(),
@@ -66,8 +70,42 @@ impl LanAuthState {
         self.status()
     }
 
+    pub fn enable_readonly_share(&self) -> LanStatus {
+        let mut g = self.inner.write().unwrap();
+        g.readonly_share_enabled = true;
+        drop(g);
+        self.status()
+    }
+
+    pub fn disable_readonly_share(&self) -> LanStatus {
+        let mut g = self.inner.write().unwrap();
+        g.readonly_share_enabled = false;
+        drop(g);
+        self.status()
+    }
+
+    pub fn disable_all(&self) -> LanStatus {
+        let mut g = self.inner.write().unwrap();
+        g.enabled = false;
+        g.readonly_share_enabled = false;
+        g.pair_token = None;
+        g.sessions.clear();
+        drop(g);
+        self.status()
+    }
+
     pub fn is_enabled(&self) -> bool {
         self.inner.read().unwrap().enabled
+    }
+
+    pub fn is_readonly_share_enabled(&self) -> bool {
+        let g = self.inner.read().unwrap();
+        g.readonly_share_enabled || g.enabled
+    }
+
+    pub fn needs_listener(&self) -> bool {
+        let g = self.inner.read().unwrap();
+        g.enabled || g.readonly_share_enabled
     }
 
     pub fn exchange_pair_token(&self, token: &str) -> Option<String> {
@@ -114,11 +152,20 @@ impl LanAuthState {
         } else {
             None
         };
+        let readonly_active = g.readonly_share_enabled || g.enabled;
+        let readonly_base_url = if readonly_active {
+            ip.as_ref()
+                .map(|addr| format!("http://{addr}:{}/published", g.port))
+        } else {
+            None
+        };
         LanStatus {
             enabled: g.enabled,
+            readonly_share_enabled: g.readonly_share_enabled,
             lan_ip: ip,
             port: g.port,
             pair_url,
+            readonly_base_url,
             active_sessions: g.sessions.len(),
         }
     }

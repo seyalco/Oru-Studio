@@ -15,6 +15,7 @@ import {
   isUpcoming,
   localDayKey,
   openLightbox,
+  showConfirmDialog,
   showToast,
 } from './api.js';
 import { renderStagedTimeBanner, sendNowMessage, openScheduleModal } from './stream.js';
@@ -77,6 +78,13 @@ export function initSecondaryViews(cbs) {
 
   // Built-in .oru Viewer controls
   document.getElementById('rebuildViewerBtn').addEventListener('click', compileAndLoadViewer);
+  document.getElementById('viewerQuickPublishBtn')?.addEventListener('click', openQuickPublishModal);
+  document.getElementById('quickPublishBtn')?.addEventListener('click', openQuickPublishModal);
+  document.getElementById('viewerBackToSubsBtn')?.addEventListener('click', () => callbacks.switchMode('received'));
+  document.getElementById('viewerCheckUpdateBtn')?.addEventListener('click', async () => {
+    if (state.viewerTarget?.kind !== 'received') return;
+    await receiveSubscriptionById(state.viewerTarget.id, { reopenInViewer: true });
+  });
   document.getElementById('viewerLocaleSelect').addEventListener('change', (e) => loadViewerPath(e.target.value));
   document.getElementById('viewerTocSelect').addEventListener('change', (e) => loadViewerPath(e.target.value));
   const setViewport = (cls, activeId) => {
@@ -91,30 +99,86 @@ export function initSecondaryViews(cbs) {
   document.getElementById('vpTabletBtn').addEventListener('click', () => setViewport('tablet-preview', 'vpTabletBtn'));
   document.getElementById('vpMobileBtn').addEventListener('click', () => setViewport('mobile-preview', 'vpMobileBtn'));
 
-  // window.oru postMessage RPC bridge for Built-in Viewer
+  // window.oru postMessage RPC bridge for Built-in Viewer (supports both authored & received read-only books)
   window.addEventListener('message', async (ev) => {
     const frame = document.getElementById('builtinViewerFrame');
-    if (!frame || ev.source !== frame.contentWindow || !state.book) return;
+    if (!frame || ev.source !== frame.contentWindow) return;
     const msg = ev.data;
     if (!msg || msg.type !== 'oru:rpc' || typeof msg.id !== 'string') return;
-    const slug = state.book.meta.slug;
+    const kvScope = state.viewerTarget?.kind === 'received'
+      ? `received-${state.viewerTarget.id}`
+      : state.book?.meta?.slug;
+    if (!kvScope) return;
     const reply = (p) => frame.contentWindow?.postMessage({ type: 'oru:rpc-result', id: msg.id, ...p }, '*');
     try {
       let result = null;
       if (msg.method === 'getState') {
-        const d = await api(`/api/viewer/${encodeURIComponent(slug)}/kv/${encodeURIComponent(msg.params?.key || '')}`);
+        const d = await api(`/api/viewer/${encodeURIComponent(kvScope)}/kv/${encodeURIComponent(msg.params?.key || '')}`);
         result = d.value ?? null;
       } else if (msg.method === 'setState') {
-        await api(`/api/viewer/${encodeURIComponent(slug)}/kv/${encodeURIComponent(msg.params?.key || '')}`, {
+        await api(`/api/viewer/${encodeURIComponent(kvScope)}/kv/${encodeURIComponent(msg.params?.key || '')}`, {
           method: 'PUT',
           body: JSON.stringify({ value: msg.params?.value ?? null }),
         });
       } else if (msg.method === 'deleteState') {
-        await api(`/api/viewer/${encodeURIComponent(slug)}/kv/${encodeURIComponent(msg.params?.key || '')}`, { method: 'DELETE' });
+        await api(`/api/viewer/${encodeURIComponent(kvScope)}/kv/${encodeURIComponent(msg.params?.key || '')}`, { method: 'DELETE' });
       }
       reply({ result });
     } catch (err) {
       reply({ error: err.message });
+    }
+  });
+
+  // Quick Publish New Release modal
+  document.getElementById('closeQuickPublishBtn')?.addEventListener('click', () => {
+    document.getElementById('quickPublishModal')?.close();
+  });
+  document.getElementById('qpOpenFullPublishBtn')?.addEventListener('click', () => {
+    document.getElementById('quickPublishModal')?.close();
+    callbacks.switchMode('publish');
+  });
+  document.getElementById('quickPublishForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.book) return;
+    const btn = document.getElementById('qpSubmitBtn');
+    const resBox = document.getElementById('qpResultBox');
+    btn.disabled = true;
+    btn.textContent = 'Publishing…';
+    resBox.hidden = false;
+    resBox.innerHTML = '<span class="sub">Building read-only .oru release + delta objects…</span>';
+    try {
+      const res = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'instant',
+          single_html: false,
+          sync_remote: document.getElementById('qpSyncRemote').checked,
+          bump_edition: true,
+          changelog: document.getElementById('qpChangelog').value.trim() || null,
+          include_upcoming: document.getElementById('qpIncludeUpcoming').checked,
+        }),
+      });
+      document.getElementById('qpChangelog').value = '';
+      await callbacks.reloadCurrentBook({ preserveScroll: true });
+      await refreshReleaseInfo();
+      const shareUrl = res.feed_url || res.lan_feed_url || res.local_feed_url;
+      resBox.innerHTML = `
+        <strong>✅ Published Read-Only Release v${escapeHtml(res.edition)}</strong>
+        <span class="sub">${escapeHtml(res.sync_status)}</span>
+        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+          <code dir="ltr" style="flex:1;">${escapeHtml(shareUrl)}</code>
+          <button type="button" class="ghost-btn compact-btn qp-copy-url">Copy Link</button>
+        </div>`;
+      resBox.querySelector('.qp-copy-url')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(shareUrl);
+        showToast('Copied read-only release link');
+      });
+      showToast(`Published release v${res.edition}`);
+    } catch (err) {
+      resBox.innerHTML = `<span style="color:var(--danger);">Publish failed: ${escapeHtml(err.message)}</span>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🚀 Publish New Release';
     }
   });
 
@@ -133,10 +197,12 @@ export function initSecondaryViews(cbs) {
         delta_sync: document.getElementById('pubDeltaSync').checked,
         upload_full_oru: document.getElementById('pubUploadFullOru').checked,
         auto_bump_edition: document.getElementById('pubAutoBump').checked,
+        lan_readonly_share: document.getElementById('pubLanReadOnlyShare').checked,
       },
     };
     await api(`/api/books/${encodeURIComponent(meta.slug)}/meta`, { method: 'PUT', body: JSON.stringify(meta) });
     await callbacks.reloadCurrentBook({ preserveScroll: true });
+    await refreshReleaseInfo();
     document.getElementById('publishLog').textContent = '✓ Sync settings saved.';
     showToast('Sync settings saved');
   });
@@ -145,7 +211,9 @@ export function initSecondaryViews(cbs) {
     e.preventDefault();
     if (!state.book) return;
     const log = document.getElementById('publishLog');
-    log.textContent = 'Building .oru + delta objects + subscription feed...';
+    const submitBtn = document.getElementById('publishReleaseSubmitBtn');
+    if (submitBtn) submitBtn.disabled = true;
+    log.textContent = 'Building compiled read-only .oru + delta objects + subscription feed...';
     try {
       const res = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/publish`, {
         method: 'POST',
@@ -153,6 +221,7 @@ export function initSecondaryViews(cbs) {
           mode: document.getElementById('pubMode').value,
           single_html: document.getElementById('pubSingleHtml').checked,
           sync_remote: document.getElementById('pubSyncRemote').checked,
+          bump_edition: true,
           changelog: document.getElementById('pubChangelog').value.trim() || null,
           include_upcoming: document.getElementById('pubIncludeUpcoming').checked,
         }),
@@ -163,9 +232,12 @@ export function initSecondaryViews(cbs) {
         document.getElementById('subLinkCode').textContent = res.subscribe_link;
       }
       await callbacks.reloadCurrentBook({ preserveScroll: true });
-      showToast(`Published v${res.edition}`);
+      await refreshReleaseInfo();
+      showToast(`Published read-only release v${res.edition}`);
     } catch (err) {
       log.textContent = `Publish failed: ${err.message}`;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 
@@ -174,14 +246,43 @@ export function initSecondaryViews(cbs) {
     showToast('Copied subscription link');
   });
 
+  // Read-Only LAN Release Share controls (independent of write-access Mobile Companion)
+  document.getElementById('enableReadOnlyLanBtn')?.addEventListener('click', async () => {
+    try {
+      const st = await api('/api/lan/readonly/enable', { method: 'POST' });
+      renderLanStatus(st);
+      await refreshReleaseInfo();
+      showToast('LAN Read-Only Release Link enabled (source stays private)');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  document.getElementById('disableReadOnlyLanBtn')?.addEventListener('click', async () => {
+    try {
+      const st = await api('/api/lan/readonly/disable', { method: 'POST' });
+      renderLanStatus(st);
+      await refreshReleaseInfo();
+      showToast('Stopped LAN Read-Only Release Share');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Received Books & Subscriptions controls
+  initSubscriptionsView();
+
   // Mobile LAN controls
   document.getElementById('enableLanBtn').addEventListener('click', async () => {
-    try { renderLanStatus(await api('/api/lan/enable', { method: 'POST' })); }
-    catch (err) { showToast(err.message); }
+    try {
+      renderLanStatus(await api('/api/lan/enable', { method: 'POST' }));
+      await refreshReleaseInfo();
+    } catch (err) { showToast(err.message); }
   });
   document.getElementById('disableLanBtn').addEventListener('click', async () => {
-    try { renderLanStatus(await api('/api/lan/disable', { method: 'POST' })); }
-    catch (err) { showToast(err.message); }
+    try {
+      renderLanStatus(await api('/api/lan/disable', { method: 'POST' }));
+      await refreshReleaseInfo();
+    } catch (err) { showToast(err.message); }
   });
   document.getElementById('copyLanUrlBtn').addEventListener('click', () => {
     navigator.clipboard?.writeText(document.getElementById('lanPairUrl').textContent || '');
@@ -592,6 +693,30 @@ export async function renderMediaVault(opts = {}) {
   grid.appendChild(frag);
 }
 
+function setViewerToolbarMode(isReadOnly, sub = null) {
+  const backBtn = document.getElementById('viewerBackToSubsBtn');
+  const roBadge = document.getElementById('viewerReadOnlyBadge');
+  const updBtn = document.getElementById('viewerCheckUpdateBtn');
+  const rebuildBtn = document.getElementById('rebuildViewerBtn');
+  const quickPubBtn = document.getElementById('viewerQuickPublishBtn');
+
+  if (backBtn) backBtn.hidden = !isReadOnly;
+  if (roBadge) {
+    roBadge.hidden = !isReadOnly;
+    roBadge.textContent = sub
+      ? `🔒 Read-Only · ${sub.title}${sub.installed_edition ? ` v${sub.installed_edition}` : ''}`
+      : '🔒 Read-Only Export';
+  }
+  if (updBtn) {
+    updBtn.hidden = !isReadOnly;
+    updBtn.textContent = sub?.has_update && sub?.available_edition
+      ? `⬇ Update to v${sub.available_edition}`
+      : '⬇ Check & Update';
+  }
+  if (rebuildBtn) rebuildBtn.hidden = isReadOnly;
+  if (quickPubBtn) quickPubBtn.hidden = isReadOnly;
+}
+
 function applyViewerMetadata(res) {
   state.viewerManifest = res.manifest;
   const sizeLabel = res.size_bytes >= 1024 * 1024
@@ -628,6 +753,8 @@ function applyViewerMetadata(res) {
 export async function loadOrCompileViewer() {
   if (!state.book) return;
   const slug = state.book.meta.slug;
+  state.viewerTarget = { kind: 'authored', slug };
+  setViewerToolbarMode(false, null);
   if (state.book.has_built_oru) {
     try {
       const info = await api(`/api/viewer/${encodeURIComponent(slug)}/info`);
@@ -640,9 +767,26 @@ export async function loadOrCompileViewer() {
   await compileAndLoadViewer();
 }
 
+export async function openReceivedBookInViewer(subId) {
+  state.viewerTarget = { kind: 'received', id: subId };
+  callbacks.switchMode('viewer', { preserveViewerTarget: true });
+  const hashEl = document.getElementById('viewerHashInfo');
+  if (hashEl) hashEl.textContent = 'Opening read-only .oru…';
+  try {
+    const info = await api(`/api/received-viewer/${encodeURIComponent(subId)}/info`);
+    setViewerToolbarMode(true, info.subscription || null);
+    applyViewerMetadata(info);
+  } catch (err) {
+    if (hashEl) hashEl.textContent = err.message;
+    showToast(`Could not open book: ${err.message}`);
+  }
+}
+
 export async function compileAndLoadViewer() {
   if (!state.book) return;
   const slug = state.book.meta.slug;
+  state.viewerTarget = { kind: 'authored', slug };
+  setViewerToolbarMode(false, null);
   const hashEl = document.getElementById('viewerHashInfo');
   const btn = document.getElementById('rebuildViewerBtn');
   if (hashEl) hashEl.textContent = 'Compiling .oru archive…';
@@ -660,9 +804,30 @@ export async function compileAndLoadViewer() {
 }
 
 function loadViewerPath(archivePath) {
-  if (!state.book) return;
   const clean = String(archivePath || '').replace(/^\/+/, '');
-  document.getElementById('builtinViewerFrame').src = `/viewer/${encodeURIComponent(state.book.meta.slug)}/${clean}`;
+  const frame = document.getElementById('builtinViewerFrame');
+  if (state.viewerTarget?.kind === 'received') {
+    frame.src = `/received-viewer/${encodeURIComponent(state.viewerTarget.id)}/${clean}`;
+    return;
+  }
+  if (!state.book) return;
+  frame.src = `/viewer/${encodeURIComponent(state.book.meta.slug)}/${clean}`;
+}
+
+export function openQuickPublishModal() {
+  if (!state.book) {
+    showToast('Open an authored book first to publish a release.');
+    return;
+  }
+  const m = state.book.meta;
+  const dlg = document.getElementById('quickPublishModal');
+  document.getElementById('qpBookSummary').textContent =
+    `Book: "${m.title}" · Current edition: v${m.edition}${m.publish?.auto_bump_edition !== false ? ' (will auto-bump patch version)' : ''}`;
+  const resBox = document.getElementById('qpResultBox');
+  resBox.hidden = true;
+  resBox.innerHTML = '';
+  dlg.showModal();
+  document.getElementById('qpChangelog')?.focus();
 }
 
 export function populateForms() {
@@ -685,6 +850,8 @@ export function populateForms() {
   document.getElementById('pubTransport').value = p.transport || 'none';
   document.getElementById('pubRcloneRemote').value = p.rclone_remote || '';
   document.getElementById('pubLocalDir').value = p.local_target_dir || '';
+  const lanRoChk = document.getElementById('pubLanReadOnlyShare');
+  if (lanRoChk) lanRoChk.checked = p.lan_readonly_share !== false;
   document.getElementById('pubDeltaSync').checked = p.delta_sync !== false;
   document.getElementById('pubUploadFullOru').checked = p.upload_full_oru !== false;
   document.getElementById('pubAutoBump').checked = p.auto_bump_edition !== false;
@@ -697,6 +864,75 @@ function updateTransportVisibility() {
   document.getElementById('localDirField').hidden = t !== 'local_folder';
 }
 
+export async function refreshReleaseInfo() {
+  if (!state.book) return;
+  const banner = document.getElementById('releaseStatusBanner');
+  const panel = document.getElementById('releaseLinksPanel');
+  const rows = document.getElementById('releaseLinksRows');
+  if (!banner || !panel || !rows) return;
+  try {
+    const info = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/release-info`);
+    state.releaseInfo = info;
+    if (info.has_release && info.published_edition) {
+      banner.innerHTML = `
+        <div>
+          <strong>✅ Latest Read-Only Release: v${escapeHtml(info.published_edition)}</strong>
+          <div class="sub">${info.size_bytes ? formatBytes(info.size_bytes) : ''}${info.sha256 ? ` · sha256:${escapeHtml(info.sha256.slice(0, 12))}` : ''}${info.has_delta_sync ? ' · Delta Sync Ready' : ''}</div>
+          ${info.changelog ? `<div class="sub">Notes: ${escapeHtml(info.changelog)}</div>` : ''}
+        </div>
+        <span class="sub">Working source: v${escapeHtml(info.current_edition)}</span>
+      `;
+    } else {
+      banner.innerHTML = `
+        <div>
+          <strong>No release published yet</strong>
+          <div class="sub">Click <strong>🚀 Publish New Release</strong> to compile a read-only <code>.oru</code> + delta feed for subscribers.</div>
+        </div>
+        <span class="sub">Working source: v${escapeHtml(info.current_edition)}</span>
+      `;
+    }
+
+    const linkItems = [];
+    if (info.network_feed_url) {
+      linkItems.push({ label: '🌐 Network Subscription Feed (HTTPS)', value: info.network_feed_url });
+    }
+    if (info.lan_feed_url) {
+      linkItems.push({ label: '📡 LAN Read-Only Release Link (No Pairing Needed — Zero Source Access)', value: info.lan_feed_url });
+    }
+    if (info.local_folder_path) {
+      linkItems.push({ label: '📁 Local Synced Folder (Syncthing / Dropbox / Shared Drive)', value: info.local_folder_path });
+    }
+    if (info.has_release) {
+      linkItems.push({ label: '💻 Local Machine Loopback Release Link', value: info.loopback_feed_url });
+    }
+
+    if (linkItems.length) {
+      panel.hidden = false;
+      rows.innerHTML = '';
+      for (const item of linkItems) {
+        const r = document.createElement('div');
+        r.className = 'release-link-row';
+        r.innerHTML = `
+          <div class="release-link-row-head">
+            <strong>${escapeHtml(item.label)}</strong>
+            <button type="button" class="ghost-btn compact-btn copy-rel-link">Copy</button>
+          </div>
+          <code dir="ltr">${escapeHtml(item.value)}</code>
+        `;
+        r.querySelector('.copy-rel-link').addEventListener('click', () => {
+          navigator.clipboard?.writeText(item.value);
+          showToast('Copied release link');
+        });
+        rows.appendChild(r);
+      }
+    } else {
+      panel.hidden = true;
+    }
+  } catch (err) {
+    banner.innerHTML = `<span class="sub">Release status unavailable: ${escapeHtml(err.message)}</span>`;
+  }
+}
+
 export async function refreshLanStatus() {
   try {
     renderLanStatus(await api('/api/lan/status'));
@@ -706,9 +942,18 @@ export async function refreshLanStatus() {
 }
 
 function renderLanStatus(st) {
+  const enRoBtn = document.getElementById('enableReadOnlyLanBtn');
+  const disRoBtn = document.getElementById('disableReadOnlyLanBtn');
+  if (enRoBtn && disRoBtn) {
+    enRoBtn.hidden = Boolean(st.readonly_share_enabled);
+    disRoBtn.hidden = !st.readonly_share_enabled;
+  }
+
   document.getElementById('lanStatusText').textContent = st.enabled
     ? `LAN Active on port ${st.port} · Paired sessions: ${st.active_sessions}`
-    : 'Mobile LAN Access is currently disabled (strict 127.0.0.1 loopback only).';
+    : st.readonly_share_enabled
+      ? `Read-Only LAN Release Sharing is active on port ${st.port} (Author editing / Mobile Companion remains locked).`
+      : 'Mobile LAN Access is currently disabled (strict 127.0.0.1 loopback only).';
   const code = document.getElementById('lanPairUrl');
   const copy = document.getElementById('copyLanUrlBtn');
   if (st.enabled && st.pair_url) {
@@ -732,6 +977,235 @@ function renderLanStatus(st) {
   } else {
     qrBox.hidden = true;
     qrImg.removeAttribute('src');
+  }
+}
+
+// ── RECEIVED BOOKS & SUBSCRIPTIONS (STRICT READ-ONLY) ────────────────────────
+
+function initSubscriptionsView() {
+  const form = document.getElementById('addSubscriptionForm');
+  const addAndReceiveBtn = document.getElementById('subAddAndReceiveBtn');
+  const checkAllBtn = document.getElementById('checkAllSubsBtn');
+
+  async function submitSubscription(receiveNow) {
+    const input = document.getElementById('subSourceInput');
+    const autoChk = document.getElementById('subAutoUpdateCheck');
+    const statusEl = document.getElementById('subFormStatus');
+    const source = (input.value || '').trim();
+    if (!source) {
+      input.focus();
+      return;
+    }
+    statusEl.textContent = receiveNow ? 'Checking & receiving read-only .oru…' : 'Checking release metadata…';
+    try {
+      const sub = await api('/api/subscriptions', {
+        method: 'POST',
+        body: JSON.stringify({
+          source,
+          auto_update: Boolean(autoChk.checked),
+          receive_now: receiveNow,
+        }),
+      });
+      input.value = '';
+      autoChk.checked = false;
+      statusEl.textContent = receiveNow
+        ? `✓ Received "${sub.title}" v${sub.installed_edition || ''}`
+        : `✓ Subscribed to "${sub.title}" — click Receive when ready`;
+      await refreshSubscriptions();
+      showToast(receiveNow ? `Received "${sub.title}"` : `Subscribed to "${sub.title}"`);
+    } catch (err) {
+      statusEl.textContent = `Error: ${err.message}`;
+      showToast(err.message);
+    }
+  }
+
+  form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitSubscription(false);
+  });
+  addAndReceiveBtn?.addEventListener('click', () => submitSubscription(true));
+  checkAllBtn?.addEventListener('click', checkAllSubscriptionsNow);
+}
+
+export async function refreshSubscriptions({ silent = false } = {}) {
+  try {
+    state.subscriptions = await api('/api/subscriptions');
+    updateReceivedRailBadge();
+    renderSubscriptions();
+  } catch (err) {
+    if (!silent) showToast(`Could not load subscriptions: ${err.message}`);
+  }
+}
+
+export async function checkAllSubscriptionsNow() {
+  const btn = document.getElementById('checkAllSubsBtn');
+  if (btn) btn.disabled = true;
+  try {
+    state.subscriptions = await api('/api/subscriptions/check-all', { method: 'POST' });
+    updateReceivedRailBadge();
+    renderSubscriptions();
+    const updates = state.subscriptions.filter((s) => s.has_update).length;
+    showToast(updates ? `${updates} book update(s) available — click Receive Update` : 'All subscribed books are up to date');
+  } catch (err) {
+    showToast(`Check failed: ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function receiveSubscriptionById(id, { reopenInViewer = false } = {}) {
+  showToast('Receiving read-only update…');
+  try {
+    const rep = await api(`/api/subscriptions/${encodeURIComponent(id)}/receive`, { method: 'POST' });
+    await refreshSubscriptions({ silent: true });
+    showToast(rep.message || 'Received latest release');
+    if (reopenInViewer) {
+      await openReceivedBookInViewer(id);
+    }
+  } catch (err) {
+    showToast(`Receive failed: ${err.message}`);
+  }
+}
+
+function updateReceivedRailBadge() {
+  const dot = document.getElementById('receivedUpdateDot');
+  if (!dot) return;
+  const hasAnyUpdate = (state.subscriptions || []).some((s) => s.has_update);
+  dot.hidden = !hasAnyUpdate;
+}
+
+function sourceBadgeLabel(kind) {
+  if (kind === 'lan') return '📡 LAN';
+  if (kind === 'local') return '📁 Local';
+  return '🌐 Network';
+}
+
+function renderSubscriptions() {
+  const list = document.getElementById('subscriptionsList');
+  const countLabel = document.getElementById('subsCountLabel');
+  if (!list) return;
+
+  const subs = state.subscriptions || [];
+  const updatesCount = subs.filter((s) => s.has_update).length;
+  if (countLabel) {
+    countLabel.textContent = subs.length
+      ? `${subs.length} subscribed book${subs.length === 1 ? '' : 's'} · ${updatesCount} update${updatesCount === 1 ? '' : 's'} waiting · Explicit manual update by default`
+      : 'No subscribed books yet. Paste any Network, LAN, or Local release link above.';
+  }
+
+  list.innerHTML = '';
+  if (!subs.length) {
+    list.innerHTML =
+      '<div class="muted" style="padding:0.5rem 0;">Books you receive here are strictly <strong>read-only compiled .oru exports</strong> — you will never overwrite the author’s source, and updates only download when you click <strong>Receive / Update</strong> (unless you turn on Auto-Update for a specific book).</div>';
+    return;
+  }
+
+  for (const sub of subs) {
+    const isInstalled = Boolean(sub.installed_edition);
+    const card = document.createElement('div');
+    card.className = `sub-card ${sub.has_update ? 'has-update' : ''}`;
+
+    const versionLine = isInstalled
+      ? `Installed: v${escapeHtml(sub.installed_edition)} (${formatBytes(sub.installed_size_bytes)})`
+      : 'Not downloaded yet — click Receive to download';
+
+    const updatePill = sub.has_update
+      ? `<span class="update-pill">✨ ${isInstalled ? `Update v${escapeHtml(sub.available_edition || 'new')} available` : `Ready to receive${sub.available_edition ? ` v${escapeHtml(sub.available_edition)}` : ''}`}</span>`
+      : '<span class="sub">✅ Up to date</span>';
+
+    card.innerHTML = `
+      <div class="sub-card-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <strong>${escapeHtml(sub.title || 'Subscribed Book')}</strong>
+            <span class="ro-pill">🔒 Read-Only</span>
+            <span class="source-pill">${sourceBadgeLabel(sub.source_kind)}</span>
+            ${updatePill}
+          </div>
+          <div class="sub" style="margin-block-start:0.2rem;">
+            ${sub.author ? `By ${escapeHtml(sub.author)} · ` : ''}${versionLine}
+          </div>
+        </div>
+        <button type="button" class="tiny-btn danger sub-del-btn" title="Unsubscribe &amp; remove local .oru">🗑</button>
+      </div>
+      ${sub.available_changelog ? `<div class="sub">Changelog: ${escapeHtml(sub.available_changelog)}</div>` : ''}
+      ${sub.last_sync_summary ? `<div class="sub">${escapeHtml(sub.last_sync_summary)}</div>` : ''}
+      ${sub.last_error ? `<div class="sync-error">${escapeHtml(sub.last_error)}</div>` : ''}
+      <div class="sub-card-source" dir="ltr">${escapeHtml(sub.source)}</div>
+      <div class="sub-card-actions">
+        <div class="row-gap" style="flex-wrap:wrap;">
+          ${isInstalled ? '<button type="button" class="primary-btn compact-btn sub-read-btn">📖 Read Book</button>' : ''}
+          <button type="button" class="${sub.has_update || !isInstalled ? 'primary-btn' : 'ghost-btn'} compact-btn sub-receive-btn">
+            ${!isInstalled ? '⬇ Receive Book' : sub.has_update ? `⬇ Receive Update${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}` : '⬇ Re-check & Update'}
+          </button>
+          <button type="button" class="ghost-btn compact-btn sub-check-btn">🔍 Check</button>
+        </div>
+        <label class="check-row" style="font-size:0.78rem;">
+          <input type="checkbox" class="sub-auto-toggle" ${sub.auto_update ? 'checked' : ''} />
+          <span>Auto-Update</span>
+        </label>
+      </div>
+    `;
+
+    card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id));
+    card.querySelector('.sub-receive-btn')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        await receiveSubscriptionById(sub.id);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    card.querySelector('.sub-check-btn')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const updated = await api(`/api/subscriptions/${encodeURIComponent(sub.id)}/check`, { method: 'POST' });
+        await refreshSubscriptions({ silent: true });
+        showToast(
+          updated.has_update
+            ? `Update available for "${updated.title}" (v${updated.available_edition || 'new'})`
+            : `"${updated.title}" is up to date`
+        );
+      } catch (err) {
+        showToast(`Check failed: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    card.querySelector('.sub-auto-toggle')?.addEventListener('change', async (ev) => {
+      const checked = ev.currentTarget.checked;
+      try {
+        await api(`/api/subscriptions/${encodeURIComponent(sub.id)}/settings`, {
+          method: 'PUT',
+          body: JSON.stringify({ auto_update: checked }),
+        });
+        await refreshSubscriptions({ silent: true });
+        showToast(
+          checked
+            ? `Auto-Update enabled for "${sub.title}"`
+            : `Switched "${sub.title}" back to manual Receive`
+        );
+      } catch (err) {
+        ev.currentTarget.checked = !checked;
+        showToast(err.message);
+      }
+    });
+    card.querySelector('.sub-del-btn')?.addEventListener('click', async () => {
+      const ok = await showConfirmDialog(
+        'Unsubscribe from Book?',
+        `Remove "${sub.title}" and delete its local read-only .oru file? You can re-subscribe anytime.`,
+        'Unsubscribe',
+        true
+      );
+      if (!ok) return;
+      await api(`/api/subscriptions/${encodeURIComponent(sub.id)}`, { method: 'DELETE' });
+      await refreshSubscriptions({ silent: true });
+      showToast(`Unsubscribed from "${sub.title}"`);
+    });
+
+    list.appendChild(card);
   }
 }
 

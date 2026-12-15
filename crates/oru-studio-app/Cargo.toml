@@ -33,7 +33,8 @@ dirs.workspace = true
 thiserror.workspace = true
 regex.workspace = true
 qrcode.workspace = true
+reqwest.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-reqwest.workspace = true

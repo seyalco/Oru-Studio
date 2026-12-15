@@ -28,11 +28,16 @@ import {
   syncTextMakerWithEntry,
 } from './modules/textmaker.js';
 import {
+  checkAllSubscriptionsNow,
   compileAndLoadViewer,
   initSecondaryViews,
   loadOrCompileViewer,
+  openQuickPublishModal,
+  openReceivedBookInViewer,
   populateForms,
   refreshLanStatus,
+  refreshReleaseInfo,
+  refreshSubscriptions,
   renderJournalView,
   renderMediaVault,
 } from './modules/views.js';
@@ -68,7 +73,7 @@ function reportFatal(message, err) {
   document.body.appendChild(el);
 }
 
-function switchMode(mode) {
+function switchMode(mode, opts = {}) {
   state.activeMode = mode;
   document.querySelectorAll('.rail-btn[data-mode]').forEach((b) =>
     b.classList.toggle('active', b.dataset.mode === mode)
@@ -81,8 +86,12 @@ function switchMode(mode) {
     state.mediaVisibleCount = 60;
     renderMediaVault();
   }
-  if (mode === 'viewer') loadOrCompileViewer();
-  if (mode === 'publish') refreshLanStatus();
+  if (mode === 'viewer' && !opts.preserveViewerTarget) loadOrCompileViewer();
+  if (mode === 'received') refreshSubscriptions();
+  if (mode === 'publish') {
+    refreshLanStatus();
+    refreshReleaseInfo();
+  }
 }
 
 async function reloadBooks(preferredSlug = null) {
@@ -310,6 +319,10 @@ const sharedCallbacks = {
   showContextMenu,
   quitStudio,
   openScheduleModal,
+  openQuickPublishModal,
+  openReceivedBookInViewer,
+  refreshSubscriptions,
+  checkAllSubscriptionsNow,
   /** Ctrl+K shortcut: jump straight to the Journal's upcoming queue. */
   viewUpcomingQueue() {
     state.journalFilter = 'upcoming';
@@ -339,6 +352,7 @@ reloadBooks().catch((err) => {
   console.error('Oru Studio: could not load books', err);
   reportFatal('Oru Studio could not load your books.', err);
 });
+refreshSubscriptions({ silent: true });
 
 // Graceful desktop lifecycle heartbeat + 1-click Quit (using custom confirm modal!)
 const sendHeartbeat = () => {

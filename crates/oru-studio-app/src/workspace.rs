@@ -66,6 +66,10 @@ pub struct PublishConfig {
     /// when you want purely incremental uploads to Dropbox / Google Drive / R2 / Syncthing.
     #[serde(default = "default_true")]
     pub upload_full_oru: bool,
+    /// Expose compiled read-only release artifacts (`oru-feed.json`, `oru-sync.json`, `objects/`,
+    /// `<slug>.oru`) over the LAN release link without ever exposing raw Astro/Studio source files.
+    #[serde(default = "default_true")]
+    pub lan_readonly_share: bool,
 }
 
 impl Default for PublishConfig {
@@ -78,6 +82,7 @@ impl Default for PublishConfig {
             auto_bump_edition: true,
             delta_sync: true,
             upload_full_oru: true,
+            lan_readonly_share: true,
         }
     }
 }

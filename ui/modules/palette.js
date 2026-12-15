@@ -35,6 +35,10 @@ export function initPaletteAndModals(cbs) {
     document.getElementById('vaultModal').close();
     document.getElementById('newBookDialog').showModal();
   });
+  document.getElementById('openSubsFromVault')?.addEventListener('click', () => {
+    document.getElementById('vaultModal').close();
+    callbacks.switchMode('received');
+  });
 
   // New book dialog
   document.getElementById('cancelNewBook').addEventListener('click', () => document.getElementById('newBookDialog').close());
@@ -216,6 +220,39 @@ export function openVaultModal() {
     });
     list.appendChild(btn);
   }
+
+  const recSec = document.getElementById('vaultReceivedSection');
+  const recList = document.getElementById('vaultReceivedList');
+  const subs = state.subscriptions || [];
+  if (recSec && recList) {
+    recList.innerHTML = '';
+    if (subs.length) {
+      recSec.hidden = false;
+      for (const s of subs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'insp-item';
+        btn.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+            <strong>🔒 ${escapeHtml(s.title)}</strong>
+            <span class="sub">${s.installed_edition ? `v${escapeHtml(s.installed_edition)}` : 'Not received'}${s.has_update ? ' · ✨ Update' : ''}</span>
+          </div>
+          <span class="sub">Read-Only · ${escapeHtml(s.source_kind)}${s.auto_update ? ' · Auto-Update' : ' · Manual'}</span>
+        `;
+        btn.addEventListener('click', () => {
+          document.getElementById('vaultModal').close();
+          if (s.installed_edition) {
+            callbacks.openReceivedBookInViewer(s.id);
+          } else {
+            callbacks.switchMode('received');
+          }
+        });
+        recList.appendChild(btn);
+      }
+    } else {
+      recSec.hidden = true;
+    }
+  }
   document.getElementById('vaultModal').showModal();
 }
 
@@ -322,7 +359,10 @@ async function renderPaletteResults() {
     { icon: '📅', title: 'Open Daily Journal & Calendar', sub: 'View thoughts grouped by day', run: () => callbacks.switchMode('journal') },
     { icon: '🗂️', title: 'Open Media & Voice Vault', sub: 'Browse all voice memos, photos & files', run: () => callbacks.switchMode('media') },
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
-    { icon: '☁️', title: 'Publish & Delta Sync', sub: 'Export .oru + incremental sync + Mobile LAN', run: () => callbacks.switchMode('publish') },
+    { icon: '🚀', title: 'Publish New Read-Only Release', sub: 'Build & release a new version for local/network subscribers', run: () => callbacks.openQuickPublishModal() },
+    { icon: '📥', title: 'Received Books & Subscriptions', sub: 'Subscribe, explicitly receive updates, or read Read-Only books', run: () => callbacks.switchMode('received') },
+    { icon: '🔍', title: 'Check All Subscriptions for Updates', sub: 'Check feeds for newer releases without auto-downloading', run: () => { callbacks.switchMode('received'); callbacks.checkAllSubscriptionsNow(); } },
+    { icon: '☁️', title: 'Publish & Delta Sync Settings', sub: 'Export .oru + incremental sync + LAN Read-Only Share', run: () => callbacks.switchMode('publish') },
     { icon: '⏳', title: 'View Upcoming Scheduled Notes', sub: 'Open the Journal upcoming queue', run: () => callbacks.viewUpcomingQueue() },
     { icon: '🕒', title: 'Schedule / Backdate Current Note', sub: 'Pick a past or future date for the composer', run: () => callbacks.openScheduleModal() },
     { icon: '⏻', title: 'Quit Oru Studio', sub: 'Stop the local service and close the app', run: () => callbacks.quitStudio() },

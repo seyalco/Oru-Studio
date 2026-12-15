@@ -22,7 +22,8 @@
           <button class="rail-btn" data-mode="journal" type="button" title="Daily Journal &amp; Calendar">📅</button>
           <button class="rail-btn" data-mode="media" type="button" title="Media &amp; Voice Vault">🗂️</button>
           <button class="rail-btn" data-mode="viewer" type="button" title="Built-in .oru Book Preview">📖</button>
-          <button class="rail-btn" data-mode="publish" type="button" title="Publish, Delta Sync &amp; Mobile LAN">☁️</button>
+          <button id="railReceivedBtn" class="rail-btn" data-mode="received" type="button" title="Received Books &amp; Subscriptions (Read-Only)">📥<span id="receivedUpdateDot" class="rail-badge-dot" hidden></span></button>
+          <button class="rail-btn" data-mode="publish" type="button" title="Publish Releases, Delta Sync &amp; Mobile LAN">☁️</button>
         </div>
 
         <div class="rail-bottom">
@@ -101,6 +102,7 @@
                     <button id="editTopicBtn" class="ghost-btn compact-btn" type="button" title="Edit Topic Title, Folder, Icon, Tags">✎</button>
                     <button id="pinEntryBtn" class="ghost-btn compact-btn" type="button" title="Pin Topic">📌</button>
                     <button id="quickViewBtn" class="ghost-btn compact-btn" type="button" title="Preview compiled .oru Book">📖</button>
+                    <button id="quickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release for Subscribers">🚀 Release</button>
                     <button id="toggleInspectorBtn" class="ghost-btn compact-btn" type="button" title="Topic Inspector: Voice, Media, Files &amp; Backlinks">ⓘ</button>
                   </div>
                 </header>
@@ -333,11 +335,15 @@
           </div>
         </section>
 
-        <!-- VIEW 4: BUILT-IN .ORU BOOK PREVIEW -->
+        <!-- VIEW 4: BUILT-IN .ORU BOOK PREVIEW & READ-ONLY READER -->
         <section id="mode-viewer" class="mode-view">
           <div class="viewer-toolbar">
             <div class="row-gap">
+              <button id="viewerBackToSubsBtn" class="ghost-btn compact-btn" type="button" hidden>← Subscriptions</button>
+              <span id="viewerReadOnlyBadge" class="ro-pill" hidden>🔒 Read-Only Export</span>
+              <button id="viewerCheckUpdateBtn" class="primary-btn compact-btn" type="button" hidden>⬇ Receive Update</button>
               <button id="rebuildViewerBtn" class="primary-btn compact-btn" type="button">Compile &amp; Reload .oru</button>
+              <button id="viewerQuickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release">🚀 Publish Release</button>
               <select id="viewerLocaleSelect" style="width:auto;" hidden></select>
               <select id="viewerTocSelect" style="width:auto;" hidden></select>
             </div>
@@ -353,22 +359,123 @@
           </div>
         </section>
 
+        <!-- VIEW 4B: RECEIVED BOOKS & SUBSCRIPTIONS (STRICT READ-ONLY) -->
+        <section id="mode-received" class="mode-view scroll-mode">
+          <div class="center-panel">
+            <form id="addSubscriptionForm" class="card stack">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                <div>
+                  <h2 style="margin:0;">📥 Subscribe &amp; Receive Read-Only Books</h2>
+                  <div class="sub">Subscribe to any author's release link — Network HTTPS, LAN Read-Only link, or a local/synced folder. Only compiled read-only <code>.oru</code> books are received (raw Astro source stays private with the author).</div>
+                </div>
+                <span class="ro-pill">🔒 Read-Only Reader</span>
+              </div>
+
+              <label>
+                <span>Release Link or Local Folder Path</span>
+                <input
+                  id="subSourceInput"
+                  type="text"
+                  dir="ltr"
+                  required
+                  placeholder="https://.../oru-feed.json · http://192.168.1.20:3351/published/book/oru-feed.json · /path/to/release-folder"
+                />
+              </label>
+
+              <label class="check-row">
+                <input id="subAutoUpdateCheck" type="checkbox" />
+                <span>Enable automatic background updates for this book (unchecked = manual <strong>Receive Update</strong> button only)</span>
+              </label>
+
+              <div class="row-gap" style="flex-wrap:wrap;">
+                <button id="subAddAndReceiveBtn" class="primary-btn" type="button">⬇ Subscribe &amp; Receive Now</button>
+                <button id="subAddOnlyBtn" class="ghost-btn" type="submit">➕ Add Subscription (Check Only)</button>
+                <span id="subFormStatus" class="sub"></span>
+              </div>
+            </form>
+
+            <div class="card stack">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
+                <div>
+                  <h3 style="margin:0;">📚 Received Library</h3>
+                  <div id="subsCountLabel" class="sub">Updates are manual by default — click Receive/Update when you want the newest edition, or toggle Auto-Update per book.</div>
+                </div>
+                <button id="checkAllSubsBtn" class="ghost-btn compact-btn" type="button">🔍 Check All Updates</button>
+              </div>
+              <div id="subscriptionsList" class="subs-list"></div>
+            </div>
+          </div>
+        </section>
+
         <!-- VIEW 5: PUBLISH, DELTA SYNC & MOBILE LAN -->
         <section id="mode-publish" class="mode-view scroll-mode">
           <div class="center-panel">
+            <form id="publishRunForm" class="card stack">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                <div>
+                  <h2 style="margin:0;">🚀 Author Release Center</h2>
+                  <div class="sub">Publish a new compiled read-only edition. Recipients only receive the exported <code>.oru</code> + delta objects — never your raw Astro source.</div>
+                </div>
+                <span class="ro-pill">🔒 Author Source Private</span>
+              </div>
+
+              <div id="releaseStatusBanner" class="release-status-banner">
+                <span class="sub">Checking current release status...</span>
+              </div>
+
+              <div class="row-2">
+                <label>
+                  <span>Build Mode</span>
+                  <select id="pubMode">
+                    <option value="instant">Instant Zero-Node Book Renderer</option>
+                    <option value="astro">Full Custom Astro Build (`astro build`)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Release Changelog (optional)</span>
+                  <input id="pubChangelog" type="text" placeholder="Added voice memos &amp; new project notes" />
+                </label>
+              </div>
+              <div class="row-gap" style="flex-wrap:wrap;">
+                <label class="check-row"><input id="pubSingleHtml" type="checkbox" /> Also export `--single-html`</label>
+                <label class="check-row"><input id="pubSyncRemote" type="checkbox" checked /> Push to configured remote / local folder</label>
+                <label class="check-row"><input id="pubIncludeUpcoming" type="checkbox" /> Include future scheduled notes</label>
+              </div>
+              <div class="row-gap" style="flex-wrap:wrap;">
+                <button id="publishReleaseSubmitBtn" class="primary-btn" type="submit">🚀 Publish New Release</button>
+                <button id="enableReadOnlyLanBtn" class="ghost-btn" type="button">📡 Enable LAN Read-Only Link</button>
+                <button id="disableReadOnlyLanBtn" class="ghost-btn danger" type="button" hidden>⏹ Stop LAN Read-Only Share</button>
+              </div>
+
+              <div id="releaseLinksPanel" class="sub-link-box" hidden>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                  <strong>🔗 Shareable Read-Only Subscription Links</strong>
+                  <span class="sub">Recipients paste any link below into 📥 Received Books</span>
+                </div>
+                <div id="releaseLinksRows" class="stack"></div>
+              </div>
+
+              <div id="subLinkBox" class="sub-link-box" hidden>
+                <strong>One-Click Oru Viewer Deep Link:</strong>
+                <code id="subLinkCode" dir="ltr"></code>
+                <div><button id="copySubLinkBtn" class="ghost-btn compact-btn" type="button">Copy Deep Link</button></div>
+              </div>
+              <pre id="publishLog" class="log-pre" dir="ltr">Ready.</pre>
+            </form>
+
             <form id="publishConfigForm" class="card stack">
-              <h2>☁️ Delta Sync &amp; Subscription Publishing</h2>
-              <p class="muted">Keep raw sources private on your desktop. Publish immutable delta objects (`oru-sync.json` + `objects/`) and `oru-feed.json` to Dropbox, Google Drive, Cloudflare R2, S3, Nextcloud, GitHub Pages, or Syncthing.</p>
+              <h3>☁️ Release Transport &amp; Delta Sync Settings</h3>
+              <p class="muted">Keep raw sources private on your desktop. Publish immutable delta objects (`oru-sync.json` + `objects/`) and `oru-feed.json` to Dropbox, Google Drive, Cloudflare R2, S3, Nextcloud, GitHub Pages, Syncthing, or share read-only directly over LAN.</p>
 
               <label>
-                <span>Public Subscription Base URL</span>
+                <span>Public Subscription Base URL (Network)</span>
                 <input id="pubBaseUrl" type="url" dir="ltr" placeholder="https://books.example.org/my-notebook" />
               </label>
 
               <label>
                 <span>Sync Transport</span>
                 <select id="pubTransport">
-                  <option value="none">Local export only (out/ folder)</option>
+                  <option value="none">Local export &amp; LAN Read-Only only (out/ folder)</option>
                   <option value="rclone">rclone copy (Dropbox, Google Drive, R2, S3, Nextcloud/WebDAV, SFTP, OneDrive...)</option>
                   <option value="local_folder">Local synced folder (Dropbox Desktop, Google Drive Folder, Syncthing, GitHub Pages)</option>
                 </select>
@@ -384,48 +491,12 @@
                 <input id="pubLocalDir" type="text" dir="ltr" placeholder="/home/user/Dropbox/Public/my-notebook" />
               </label>
 
+              <label class="check-row"><input id="pubLanReadOnlyShare" type="checkbox" checked /> Share compiled Read-Only release on LAN (<code>/published/&lt;slug&gt;/</code> — never exposes raw source)</label>
               <label class="check-row"><input id="pubDeltaSync" type="checkbox" checked /> Enable Content-Addressed Delta Sync (`oru-sync.json` + `objects/`)</label>
               <label class="check-row"><input id="pubUploadFullOru" type="checkbox" checked /> Also upload monolithic `.oru` archive</label>
-              <label class="check-row"><input id="pubAutoBump" type="checkbox" checked /> Auto-increment edition version (`0.1.0` → `0.1.1`)</label>
+              <label class="check-row"><input id="pubAutoBump" type="checkbox" checked /> Auto-increment edition version on release (`0.1.0` → `0.1.1`)</label>
 
               <div><button class="ghost-btn" type="submit">Save Sync Settings</button></div>
-            </form>
-
-            <form id="publishRunForm" class="card stack">
-              <h3>🚀 Export &amp; Update Subscription Now</h3>
-              <div class="row-2">
-                <label>
-                  <span>Build Mode</span>
-                  <select id="pubMode">
-                    <option value="instant">Instant Zero-Node Book Renderer</option>
-                    <option value="astro">Full Custom Astro Build (`astro build`)</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Release Changelog (optional)</span>
-                  <input id="pubChangelog" type="text" placeholder="Added voice memos &amp; new project notes" />
-                </label>
-              </div>
-              <div class="row-gap">
-                <label class="check-row"><input id="pubSingleHtml" type="checkbox" /> Also export `--single-html`</label>
-                <label class="check-row"><input id="pubSyncRemote" type="checkbox" checked /> Upload &amp; update remote</label>
-              </div>
-              <label class="check-row">
-                <input id="pubIncludeUpcoming" type="checkbox" />
-                Include future scheduled (upcoming) notes in compiled <code>.oru</code>
-              </label>
-              <p class="sub" style="margin:0;">
-                Queued notes are embargoed by default so a future chapter cannot leak early through
-                subscription sync. Applies to the Instant renderer; a full Astro build reads your
-                source notes directly.
-              </p>
-              <div><button class="primary-btn" type="submit">🚀 Export &amp; Delta Sync</button></div>
-              <div id="subLinkBox" class="sub-link-box" hidden>
-                <strong>One-Click Oru Viewer Subscription Link:</strong>
-                <code id="subLinkCode" dir="ltr"></code>
-                <button id="copySubLinkBtn" class="ghost-btn compact-btn" type="button">Copy Link</button>
-              </div>
-              <pre id="publishLog" class="log-pre" dir="ltr">Ready.</pre>
             </form>
 
             <div class="card stack">
@@ -562,9 +633,44 @@
           <h3 style="margin:0;">📚 Book &amp; Diary Vaults</h3>
           <button id="closeVaultModal" class="tiny-btn" type="button">✕</button>
         </div>
+        <div class="sub">✍️ My Authored Books (Editable Source)</div>
         <div id="vaultList" class="stack"></div>
-        <button id="openNewBookFromVault" class="primary-btn full" type="button">+ Create New Interactive Book / Diary</button>
+        <div id="vaultReceivedSection" class="stack" hidden>
+          <div class="sub" style="margin-block-start:0.35rem;">📥 Received Subscriptions (Read-Only Export)</div>
+          <div id="vaultReceivedList" class="stack"></div>
+        </div>
+        <div class="row-gap">
+          <button id="openNewBookFromVault" class="primary-btn" style="flex:1;" type="button">+ New Authored Book</button>
+          <button id="openSubsFromVault" class="ghost-btn" type="button">📥 Subscriptions</button>
+        </div>
       </div>
+    </dialog>
+
+    <!-- 1b. QUICK PUBLISH NEW RELEASE MODAL -->
+    <dialog id="quickPublishModal" class="modal-dlg">
+      <form id="quickPublishForm" class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <h3 style="margin:0;">🚀 Publish New Read-Only Release</h3>
+          <button id="closeQuickPublishBtn" class="tiny-btn" type="button">✕</button>
+        </div>
+        <div id="qpBookSummary" class="sub"></div>
+        <label>
+          <span>Release Changelog (optional)</span>
+          <input id="qpChangelog" type="text" placeholder="e.g. Added Chapter 4 &amp; voice notes" />
+        </label>
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <label class="check-row"><input id="qpSyncRemote" type="checkbox" checked /> Push to configured remote / local folder</label>
+          <label class="check-row"><input id="qpIncludeUpcoming" type="checkbox" /> Include scheduled notes</label>
+        </div>
+        <p class="sub" style="margin:0;">
+          🔒 Only the compiled read-only <code>.oru</code> + delta sync files are distributed. Your raw Astro source stays private so recipients cannot overwrite or copy the source structure.
+        </p>
+        <div id="qpResultBox" class="sub-link-box" hidden></div>
+        <div class="row-gap" style="justify-content:flex-end;">
+          <button id="qpOpenFullPublishBtn" class="ghost-btn" type="button">Full Publish Settings</button>
+          <button id="qpSubmitBtn" class="primary-btn" type="submit">🚀 Publish New Release</button>
+        </div>
+      </form>
     </dialog>
 
     <!-- 2. NEW BOOK MODAL -->

@@ -955,6 +955,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "zip",
 ]
 
 [[package]]

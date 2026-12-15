@@ -200,6 +200,9 @@ jobs:
           cat .cargo/config.toml
           "$PREBUILT/bin/aarch64-linux-android26-clang" --version
       - name: Build the embedded JNI runtime for Android
+        env:
+          CC_aarch64_linux_android: ${{ env.ANDROID_NDK_PREBUILT }}/bin/aarch64-linux-android26-clang
+          AR_aarch64_linux_android: ${{ env.ANDROID_NDK_PREBUILT }}/bin/llvm-ar
         run: cargo build --release --target aarch64-linux-android --lib
       - name: Stage liboru_studio.so into jniLibs
         run: |
