@@ -314,7 +314,31 @@ export const state = {
   backlinks: {},
   entrySlug: null,
   activeFolder: 'All', // 'All' | 'Pinned' | folder name
-  topicSort: localStorage.getItem('oru-studio-topic-sort') || 'recent',
+  topicSort: (() => {
+    const saved = localStorage.getItem('oru-studio-topic-sort');
+    return saved === 'alpha' ? 'alpha' : 'recent';
+  })(),
+  topicHierarchy: localStorage.getItem('oru-studio-topic-hierarchy') || 'nested', // 'nested' | 'flat'
+  collapsedFolders: new Set(
+    (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('oru-studio-collapsed-folders') || '[]');
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    })()
+  ),
+  collapsedParents: new Set(
+    (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('oru-studio-collapsed-parents') || '[]');
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    })()
+  ),
   showArchived: false,
   // Composer staging
   stagedAttachments: [], // [{ kind, media_url, media_name, size_bytes, duration_ms }]
@@ -396,4 +420,30 @@ export function invalidateTopicCache(slug = null) {
   if (slug) state.topicCache.delete(slug);
   else state.topicCache.clear();
   state.journalItems = null;
+}
+
+export function isFolderCollapsed(bookSlug, folderKey) {
+  return state.collapsedFolders.has(`${bookSlug}::${folderKey}`);
+}
+
+export function toggleFolderCollapsed(bookSlug, folderKey) {
+  const key = `${bookSlug}::${folderKey}`;
+  if (state.collapsedFolders.has(key)) state.collapsedFolders.delete(key);
+  else state.collapsedFolders.add(key);
+  try {
+    localStorage.setItem('oru-studio-collapsed-folders', JSON.stringify([...state.collapsedFolders]));
+  } catch {}
+}
+
+export function isParentCollapsed(bookSlug, entrySlug) {
+  return state.collapsedParents.has(`${bookSlug}::${entrySlug}`);
+}
+
+export function toggleParentCollapsed(bookSlug, entrySlug) {
+  const key = `${bookSlug}::${entrySlug}`;
+  if (state.collapsedParents.has(key)) state.collapsedParents.delete(key);
+  else state.collapsedParents.add(key);
+  try {
+    localStorage.setItem('oru-studio-collapsed-parents', JSON.stringify([...state.collapsedParents]));
+  } catch {}
 }

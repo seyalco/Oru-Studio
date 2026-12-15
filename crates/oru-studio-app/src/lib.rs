@@ -4096,4 +4096,53 @@ Rendered identically in Studio and compiled .oru!
         assert!(rep2.reused_files > 0);
         assert_eq!(rep2.subscription.installed_edition.as_deref(), Some("0.1.2"));
     }
+
+    #[test]
+    fn parent_child_topic_cycle_guard_and_delete_promotion() {
+        let tmp = TempDir::new().unwrap();
+        let book = create_book(tmp.path(), "Tree Book", Some("tree-book"), None, Some("en")).unwrap();
+        let slug = &book.meta.slug;
+
+        let make_doc = |s: &str, title: &str, parent: Option<&str>| EntryDoc {
+            slug: s.to_string(),
+            title: title.to_string(),
+            locale: "en".to_string(),
+            pinned: false,
+            icon: "📓".to_string(),
+            folder: Some("Projects".to_string()),
+            parent_slug: parent.map(String::from),
+            color: None,
+            archived: false,
+            order: None,
+            tags: vec![],
+            messages: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        save_entry(tmp.path(), slug, &make_doc("root-a", "Root A", None)).unwrap();
+        save_entry(tmp.path(), slug, &make_doc("child-b", "Child B", Some("root-a"))).unwrap();
+        save_entry(tmp.path(), slug, &make_doc("grand-c", "Grand C", Some("child-b"))).unwrap();
+
+        // Self-parenting must be rejected
+        assert!(save_entry(tmp.path(), slug, &make_doc("root-a", "Root A", Some("root-a"))).is_err());
+
+        // Multi-hop circular parenting (root-a -> grand-c -> child-b -> root-a) must be rejected
+        assert!(update_entry_meta(
+            tmp.path(),
+            slug,
+            "root-a",
+            EntryMetaPatch {
+                parent_slug: Some(Some("grand-c".to_string())),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Deleting middle parent `child-b` promotes `grand-c` up to `root-a` (no orphans!)
+        delete_entry(tmp.path(), slug, "child-b").unwrap();
+        let reloaded = load_book(tmp.path(), slug).unwrap();
+        let grand = reloaded.entries.iter().find(|e| e.slug == "grand-c").unwrap();
+        assert_eq!(grand.parent_slug.as_deref(), Some("root-a"));
+    }
 }

@@ -215,9 +215,51 @@ function paintTopicHeader(entry) {
   av.textContent = entry.icon || '📓';
   av.style.background = entry.color ? `${entry.color}28` : 'var(--accent-soft)';
   document.getElementById('activeEntryTitle').textContent = entry.title;
+
+  // Render clickable Parent ancestor breadcrumb trail when this is a child topic
+  const bc = document.getElementById('activeEntryBreadcrumb');
+  if (bc) {
+    const bySlug = new Map((state.book?.entries || []).map((e) => [e.slug, e]));
+    const ancestors = [];
+    const seen = new Set([entry.slug]);
+    let cur = entry.parent_slug;
+    while (cur && bySlug.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      const node = bySlug.get(cur);
+      ancestors.unshift(node);
+      cur = node.parent_slug;
+    }
+    bc.innerHTML = '';
+    if (ancestors.length) {
+      bc.hidden = false;
+      ancestors.forEach((anc, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('span');
+          sep.textContent = '›';
+          bc.appendChild(sep);
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = `${anc.icon || '📓'} ${anc.title}`;
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          selectEntry(anc.slug, { openMobileChat: true });
+        });
+        bc.appendChild(btn);
+      });
+      const tail = document.createElement('span');
+      tail.textContent = '›';
+      bc.appendChild(tail);
+    } else {
+      bc.hidden = true;
+    }
+  }
+
   const parts = [];
   if (entry.folder) parts.push(entry.folder);
   parts.push(entry.locale);
+  const childCount = (state.book?.entries || []).filter((e) => e.parent_slug === entry.slug).length;
+  if (childCount > 0) parts.push(`${childCount} sub-topic${childCount === 1 ? '' : 's'}`);
   if (entry.tags?.length) parts.push(entry.tags.map((t) => `#${t}`).join(' '));
   document.getElementById('activeEntryMeta').textContent = parts.join(' · ');
   document.getElementById('pinEntryBtn').classList.toggle('active-pill', Boolean(entry.pinned));

@@ -111,6 +111,54 @@ export async function renderInspector() {
     `;
     body.appendChild(stats);
 
+    // Parent & Child Topic Hierarchy section
+    const allTopics = state.book.entries || [];
+    const parentTopic = entry.parent_slug ? allTopics.find((t) => t.slug === entry.parent_slug) : null;
+    const childTopics = allTopics.filter((t) => t.parent_slug === entry.slug);
+
+    if (parentTopic) {
+      const ph = document.createElement('div');
+      ph.className = 'sub';
+      ph.style.fontWeight = '700';
+      ph.textContent = '⬆️ Parent Topic';
+      body.appendChild(ph);
+
+      const pb = document.createElement('button');
+      pb.type = 'button';
+      pb.className = 'insp-item';
+      pb.innerHTML = `<strong>${escapeHtml(parentTopic.icon || '📓')} ${escapeHtml(parentTopic.title)}</strong><span class="sub">${parentTopic.folder || 'Top-level'} · ${parentTopic.message_count ?? 0} notes</span>`;
+      pb.addEventListener('click', () => callbacks.jumpToTopic(parentTopic.slug));
+      body.appendChild(pb);
+    }
+
+    const chHead = document.createElement('div');
+    chHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:0.4rem;';
+    chHead.innerHTML = `<span class="sub" style="font-weight:700;">↳ Child Topics (${childTopics.length})</span>`;
+    const addSubBtn = document.createElement('button');
+    addSubBtn.type = 'button';
+    addSubBtn.className = 'tiny-btn';
+    addSubBtn.textContent = '+ Add Child';
+    addSubBtn.addEventListener('click', () =>
+      callbacks.openTopicModal(null, {
+        defaultParentSlug: entry.slug,
+        defaultFolder: entry.folder || '',
+        defaultLocale: entry.locale || state.book?.meta?.default_locale || 'en',
+      })
+    );
+    chHead.appendChild(addSubBtn);
+    body.appendChild(chHead);
+
+    if (childTopics.length) {
+      for (const child of childTopics) {
+        const cb = document.createElement('button');
+        cb.type = 'button';
+        cb.className = 'insp-item';
+        cb.innerHTML = `<strong>${escapeHtml(child.icon || '📓')} ${escapeHtml(child.title)}</strong><span class="sub">${child.message_count ?? 0} notes · ${formatRelativeTime(child.updated_at)}</span>`;
+        cb.addEventListener('click', () => callbacks.jumpToTopic(child.slug));
+        body.appendChild(cb);
+      }
+    }
+
     if (pinned.length) {
       const h = document.createElement('div');
       h.className = 'sub';

@@ -62,8 +62,11 @@
                 <select id="topicSortSelect" aria-label="Sort Topics">
                   <option value="recent">Recent Activity</option>
                   <option value="alpha">A → Z</option>
-                  <option value="tree">Wiki Tree</option>
                 </select>
+                <div id="topicHierarchySwitch" class="hierarchy-switch" role="group" aria-label="Topic Hierarchy View">
+                  <button type="button" class="hier-btn active" data-hierarchy="nested" title="Group categories &amp; nest child topics with collapsible arrows">🌳 Tree</button>
+                  <button type="button" class="hier-btn" data-hierarchy="flat" title="Flat list — show all topics &amp; child topics strictly by sort order">☰ Flat</button>
+                </div>
                 <label class="check-row" style="font-size:0.73rem;gap:0.3rem;">
                   <input id="showArchivedToggle" type="checkbox" />
                   <span>Archived</span>
@@ -90,6 +93,7 @@
                   <div id="chatHeaderId" class="chat-header-id" title="Edit Topic Details">
                     <div id="activeEntryAvatar" class="chat-header-avatar">📓</div>
                     <div class="chat-header-title">
+                      <div id="activeEntryBreadcrumb" class="chat-breadcrumb" hidden></div>
                       <strong id="activeEntryTitle"></strong>
                       <div class="sub" id="activeEntryMeta"></div>
                     </div>
@@ -102,6 +106,7 @@
                   </div>
 
                   <div class="chat-header-actions">
+                    <button id="addChildTopicBtn" class="ghost-btn compact-btn" type="button" title="Create Child Sub-Topic under this Topic">↳ Sub</button>
                     <button id="editTopicBtn" class="ghost-btn compact-btn" type="button" title="Edit Topic Title, Folder, Icon, Tags">✎</button>
                     <button id="pinEntryBtn" class="ghost-btn compact-btn" type="button" title="Pin Topic">📌</button>
                     <button id="quickViewBtn" class="ghost-btn compact-btn" type="button" title="Preview compiled .oru Book">📖</button>

@@ -64,8 +64,20 @@ export function initPaletteAndModals(cbs) {
   // Topic modal (Create & Edit)
   document.getElementById('newTopicBtn').addEventListener('click', () => openTopicModal(null));
   document.getElementById('emptyCreateTopicBtn').addEventListener('click', () => openTopicModal(null));
+  document.getElementById('addChildTopicBtn')?.addEventListener('click', () => {
+    const active = getActiveEntry();
+    if (!active) return;
+    openTopicModal(null, {
+      defaultParentSlug: active.slug,
+      defaultFolder: active.folder || '',
+      defaultLocale: active.locale || state.book?.meta?.default_locale || 'en',
+    });
+  });
   document.getElementById('editTopicBtn').addEventListener('click', () => openTopicModal(getActiveEntry()));
-  document.getElementById('chatHeaderId').addEventListener('click', () => openTopicModal(getActiveEntry()));
+  document.getElementById('chatHeaderId').addEventListener('click', (ev) => {
+    if (ev.target.closest('.chat-breadcrumb')) return;
+    openTopicModal(getActiveEntry());
+  });
   document.getElementById('cancelTopicModal').addEventListener('click', () => document.getElementById('topicModal').close());
 
   document.getElementById('tmDeleteTopicBtn').addEventListener('click', async () => {
@@ -142,9 +154,23 @@ export function initPaletteAndModals(cbs) {
         }),
       });
       document.getElementById('topicModal').close();
+      if (parent_slug) {
+        const key = `${state.book.meta.slug}::${parent_slug}`;
+        state.collapsedParents.delete(key);
+        try {
+          localStorage.setItem('oru-studio-collapsed-parents', JSON.stringify([...state.collapsedParents]));
+        } catch {}
+      }
+      if (folder) {
+        const fKey = `${state.book.meta.slug}::${folder}`;
+        state.collapsedFolders.delete(fKey);
+        try {
+          localStorage.setItem('oru-studio-collapsed-folders', JSON.stringify([...state.collapsedFolders]));
+        } catch {}
+      }
       state.entrySlug = created.slug;
       await callbacks.reloadCurrentBook();
-      showToast(`Created topic "${title}"`);
+      showToast(parent_slug ? `Created child topic "${title}"` : `Created topic "${title}"`);
       document.getElementById('composerInput')?.focus();
     }
   });
@@ -256,14 +282,62 @@ export function openVaultModal() {
   document.getElementById('vaultModal').showModal();
 }
 
-export function openTopicModal(entry = null) {
+function collectDescendantSlugs(entries, rootSlug) {
+  const blocked = new Set([rootSlug]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const e of entries) {
+      if (e.parent_slug && blocked.has(e.parent_slug) && !blocked.has(e.slug)) {
+        blocked.add(e.slug);
+        changed = true;
+      }
+    }
+  }
+  return blocked;
+}
+
+function buildIndentedParentOptions(entries, excludedSlugs) {
+  const allowed = entries.filter((e) => !excludedSlugs.has(e.slug));
+  const bySlug = new Map(allowed.map((e) => [e.slug, e]));
+  const kids = new Map();
+  for (const e of allowed) {
+    if (e.parent_slug && e.parent_slug !== e.slug && bySlug.has(e.parent_slug)) {
+      if (!kids.has(e.parent_slug)) kids.set(e.parent_slug, []);
+      kids.get(e.parent_slug).push(e);
+    }
+  }
+  const roots = allowed.filter((e) => !e.parent_slug || !bySlug.has(e.parent_slug));
+  const ordered = [];
+  const visited = new Set();
+  const visit = (node, depth) => {
+    if (visited.has(node.slug)) return;
+    visited.add(node.slug);
+    ordered.push({ node, depth });
+    for (const c of kids.get(node.slug) || []) visit(c, depth + 1);
+  };
+  for (const r of roots) visit(r, 0);
+  for (const e of allowed) visit(e, 0);
+  return ordered;
+}
+
+export function openTopicModal(entry = null, opts = {}) {
   if (!requireBook()) return;
   const isEdit = Boolean(entry);
-  document.getElementById('topicModalHeading').textContent = isEdit ? 'Edit Topic Settings' : 'Create New Topic';
+  const defaultParent = !isEdit && opts.defaultParentSlug ? opts.defaultParentSlug : '';
+  const parentObj = defaultParent ? (state.book.entries || []).find((e) => e.slug === defaultParent) : null;
+
+  document.getElementById('topicModalHeading').textContent = isEdit
+    ? 'Edit Topic Settings'
+    : parentObj
+      ? `Create Child Topic under "${parentObj.title}"`
+      : 'Create New Topic';
   document.getElementById('tmEditSlug').value = isEdit ? entry.slug : '';
   document.getElementById('tmTitle').value = isEdit ? entry.title : '';
-  document.getElementById('tmIcon').value = isEdit ? entry.icon || '📓' : '📓';
-  document.getElementById('tmLocale').value = isEdit ? entry.locale || 'en' : state.book.meta.default_locale || 'en';
+  document.getElementById('tmIcon').value = isEdit ? entry.icon || '📓' : parentObj ? '↳' : '📓';
+  document.getElementById('tmLocale').value = isEdit
+    ? entry.locale || 'en'
+    : opts.defaultLocale || state.book.meta.default_locale || 'en';
   document.getElementById('tmTags').value = isEdit ? (entry.tags || []).join(', ') : '';
   document.getElementById('tmDeleteTopicBtn').hidden = !isEdit;
 
@@ -274,16 +348,24 @@ export function openTopicModal(entry = null) {
     folders.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join('');
   fSel.value = isEdit
     ? entry.folder || ''
-    : state.activeFolder !== 'All' && state.activeFolder !== 'Pinned'
-      ? state.activeFolder
-      : folders[0] || '';
+    : typeof opts.defaultFolder === 'string'
+      ? opts.defaultFolder
+      : state.activeFolder !== 'All' && state.activeFolder !== 'Pinned'
+        ? state.activeFolder
+        : folders[0] || '';
 
   const pSel = document.getElementById('tmParent');
-  const otherTopics = (state.book.entries || []).filter((e) => !isEdit || e.slug !== entry.slug);
+  const excluded = isEdit ? collectDescendantSlugs(state.book.entries || [], entry.slug) : new Set();
+  const orderedParents = buildIndentedParentOptions(state.book.entries || [], excluded);
   pSel.innerHTML =
     '<option value="">(Top-level Topic)</option>' +
-    otherTopics.map((e) => `<option value="${escapeHtml(e.slug)}">${escapeHtml(e.icon)} ${escapeHtml(e.title)}</option>`).join('');
-  pSel.value = isEdit ? entry.parent_slug || '' : '';
+    orderedParents
+      .map(({ node, depth }) => {
+        const indent = depth > 0 ? `${'— '.repeat(Math.min(depth, 4))}` : '';
+        return `<option value="${escapeHtml(node.slug)}">${indent}${escapeHtml(node.icon)} ${escapeHtml(node.title)}</option>`;
+      })
+      .join('');
+  pSel.value = isEdit ? entry.parent_slug || '' : defaultParent;
 
   selectedTopicColor = (isEdit && entry.color) || TOPIC_COLORS[0];
   const sw = document.getElementById('tmColorSwatches');

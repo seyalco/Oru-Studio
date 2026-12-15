@@ -21,7 +21,15 @@ import {
   showConfirmDialog,
   showToast,
 } from './api.js';
-import { getActiveEntry, SLASH_COMMANDS, state } from './state.js';
+import {
+  getActiveEntry,
+  isFolderCollapsed,
+  isParentCollapsed,
+  SLASH_COMMANDS,
+  state,
+  toggleFolderCollapsed,
+  toggleParentCollapsed,
+} from './state.js';
 
 let callbacks = {};
 let activePopoverItems = [];
@@ -37,6 +45,21 @@ export function initStreamAndComposer(cbs) {
     state.topicSort = e.target.value;
     localStorage.setItem('oru-studio-topic-sort', state.topicSort);
     renderTopicsSidebar();
+  });
+
+  const syncHierarchyBtns = () => {
+    document.querySelectorAll('#topicHierarchySwitch .hier-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.hierarchy === state.topicHierarchy);
+    });
+  };
+  syncHierarchyBtns();
+  document.querySelectorAll('#topicHierarchySwitch .hier-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.topicHierarchy = btn.dataset.hierarchy === 'flat' ? 'flat' : 'nested';
+      localStorage.setItem('oru-studio-topic-hierarchy', state.topicHierarchy);
+      syncHierarchyBtns();
+      renderTopicsSidebar();
+    });
   });
 
   document.getElementById('showArchivedToggle').addEventListener('change', (e) => {
@@ -197,12 +220,156 @@ export function renderFolderTabs() {
   }
 }
 
+function sortTopicList(items) {
+  return [...items].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    if (state.topicSort === 'alpha') {
+      return (a.title || '').localeCompare(b.title || '');
+    }
+    return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+  });
+}
+
+function buildTopicCard(e, opts = {}) {
+  const {
+    depth = 0,
+    childCount = 0,
+    isCollapsed = false,
+    parentTitle = null,
+    bookSlug = '',
+    nestedMode = false,
+  } = opts;
+
+  const preview = typeof e.last_preview === 'string'
+    ? e.last_preview
+    : (() => {
+        const last = e.messages?.[e.messages.length - 1];
+        return last
+          ? last.kind === 'voice'
+            ? `🎙️ Voice${last.body ? ': ' + last.body : ''}`
+            : last.media_name
+              ? `📎 ${last.media_name}${last.body ? ' · ' + last.body : ''}`
+              : last.body || 'Empty note'
+          : 'No notes yet';
+      })();
+  const msgCount = typeof e.message_count === 'number' ? e.message_count : (e.messages?.length || 0);
+
+  const card = document.createElement('div');
+  card.className = `topic-card ${state.entrySlug === e.slug ? 'active' : ''} ${depth > 0 ? 'child-topic' : ''}`;
+  if (depth > 0) card.style.setProperty('--depth', String(depth));
+  const avatarBg = e.color ? `${e.color}26` : 'var(--surface-2)';
+  const avatarBorder = e.color ? `${e.color}66` : 'var(--border)';
+
+  card.innerHTML = `
+    <div class="topic-avatar" style="background:${avatarBg};border-color:${avatarBorder};">${escapeHtml(e.icon || '📓')}</div>
+    <div class="topic-info">
+      <div class="topic-top">
+        <span class="topic-title">${e.pinned ? '📌 ' : ''}${escapeHtml(e.title)}</span>
+        <span class="topic-time">${escapeHtml(formatRelativeTime(e.updated_at))}</span>
+      </div>
+      <div class="topic-preview" dir="auto">${escapeHtml(preview.replace(/\s+/g, ' ').slice(0, 72))}</div>
+      <div class="topic-badges">
+        ${!nestedMode && parentTitle ? `<span class="topic-pill" title="Child of ${escapeHtml(parentTitle)}">↳ ${escapeHtml(parentTitle)}</span>` : ''}
+        ${!nestedMode && e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
+        ${nestedMode && childCount > 0 ? `<span class="topic-pill" title="${childCount} child topic(s)">↳ ${childCount}</span>` : ''}
+        ${e.archived ? `<span class="topic-pill">Archived</span>` : ''}
+        <span class="topic-count">${msgCount}</span>
+      </div>
+    </div>
+    <div class="topic-right-actions">
+      <button type="button" class="topic-menu-btn" title="Topic options">⋯</button>
+      ${
+        nestedMode && childCount > 0
+          ? `<button type="button" class="topic-collapse-btn ${isCollapsed ? 'collapsed' : ''}" title="${isCollapsed ? 'Expand child topics' : 'Collapse child topics'}" aria-expanded="${!isCollapsed}"><span class="collapse-chevron">▾</span></button>`
+          : ''
+      }
+    </div>
+  `;
+
+  const collapseBtn = card.querySelector('.topic-collapse-btn');
+  if (collapseBtn) {
+    collapseBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleParentCollapsed(bookSlug, e.slug);
+      renderTopicsSidebar();
+    });
+  }
+
+  card.addEventListener('click', (ev) => {
+    if (ev.target.closest('.topic-menu-btn') || ev.target.closest('.topic-collapse-btn')) return;
+    callbacks.selectEntry(e.slug, { openMobileChat: true });
+  });
+
+  const openMenu = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    callbacks.showContextMenu(ev.clientX, ev.clientY, [
+      {
+        label: '↳ Add Child Topic',
+        onClick: () =>
+          callbacks.openTopicModal(null, {
+            defaultParentSlug: e.slug,
+            defaultFolder: e.folder || '',
+            defaultLocale: e.locale || state.book?.meta?.default_locale || 'en',
+          }),
+      },
+      { label: '✎ Edit Topic Settings', onClick: () => callbacks.openTopicModal(e) },
+      {
+        label: e.pinned ? '📌 Unpin Topic' : '📌 Pin to Top',
+        onClick: async () => {
+          await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}/pin`, { method: 'POST' });
+          await callbacks.reloadCurrentBook({ preserveScroll: true });
+        },
+      },
+      {
+        label: e.archived ? '📤 Unarchive Topic' : '📦 Archive Topic',
+        onClick: async () => {
+          await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}/meta`, {
+            method: 'PUT',
+            body: JSON.stringify({ archived: !e.archived }),
+          });
+          await callbacks.reloadCurrentBook({ preserveScroll: true });
+          showToast(e.archived ? 'Topic restored from archive' : 'Topic archived');
+        },
+      },
+      {
+        label: '🤖 Copy for AI (Markdown)',
+        onClick: async () => {
+          const res = await fetch(`/api/books/${encodeURIComponent(state.book.meta.slug)}/ai-export?entry=${encodeURIComponent(e.slug)}`);
+          await navigator.clipboard?.writeText(await res.text());
+          showToast(`Copied "${e.title}" Markdown`);
+        },
+      },
+      {
+        label: '🗑 Delete Topic',
+        danger: true,
+        onClick: async () => {
+          const ok = await showConfirmDialog('Delete Topic?', `Delete "${e.title}" and all ${msgCount} notes? Child topics will be promoted automatically.`, 'Delete', true);
+          if (!ok) return;
+          await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}`, { method: 'DELETE' });
+          if (state.entrySlug === e.slug) state.entrySlug = null;
+          await callbacks.reloadCurrentBook();
+          showToast('Topic deleted');
+        },
+      },
+    ]);
+  };
+
+  card.querySelector('.topic-menu-btn').addEventListener('click', openMenu);
+  card.addEventListener('contextmenu', openMenu);
+  return card;
+}
+
 export function renderTopicsSidebar() {
   const list = document.getElementById('entriesList');
   if (!list || !state.book) return;
+  const bookSlug = state.book.meta.slug;
   const q = (document.getElementById('entrySearch').value || '').trim().toLowerCase();
+  const allEntries = state.book.entries || [];
+  const allBySlug = new Map(allEntries.map((e) => [e.slug, e]));
 
-  let entries = (state.book.entries || []).filter((e) => {
+  const baseVisible = allEntries.filter((e) => {
     if (!state.showArchived && e.archived) return false;
     if (state.activeFolder === 'Pinned' && !e.pinned) return false;
     if (
@@ -212,132 +379,174 @@ export function renderTopicsSidebar() {
     ) {
       return false;
     }
+    return true;
+  });
+
+  const matchesQuery = (e) => {
     if (!q) return true;
     return (
-      e.title.toLowerCase().includes(q) ||
+      (e.title || '').toLowerCase().includes(q) ||
       (e.folder || '').toLowerCase().includes(q) ||
       (e.tags || []).some((t) => t.toLowerCase().includes(q))
     );
-  });
+  };
 
-  // Sort
-  if (state.topicSort === 'alpha') {
-    entries = [...entries].sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.title.localeCompare(b.title));
-  } else if (state.topicSort === 'tree') {
-    // Group children directly under their parent topic
-    const bySlug = new Map(entries.map((e) => [e.slug, e]));
-    const roots = entries.filter((e) => !e.parent_slug || !bySlug.has(e.parent_slug));
-    const ordered = [];
-    const visit = (node, depth) => {
-      ordered.push({ entry: node, depth });
-      entries
-        .filter((c) => c.parent_slug === node.slug)
-        .forEach((child) => visit(child, depth + 1));
-    };
-    roots.forEach((r) => visit(r, 0));
-    entries = ordered;
+  // In Flat mode: un-nest every topic & child topic and sort purely by Recent Activity or A→Z!
+  if (state.topicHierarchy === 'flat') {
+    const flatItems = sortTopicList(baseVisible.filter(matchesQuery));
+    list.innerHTML = '';
+    if (!flatItems.length) {
+      list.innerHTML = `<div class="muted" style="padding:1.2rem;text-align:center;">No topics in "${escapeHtml(state.activeFolder)}". Click <strong>+ Topic</strong> to start one.</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const e of flatItems) {
+      const parentTitle = e.parent_slug ? allBySlug.get(e.parent_slug)?.title || null : null;
+      frag.appendChild(
+        buildTopicCard(e, {
+          depth: 0,
+          childCount: 0,
+          parentTitle,
+          bookSlug,
+          nestedMode: false,
+        })
+      );
+    }
+    list.appendChild(frag);
+    return;
+  }
+
+  // Nested Tree Mode: collapsible categories (when on All tab) + collapsible parent→child subtrees!
+  const visibleSet = new Set(baseVisible.map((e) => e.slug));
+  let filteredEntries = baseVisible;
+  if (q) {
+    // Keep any topic matching `q` AND its visible ancestors so nested matches stay reachable!
+    const keep = new Set();
+    for (const e of baseVisible) {
+      if (matchesQuery(e)) {
+        keep.add(e.slug);
+        let cur = e.parent_slug;
+        const guard = new Set([e.slug]);
+        while (cur && visibleSet.has(cur) && !guard.has(cur)) {
+          guard.add(cur);
+          keep.add(cur);
+          cur = allBySlug.get(cur)?.parent_slug;
+        }
+      }
+    }
+    filteredEntries = baseVisible.filter((e) => keep.has(e.slug));
   }
 
   list.innerHTML = '';
-  if (!entries.length) {
+  if (!filteredEntries.length) {
     list.innerHTML = `<div class="muted" style="padding:1.2rem;text-align:center;">No topics in "${escapeHtml(state.activeFolder)}". Click <strong>+ Topic</strong> to start one.</div>`;
     return;
   }
 
-  for (const item of entries) {
-    const e = state.topicSort === 'tree' ? item.entry : item;
-    const depth = state.topicSort === 'tree' ? item.depth : 0;
-    const preview = typeof e.last_preview === 'string'
-      ? e.last_preview
-      : (() => {
-          const last = e.messages?.[e.messages.length - 1];
-          return last
-            ? last.kind === 'voice'
-              ? `🎙️ Voice${last.body ? ': ' + last.body : ''}`
-              : last.media_name
-                ? `📎 ${last.media_name}${last.body ? ' · ' + last.body : ''}`
-                : last.body || 'Empty note'
-            : 'No notes yet';
-        })();
-    const msgCount = typeof e.message_count === 'number' ? e.message_count : (e.messages?.length || 0);
-
-    const card = document.createElement('div');
-    card.className = `topic-card ${state.entrySlug === e.slug ? 'active' : ''} ${depth > 0 ? 'child-topic' : ''}`;
-    const avatarBg = e.color ? `${e.color}26` : 'var(--surface-2)';
-    const avatarBorder = e.color ? `${e.color}66` : 'var(--border)';
-
-    card.innerHTML = `
-      <div class="topic-avatar" style="background:${avatarBg};border-color:${avatarBorder};">${escapeHtml(e.icon || '📓')}</div>
-      <div class="topic-info">
-        <div class="topic-top">
-          <span class="topic-title">${e.pinned ? '📌 ' : ''}${escapeHtml(e.title)}</span>
-          <span class="topic-time">${escapeHtml(formatRelativeTime(e.updated_at))}</span>
-        </div>
-        <div class="topic-preview" dir="auto">${escapeHtml(preview.replace(/\s+/g, ' ').slice(0, 72))}</div>
-        <div class="topic-badges">
-          ${e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
-          ${e.archived ? `<span class="topic-pill">Archived</span>` : ''}
-          <span class="topic-count">${msgCount}</span>
-        </div>
-      </div>
-      <button type="button" class="topic-menu-btn" title="Topic options">⋯</button>
-    `;
-
-    card.addEventListener('click', (ev) => {
-      if (ev.target.closest('.topic-menu-btn')) return;
-      callbacks.selectEntry(e.slug, { openMobileChat: true });
-    });
-
-    const openMenu = (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      callbacks.showContextMenu(ev.clientX, ev.clientY, [
-        { label: '✎ Edit Topic Settings', onClick: () => callbacks.openTopicModal(e) },
-        {
-          label: e.pinned ? '📌 Unpin Topic' : '📌 Pin to Top',
-          onClick: async () => {
-            await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}/pin`, { method: 'POST' });
-            await callbacks.reloadCurrentBook({ preserveScroll: true });
-          },
-        },
-        {
-          label: e.archived ? '📤 Unarchive Topic' : '📦 Archive Topic',
-          onClick: async () => {
-            await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}/meta`, {
-              method: 'PUT',
-              body: JSON.stringify({ archived: !e.archived }),
-            });
-            await callbacks.reloadCurrentBook({ preserveScroll: true });
-            showToast(e.archived ? 'Topic restored from archive' : 'Topic archived');
-          },
-        },
-        {
-          label: '🤖 Copy for AI (Markdown)',
-          onClick: async () => {
-            const res = await fetch(`/api/books/${encodeURIComponent(state.book.meta.slug)}/ai-export?entry=${encodeURIComponent(e.slug)}`);
-            await navigator.clipboard?.writeText(await res.text());
-            showToast(`Copied "${e.title}" Markdown`);
-          },
-        },
-        {
-          label: '🗑 Delete Topic',
-          danger: true,
-          onClick: async () => {
-            const ok = await showConfirmDialog('Delete Topic?', `Delete "${e.title}" and all ${e.messages.length} notes?`, 'Delete', true);
-            if (!ok) return;
-            await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}`, { method: 'DELETE' });
-            if (state.entrySlug === e.slug) state.entrySlug = null;
-            await callbacks.reloadCurrentBook();
-            showToast('Topic deleted');
-          },
-        },
-      ]);
-    };
-
-    card.querySelector('.topic-menu-btn').addEventListener('click', openMenu);
-    card.addEventListener('contextmenu', openMenu);
-    list.appendChild(card);
+  const bySlug = new Map(filteredEntries.map((e) => [e.slug, e]));
+  const childrenByParent = new Map();
+  for (const e of filteredEntries) {
+    if (e.parent_slug && e.parent_slug !== e.slug && bySlug.has(e.parent_slug)) {
+      if (!childrenByParent.has(e.parent_slug)) childrenByParent.set(e.parent_slug, []);
+      childrenByParent.get(e.parent_slug).push(e);
+    }
   }
+  for (const [p, kids] of childrenByParent.entries()) {
+    childrenByParent.set(p, sortTopicList(kids));
+  }
+
+  const roots = sortTopicList(
+    filteredEntries.filter((e) => !e.parent_slug || e.parent_slug === e.slug || !bySlug.has(e.parent_slug))
+  );
+
+  const countDescendants = (slug, seen = new Set()) => {
+    let total = 0;
+    for (const child of childrenByParent.get(slug) || []) {
+      if (seen.has(child.slug)) continue;
+      seen.add(child.slug);
+      total += 1 + countDescendants(child.slug, seen);
+    }
+    return total;
+  };
+
+  const appendSubtree = (frag, node, depth, visited) => {
+    if (visited.has(node.slug)) return;
+    visited.add(node.slug);
+    const directChildren = childrenByParent.get(node.slug) || [];
+    const childCount = directChildren.length;
+    const collapsed = !q && childCount > 0 && isParentCollapsed(bookSlug, node.slug);
+
+    frag.appendChild(
+      buildTopicCard(node, {
+        depth,
+        childCount,
+        isCollapsed: collapsed,
+        bookSlug,
+        nestedMode: true,
+      })
+    );
+    if (!collapsed) {
+      for (const child of directChildren) {
+        appendSubtree(frag, child, depth + 1, visited);
+      }
+    }
+  };
+
+  const frag = document.createDocumentFragment();
+  const visited = new Set();
+
+  // Group roots into collapsible category headers when viewing "All" and categories exist.
+  const folderNamesPresent = new Set(roots.map((r) => (r.folder || '').trim()).filter(Boolean));
+  const shouldGroupByFolder = state.activeFolder === 'All' && folderNamesPresent.size > 0;
+
+  if (shouldGroupByFolder) {
+    const metaFolders = state.book.meta.folders?.length ? state.book.meta.folders : [];
+    const groups = new Map();
+    for (const f of metaFolders) groups.set(f, []);
+    for (const r of roots) {
+      const key = (r.folder || '').trim() || '__uncategorized__';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+
+    for (const [folderKey, groupRoots] of groups.entries()) {
+      if (!groupRoots.length) continue;
+      const isUncat = folderKey === '__uncategorized__';
+      const label = isUncat ? 'Uncategorized' : folderKey;
+      const totalInGroup = groupRoots.reduce((sum, r) => sum + 1 + countDescendants(r.slug), 0);
+      const collapsed = !q && isFolderCollapsed(bookSlug, folderKey);
+
+      const headerBtn = document.createElement('button');
+      headerBtn.type = 'button';
+      headerBtn.className = `folder-group-header ${collapsed ? 'collapsed' : ''}`;
+      headerBtn.setAttribute('aria-expanded', String(!collapsed));
+      headerBtn.title = collapsed ? `Expand ${label}` : `Collapse ${label}`;
+      headerBtn.innerHTML = `
+        <span class="folder-group-label">${isUncat ? '📂' : '📁'} ${escapeHtml(label)}</span>
+        <span class="folder-group-right">
+          <span class="folder-group-count">${totalInGroup}</span>
+          <span class="collapse-chevron">▾</span>
+        </span>
+      `;
+      headerBtn.addEventListener('click', () => {
+        toggleFolderCollapsed(bookSlug, folderKey);
+        renderTopicsSidebar();
+      });
+      frag.appendChild(headerBtn);
+
+      if (!collapsed) {
+        for (const r of groupRoots) {
+          appendSubtree(frag, r, 0, visited);
+        }
+      }
+    }
+  } else {
+    for (const r of roots) {
+      appendSubtree(frag, r, 0, visited);
+    }
+  }
+
+  list.appendChild(frag);
 }
 
 /** Compact chip at the top of a topic that jumps to its queued notes. */

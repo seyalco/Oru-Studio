@@ -675,6 +675,44 @@ pub fn load_entry(workspace_dir: &Path, book_slug: &str, entry_slug: &str) -> Re
     Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
 }
 
+/// Verifies that setting `entry_slug`'s parent to `candidate_parent` does not create a
+/// self-reference or multi-hop ancestor cycle (`A -> B -> C -> A`).
+fn validate_parent_slug(
+    entries_dir: &Path,
+    entry_slug: &str,
+    candidate_parent: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(raw) = candidate_parent.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parent_slug = sanitize_slug(raw)?;
+    if parent_slug == entry_slug {
+        return Err(StudioError::InvalidName(
+            "a topic cannot be its own parent".to_string(),
+        ));
+    }
+
+    // Walk up the ancestor chain from `parent_slug` and reject any cycle back to `entry_slug`.
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(entry_slug.to_string());
+    let mut cur = Some(parent_slug.clone());
+    while let Some(slug) = cur {
+        if !visited.insert(slug.clone()) {
+            return Err(StudioError::InvalidName(format!(
+                "circular parent topic reference involving '{slug}'"
+            )));
+        }
+        let path = entries_dir.join(format!("{slug}.json"));
+        cur = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<EntryDoc>(&s).ok())
+            .and_then(|e| e.parent_slug)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+    Ok(Some(parent_slug))
+}
+
 pub fn save_entry(workspace_dir: &Path, book_slug: &str, entry: &EntryDoc) -> Result<EntryDoc> {
     let book_slug = sanitize_slug(book_slug)?;
     let entry_slug = sanitize_slug(&entry.slug)?;
@@ -684,6 +722,7 @@ pub fn save_entry(workspace_dir: &Path, book_slug: &str, entry: &EntryDoc) -> Re
     let now = now_rfc3339();
     let mut doc = entry.clone();
     doc.slug = entry_slug.clone();
+    doc.parent_slug = validate_parent_slug(&entries_dir, &entry_slug, doc.parent_slug.as_deref())?;
     if doc.created_at.trim().is_empty() {
         doc.created_at = now.clone();
     }
@@ -716,6 +755,32 @@ pub fn delete_entry(workspace_dir: &Path, book_slug: &str, entry_slug: &str) -> 
     let book_slug = sanitize_slug(book_slug)?;
     let entry_slug = sanitize_slug(entry_slug)?;
     let dir = workspace_dir.join(&book_slug).join("src/content/entries");
+
+    // Promote direct child topics to the deleted topic's parent so children are never orphaned.
+    let deleted_parent = std::fs::read_to_string(dir.join(format!("{entry_slug}.json")))
+        .ok()
+        .and_then(|s| serde_json::from_str::<EntryDoc>(&s).ok())
+        .and_then(|e| e.parent_slug);
+
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for item in rd.flatten() {
+            let p = item.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                if let Ok(mut child) = serde_json::from_str::<EntryDoc>(&raw) {
+                    if child.slug != entry_slug && child.parent_slug.as_deref() == Some(entry_slug.as_str()) {
+                        child.parent_slug = deleted_parent
+                            .clone()
+                            .filter(|gp| gp != &child.slug);
+                        let _ = std::fs::write(&p, serde_json::to_vec_pretty(&child).unwrap_or_default());
+                    }
+                }
+            }
+        }
+    }
+
     let _ = std::fs::remove_file(dir.join(format!("{entry_slug}.json")));
     let _ = std::fs::remove_file(dir.join(format!("{entry_slug}.md")));
     sync_oru_manifest_override(workspace_dir, &book_slug)?;
