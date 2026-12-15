@@ -640,6 +640,14 @@ pub fn load_book(workspace_dir: &Path, slug: &str) -> Result<StudioBookDetail> {
     })
 }
 
+/// Returns `true` when `book_dir` contains editable Astro / Studio source files
+/// (as opposed to a compiled, read-only `.oru` export).
+pub fn book_has_astro_source(book_dir: &Path) -> bool {
+    book_dir.join("src").is_dir()
+        && (book_dir.join("astro.config.mjs").is_file()
+            || book_dir.join("src").join("content").join("entries").is_dir())
+}
+
 pub fn save_book_meta(workspace_dir: &Path, meta: &StudioBookMeta) -> Result<()> {
     let slug = sanitize_slug(&meta.slug)?;
     let book_dir = workspace_dir.join(&slug);

@@ -398,6 +398,11 @@ window.__oruHandleAndroidBack = () => {
     lightbox.hidden = true;
     return 'handled';
   }
+  const emojiPop = document.getElementById('emojiPopover');
+  if (emojiPop && !emojiPop.hidden) {
+    emojiPop.hidden = true;
+    return 'handled';
+  }
   const ctxMenu = document.getElementById('contextMenu');
   if (ctxMenu && !ctxMenu.hidden) {
     ctxMenu.hidden = true;

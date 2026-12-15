@@ -48,6 +48,8 @@ pub struct TopicSummary {
 pub struct BookSummary {
     pub meta: StudioBookMeta,
     pub has_built_oru: bool,
+    pub has_astro_source: bool,
+    pub editable: bool,
     pub media_count: usize,
     pub upcoming_total: usize,
     pub entries: Vec<TopicSummary>,
@@ -388,9 +390,12 @@ impl WorkspaceCache {
             .map(|e| CachedBook::summarize_entry(e, &now_iso))
             .collect();
         let upcoming_total = entries.iter().map(|e| e.upcoming_count).sum();
+        let has_astro_source = crate::workspace::book_has_astro_source(&workspace_dir.join(slug));
         Ok(BookSummary {
             meta: book.meta.clone(),
             has_built_oru: book.stamp.oru_exists,
+            has_astro_source,
+            editable: has_astro_source,
             media_count: book.media.len(),
             upcoming_total,
             entries,

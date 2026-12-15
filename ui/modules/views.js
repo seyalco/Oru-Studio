@@ -715,6 +715,99 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   }
   if (rebuildBtn) rebuildBtn.hidden = isReadOnly;
   if (quickPubBtn) quickPubBtn.hidden = isReadOnly;
+
+  renderViewerBottomBar(isReadOnly, sub);
+}
+
+/** Telegram-style bottom ownership bar: clearly signals Read-Only .oru vs. Editable Astro Source. */
+function renderViewerBottomBar(isReadOnly, sub = null) {
+  const bar = document.getElementById('viewerBottomBar');
+  const info = document.getElementById('viewerBottomInfo');
+  const actions = document.getElementById('viewerBottomActions');
+  if (!bar || !info || !actions) return;
+
+  bar.classList.toggle('is-readonly', Boolean(isReadOnly));
+  bar.classList.toggle('is-editable', !isReadOnly);
+
+  if (isReadOnly) {
+    const ed = sub?.installed_edition ? `v${escapeHtml(sub.installed_edition)}` : '';
+    const srcTag = sub ? `<span class="source-pill">${sourceBadgeLabel(sub.source_kind)}</span>` : '';
+    const updPill = sub?.has_update && sub?.available_edition
+      ? `<span class="update-pill">✨ v${escapeHtml(sub.available_edition)} ready</span>`
+      : '';
+    info.innerHTML = `
+      <span class="ro-pill">🔒 Read-Only .oru Export</span>
+      ${srcTag}
+      ${updPill}
+      <span class="sub">No Astro source — only the author can edit or send messages${ed ? ` · ${ed}` : ''}.</span>
+    `;
+    actions.innerHTML = '';
+    if (sub) {
+      const autoLabel = document.createElement('label');
+      autoLabel.className = 'check-row';
+      autoLabel.style.fontSize = '0.76rem';
+      autoLabel.innerHTML = `<input type="checkbox" ${sub.auto_update ? 'checked' : ''} /><span>Auto-Update</span>`;
+      autoLabel.querySelector('input').addEventListener('change', async (ev) => {
+        const checked = ev.currentTarget.checked;
+        try {
+          const updated = await api(`/api/subscriptions/${encodeURIComponent(sub.id)}/settings`, {
+            method: 'PUT',
+            body: JSON.stringify({ auto_update: checked }),
+          });
+          await refreshSubscriptions({ silent: true });
+          renderViewerBottomBar(true, updated);
+          showToast(checked ? `Auto-Update enabled for "${sub.title}"` : `Manual Receive mode for "${sub.title}"`);
+        } catch (err) {
+          ev.currentTarget.checked = !checked;
+          showToast(err.message);
+        }
+      });
+      actions.appendChild(autoLabel);
+
+      const recBtn = document.createElement('button');
+      recBtn.type = 'button';
+      recBtn.className = `${sub.has_update ? 'primary-btn' : 'ghost-btn'} compact-btn`;
+      recBtn.textContent = sub.has_update && sub.available_edition
+        ? `⬇ Receive v${sub.available_edition}`
+        : '⬇ Check & Receive Update';
+      recBtn.addEventListener('click', async () => {
+        recBtn.disabled = true;
+        try {
+          await receiveSubscriptionById(sub.id, { reopenInViewer: true });
+        } finally {
+          recBtn.disabled = false;
+        }
+      });
+      actions.appendChild(recBtn);
+    }
+  } else {
+    const title = state.book?.meta?.title ? ` · ${escapeHtml(state.book.meta.title)}` : '';
+    const hasSource = state.book?.has_astro_source !== false;
+    info.innerHTML = hasSource
+      ? `<span class="author-source-pill">✍️ Author · Astro Source</span>
+         <span class="sub">Editable Astro source is present on this device${title} — you have full write &amp; publish permission.</span>`
+      : `<span class="ro-pill">🔒 Read-Only</span>
+         <span class="sub">No local Astro source found for this archive.</span>`;
+    actions.innerHTML = '';
+    if (hasSource) {
+      const writeBtn = document.createElement('button');
+      writeBtn.type = 'button';
+      writeBtn.className = 'primary-btn compact-btn';
+      writeBtn.textContent = '💬 Write / Edit Notes';
+      writeBtn.addEventListener('click', () => {
+        callbacks.switchMode('notebook');
+        setTimeout(() => document.getElementById('composerInput')?.focus(), 60);
+      });
+      actions.appendChild(writeBtn);
+
+      const pubBtn = document.createElement('button');
+      pubBtn.type = 'button';
+      pubBtn.className = 'ghost-btn compact-btn';
+      pubBtn.textContent = '🚀 Publish Release';
+      pubBtn.addEventListener('click', openQuickPublishModal);
+      actions.appendChild(pubBtn);
+    }
+  }
 }
 
 function applyViewerMetadata(res) {
@@ -835,6 +928,15 @@ export function populateForms() {
   const m = state.book.meta;
   document.getElementById('bookTitleLabel').textContent = m.title;
   document.getElementById('bookMetaSub').textContent = `v${m.edition} · ${state.book.entries.length} topics`;
+  const srcBadge = document.getElementById('bookSourceBadge');
+  if (srcBadge) {
+    const hasAstro = state.book.has_astro_source !== false;
+    srcBadge.className = hasAstro ? 'author-source-pill' : 'ro-pill';
+    srcBadge.textContent = hasAstro ? '✍️ Astro' : '🔒 Read-Only';
+    srcBadge.title = hasAstro
+      ? 'Editable Astro source present on this device (write & publish enabled)'
+      : 'Read-only compiled .oru (no Astro source)';
+  }
 
   document.getElementById('setTitle').value = m.title;
   document.getElementById('setDesc').value = m.description || '';

@@ -1903,6 +1903,7 @@ async fn api_received_viewer_info(
             Json(json!({
                 "ok": true,
                 "readonly": true,
+                "has_astro_source": false,
                 "subscription": sub,
                 "entry": arc.manifest().entry,
                 "manifest": arc.manifest(),
@@ -1941,11 +1942,14 @@ async fn api_viewer_info(
     let Ok(slug) = sanitize_slug(&slug) else {
         return (StatusCode::BAD_REQUEST, "invalid slug").into_response();
     };
+    let has_astro_source = workspace::book_has_astro_source(&st.workspace_dir.join(&slug));
     match open_cached_oru(&st, &slug).await {
         Ok((arc, size_bytes)) => (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
+                "readonly": !has_astro_source,
+                "has_astro_source": has_astro_source,
                 "entry": arc.manifest().entry,
                 "manifest": arc.manifest(),
                 "size_bytes": size_bytes,
@@ -3887,7 +3891,31 @@ Rendered identically in Studio and compiled .oru!
             .await
             .unwrap();
         assert_eq!(vinfo["readonly"], true);
+        assert_eq!(vinfo["has_astro_source"], false);
         assert_eq!(vinfo["manifest"]["edition"], "0.1.1");
+
+        // Author's own summary & viewer info MUST report `has_astro_source: true` / `readonly: false`
+        let author_summary: serde_json::Value = client
+            .get(format!("{author_base}/api/books/field-guide/summary"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(author_summary["has_astro_source"], true);
+        assert_eq!(author_summary["editable"], true);
+
+        let author_vinfo: serde_json::Value = client
+            .get(format!("{author_base}/api/viewer/field-guide/info"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(author_vinfo["readonly"], false);
+        assert_eq!(author_vinfo["has_astro_source"], true);
 
         let entry_path = vinfo["entry"].as_str().unwrap();
         let viewer_html = client

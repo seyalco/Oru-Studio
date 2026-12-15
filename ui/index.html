@@ -42,7 +42,10 @@
             <aside class="topics-sidebar">
               <div class="sidebar-book-bar">
                 <div id="sidebarBookTitle" class="sidebar-book-title" title="Switch Book Vault">
-                  <strong id="bookTitleLabel">Oru Studio</strong>
+                  <div style="display:flex;align-items:center;gap:0.4rem;min-width:0;">
+                    <strong id="bookTitleLabel">Oru Studio</strong>
+                    <span id="bookSourceBadge" class="author-source-pill" title="Editable Astro source present on this device">✍️ Astro</span>
+                  </div>
                   <span id="bookMetaSub" class="sub">Personal Diary &amp; Wiki</span>
                 </div>
                 <button id="newTopicBtn" class="primary-btn compact-btn" type="button" title="New Topic (Ctrl+N)">+ Topic</button>
@@ -131,6 +134,9 @@
                       <!-- WIKI [[ OR SLASH / AUTOCOMPLETE POPOVER -->
                       <div id="composerPopover" class="composer-popover" hidden></div>
 
+                      <!-- MESSENGER-STYLE EMOJI PICKER POPOVER -->
+                      <div id="emojiPopover" class="emoji-popover" role="dialog" aria-label="Emoji Picker" hidden></div>
+
                       <!-- REPLY STAGING BAR -->
                       <div id="replyStagingBar" class="reply-staging-bar" hidden>
                         <span id="replyStagingLabel" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
@@ -160,6 +166,7 @@
 
                       <form id="composerForm" class="composer-bar">
                         <div class="composer-tools">
+                          <button id="emojiPickerBtn" class="icon-btn" type="button" title="Insert Emoji">😊</button>
                           <button id="recordVoiceBtn" class="icon-btn" type="button" title="Record Voice Memo (with live waveform &amp; caption)">🎙️</button>
                           <label class="icon-btn" for="mobileVoiceCapture" title="Capture Audio File (Mobile LAN fallback)">🎤</label>
                           <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
@@ -357,6 +364,16 @@
           <div class="viewer-stage">
             <iframe id="builtinViewerFrame" class="viewer-iframe" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
           </div>
+          <!-- TELEGRAM-STYLE BOTTOM OWNERSHIP BAR (EDITABLE ASTRO SOURCE VS. READ-ONLY .ORU) -->
+          <footer id="viewerBottomBar" class="viewer-bottom-bar is-editable">
+            <div id="viewerBottomInfo" class="viewer-bottom-info">
+              <span class="author-source-pill">✍️ Author · Astro Source</span>
+              <span class="sub">Editable Astro source is present on this device — you can write notes and publish new releases.</span>
+            </div>
+            <div id="viewerBottomActions" class="row-gap">
+              <button id="viewerWriteNowBtn" class="primary-btn compact-btn" type="button">💬 Write / Edit Notes</button>
+            </div>
+          </footer>
         </section>
 
         <!-- VIEW 4B: RECEIVED BOOKS & SUBSCRIPTIONS (STRICT READ-ONLY) -->

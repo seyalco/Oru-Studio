@@ -207,11 +207,11 @@ export function openVaultModal() {
     btn.className = `insp-item`;
     if (active) btn.style.borderColor = 'var(--accent)';
     btn.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
         <strong>${active ? '● ' : ''}${escapeHtml(b.title)}</strong>
-        <span class="sub">v${escapeHtml(b.edition)}</span>
+        <span class="author-source-pill">✍️ Astro Source</span>
       </div>
-      <span class="sub">${escapeHtml(b.slug)} · ${escapeHtml(b.default_locale)}</span>
+      <span class="sub">v${escapeHtml(b.edition)} · ${escapeHtml(b.slug)} · ${escapeHtml(b.default_locale)}</span>
     `;
     btn.addEventListener('click', async () => {
       document.getElementById('vaultModal').close();
@@ -234,10 +234,10 @@ export function openVaultModal() {
         btn.className = 'insp-item';
         btn.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
-            <strong>🔒 ${escapeHtml(s.title)}</strong>
-            <span class="sub">${s.installed_edition ? `v${escapeHtml(s.installed_edition)}` : 'Not received'}${s.has_update ? ' · ✨ Update' : ''}</span>
+            <strong>${escapeHtml(s.title)}</strong>
+            <span class="ro-pill">🔒 Read-Only .oru</span>
           </div>
-          <span class="sub">Read-Only · ${escapeHtml(s.source_kind)}${s.auto_update ? ' · Auto-Update' : ' · Manual'}</span>
+          <span class="sub">${s.installed_edition ? `v${escapeHtml(s.installed_edition)}` : 'Not received'}${s.has_update ? ' · ✨ Update available' : ''} · ${escapeHtml(s.source_kind)}${s.auto_update ? ' · Auto-Update' : ' · Manual'}</span>
         `;
         btn.addEventListener('click', () => {
           document.getElementById('vaultModal').close();

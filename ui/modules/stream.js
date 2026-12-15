@@ -104,6 +104,7 @@ export function initStreamAndComposer(cbs) {
 
   document.getElementById('scheduleBtn').addEventListener('click', () => openScheduleModal());
   initScheduleModal();
+  initEmojiPicker();
 
   // Clipboard image paste
   input.addEventListener('paste', async (e) => {
@@ -1352,6 +1353,7 @@ async function submitComposer() {
   renderStagedTimeBanner();
   setReplyTarget(null);
   closeComposerPopover();
+  closeEmojiPicker();
 
   if (stagedTs) {
     const future = new Date(stagedTs).getTime() > Date.now();
@@ -1625,4 +1627,253 @@ export function closeComposerPopover() {
   activePopoverItems = [];
   const pop = document.getElementById('composerPopover');
   if (pop) pop.hidden = true;
+}
+
+// ── MESSENGER-STYLE EMOJI PICKER POPOVER ─────────────────────────────────────
+const RECENT_EMOJI_KEY = 'oru-studio-recent-emojis';
+const DEFAULT_RECENT_EMOJIS = ['😀', '😂', '❤️', '👍', '🔥', '✨', '🙏', '🎉', '💡', '📌', '✅', '🚀', '🎙️', '📖', '🤔', '👏'];
+
+const EMOJI_CATEGORIES = [
+  { id: 'recent', icon: '🕒', label: 'Recent', items: [] },
+  {
+    id: 'smileys',
+    icon: '😀',
+    label: 'Smileys',
+    items: [
+      ['😀', 'grin smile happy'], ['😃', 'smile happy joy'], ['😄', 'laugh grin'], ['😁', 'beam grin'],
+      ['😅', 'sweat laugh relief'], ['😂', 'joy laugh tears'], ['🤣', 'rofl laugh'], ['😊', 'blush smile warm'],
+      ['😇', 'angel innocent'], ['🙂', 'slight smile'], ['😉', 'wink'], ['😍', 'heart eyes love'],
+      ['🥰', 'love hearts'], ['😘', 'kiss love'], ['😋', 'yum delicious'], ['😎', 'cool sunglasses'],
+      ['🤩', 'star eyes wow'], ['🥳', 'party celebrate'], ['🤔', 'think idea hmm'], ['🤨', 'raised eyebrow'],
+      ['😐', 'neutral'], ['🙄', 'eyeroll'], ['😮', 'wow surprised'], ['😴', 'sleep tired'],
+      ['😌', 'relieved calm'], ['😢', 'cry sad'], ['😭', 'sob cry'], ['😤', 'triumph huff'],
+      ['😠', 'angry mad'], ['🤯', 'mind blown'], ['😱', 'shock scared'], ['🤗', 'hug warm'],
+      ['🤭', 'oops giggle'], ['🤫', 'shh quiet secret'], ['🫡', 'salute respect'], ['🫠', 'melt'],
+      ['🤓', 'nerd geek study'], ['🧐', 'monocle inspect'], ['🥺', 'pleading'], ['🫶', 'heart hands'],
+    ],
+  },
+  {
+    id: 'gestures',
+    icon: '👍',
+    label: 'Gestures',
+    items: [
+      ['👍', 'thumbs up yes ok like'], ['👎', 'thumbs down no'], ['👌', 'ok hand perfect'], ['✌️', 'peace victory'],
+      ['🤞', 'fingers crossed luck'], ['🤟', 'love you'], ['👏', 'clap applause'], ['🙌', 'hooray hands'],
+      ['🙏', 'pray thanks please'], ['🤝', 'handshake deal'], ['💪', 'strong muscle'], ['✍️', 'write author pen'],
+      ['👋', 'wave hello bye'], ['🤚', 'hand stop'], ['👉', 'point right'], ['👈', 'point left'],
+      ['👆', 'point up'], ['👇', 'point down'], ['☝️', 'index one'], ['🫶', 'heart hands love'],
+      ['👀', 'eyes look watch'], ['🧠', 'brain think smart'], ['🫀', 'heart'], ['🗣️', 'speak voice talk'],
+    ],
+  },
+  {
+    id: 'symbols',
+    icon: '❤️',
+    label: 'Hearts & Symbols',
+    items: [
+      ['❤️', 'red heart love'], ['🧡', 'orange heart'], ['💛', 'yellow heart'], ['💚', 'green heart'],
+      ['💙', 'blue heart'], ['💜', 'purple heart'], ['🖤', 'black heart'], ['🤍', 'white heart'],
+      ['💔', 'broken heart'], ['❤️‍🔥', 'fire heart'], ['✨', 'sparkles magic star'], ['⭐', 'star'],
+      ['🌟', 'glowing star'], ['🔥', 'fire hot lit'], ['💯', '100 hundred perfect'], ['✅', 'check done ok'],
+      ['❌', 'cross x no wrong'], ['⚠️', 'warning alert'], ['❗', 'exclamation important'], ['❓', 'question help'],
+      ['💡', 'idea lightbulb tip'], ['🔔', 'bell notify'], ['🔕', 'mute bell'], ['🔒', 'lock private readonly'],
+      ['🔓', 'unlock open'], ['🔑', 'key'], ['🏷️', 'tag label'], ['🔗', 'link chain'],
+      ['➡️', 'arrow right'], ['⬅️', 'arrow left'], ['⬆️', 'arrow up'], ['⬇️', 'arrow down'],
+      ['🔄', 'sync refresh update'], ['➕', 'plus add'], ['➖', 'minus'], ['💬', 'chat speech message'],
+    ],
+  },
+  {
+    id: 'work',
+    icon: '📌',
+    label: 'Work & Study',
+    items: [
+      ['📌', 'pin tack'], ['📍', 'location pin'], ['📝', 'memo note write'], ['📓', 'notebook diary'],
+      ['📖', 'book read open'], ['📚', 'books library'], ['🗂️', 'folder archive files'], ['📁', 'folder'],
+      ['📎', 'paperclip attach'], ['📅', 'calendar date journal'], ['🕒', 'clock time schedule'], ['⏳', 'hourglass upcoming wait'],
+      ['🎙️', 'mic voice record podcast'], ['🎧', 'headphones audio'], ['🎬', 'video film'], ['🖼️', 'photo image picture'],
+      ['💻', 'laptop computer code'], ['📱', 'phone mobile'], ['🖥️', 'desktop screen'], ['⌨️', 'keyboard'],
+      ['📊', 'chart graph stats'], ['📈', 'chart up growth'], ['📉', 'chart down'], ['💰', 'money bag price'],
+      ['🚀', 'rocket launch publish release'], ['☁️', 'cloud sync'], ['📡', 'satellite lan broadcast'], ['📥', 'inbox receive download'],
+      ['📤', 'outbox upload send'], ['🔍', 'search find'], ['⚙️', 'gear settings'], ['🛠️', 'tools build fix'],
+    ],
+  },
+  {
+    id: 'nature',
+    icon: '🌿',
+    label: 'Nature & Food',
+    items: [
+      ['☀️', 'sun sunny'], ['🌤️', 'partly sunny'], ['🌧️', 'rain'], ['⛈️', 'storm'],
+      ['🌈', 'rainbow'], ['🌙', 'moon night'], ['⚡', 'lightning zap instant'], ['❄️', 'snow cold'],
+      ['🌿', 'leaf herb nature'], ['🌱', 'seedling grow'], ['🌳', 'tree'], ['🌸', 'blossom flower'],
+      ['🌹', 'rose flower'], ['🌻', 'sunflower'], ['🌊', 'wave ocean'], ['🏔️', 'mountain'],
+      ['☕', 'coffee cafe morning'], ['🍵', 'tea green'], ['🍕', 'pizza food'], ['🍔', 'burger'],
+      ['🍎', 'apple fruit'], ['🍓', 'strawberry'], ['🍰', 'cake birthday'], ['🍫', 'chocolate'],
+    ],
+  },
+  {
+    id: 'activities',
+    icon: '🎉',
+    label: 'Activities',
+    items: [
+      ['🎉', 'party confetti celebrate'], ['🎊', 'confetti'], ['🎈', 'balloon'], ['🎁', 'gift present'],
+      ['🏆', 'trophy win award'], ['🥇', 'first medal gold'], ['🎯', 'target goal bullseye'], ['🎨', 'art paint design'],
+      ['🎵', 'music note'], ['🎸', 'guitar music'], ['📷', 'camera photo'], ['🎮', 'game controller'],
+      ['⚽', 'soccer football'], ['🏀', 'basketball'], ['🏃', 'run exercise'], ['🧘', 'meditate yoga'],
+      ['✈️', 'plane travel flight'], ['🚗', 'car drive'], ['🏠', 'home house'], ['🌍', 'earth world globe'],
+      ['👑', 'crown king vip'], ['💎', 'gem diamond'], ['🧭', 'compass explore'], ['🚩', 'flag'],
+    ],
+  },
+];
+
+let emojiPickerCat = 'recent';
+
+function loadRecentEmojis() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || 'null');
+    if (Array.isArray(raw) && raw.length) return raw;
+  } catch {}
+  return [...DEFAULT_RECENT_EMOJIS];
+}
+
+function recordRecentEmoji(emoji) {
+  const list = loadRecentEmojis().filter((e) => e !== emoji);
+  list.unshift(emoji);
+  try {
+    localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(list.slice(0, 32)));
+  } catch {}
+}
+
+function insertEmojiIntoComposer(emoji) {
+  const input = document.getElementById('composerInput');
+  if (!input) return;
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? start;
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  input.value = `${before}${emoji}${after}`;
+  const nextPos = start + emoji.length;
+  input.selectionStart = nextPos;
+  input.selectionEnd = nextPos;
+  autoResizeTextarea(input);
+  input.focus();
+  recordRecentEmoji(emoji);
+}
+
+export function closeEmojiPicker() {
+  const pop = document.getElementById('emojiPopover');
+  if (pop) pop.hidden = true;
+}
+
+function renderEmojiPickerBody(pop, query = '') {
+  const grid = pop.querySelector('.emoji-grid');
+  if (!grid) return;
+  const q = query.trim().toLowerCase();
+  let emojis = [];
+  if (q) {
+    const seen = new Set();
+    for (const cat of EMOJI_CATEGORIES) {
+      if (cat.id === 'recent') continue;
+      for (const [ch, kw] of cat.items) {
+        if (!seen.has(ch) && (kw.includes(q) || ch.includes(q))) {
+          seen.add(ch);
+          emojis.push(ch);
+        }
+      }
+    }
+  } else if (emojiPickerCat === 'recent') {
+    emojis = loadRecentEmojis();
+  } else {
+    const cat = EMOJI_CATEGORIES.find((c) => c.id === emojiPickerCat);
+    emojis = (cat?.items || []).map(([ch]) => ch);
+  }
+
+  grid.innerHTML = '';
+  if (!emojis.length) {
+    grid.innerHTML = '<div class="emoji-empty">No matching emojis</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const ch of emojis) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emoji-cell';
+    btn.textContent = ch;
+    btn.title = ch;
+    btn.addEventListener('mousedown', (ev) => {
+      // Keep selection/caret intact inside the composer textarea!
+      ev.preventDefault();
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      insertEmojiIntoComposer(ch);
+      if (emojiPickerCat === 'recent' && !q) {
+        renderEmojiPickerBody(pop, '');
+      }
+    });
+    frag.appendChild(btn);
+  }
+  grid.appendChild(frag);
+}
+
+function initEmojiPicker() {
+  const btn = document.getElementById('emojiPickerBtn');
+  const pop = document.getElementById('emojiPopover');
+  if (!btn || !pop) return;
+
+  pop.innerHTML = `
+    <div class="emoji-search-bar">
+      <input type="search" id="emojiSearchInput" placeholder="Search emojis (smile, fire, book, heart...)" autocomplete="off" />
+    </div>
+    <div class="emoji-cat-tabs" role="tablist">
+      ${EMOJI_CATEGORIES.map(
+        (c) => `<button type="button" class="emoji-cat-btn ${c.id === emojiPickerCat ? 'active' : ''}" data-ecat="${c.id}" title="${escapeHtml(c.label)}">${c.icon}</button>`
+      ).join('')}
+    </div>
+    <div class="emoji-grid"></div>
+  `;
+
+  const searchInput = pop.querySelector('#emojiSearchInput');
+  pop.addEventListener('click', (ev) => ev.stopPropagation());
+
+  pop.querySelectorAll('.emoji-cat-btn').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      emojiPickerCat = tab.dataset.ecat;
+      if (searchInput) searchInput.value = '';
+      pop.querySelectorAll('.emoji-cat-btn').forEach((t) => t.classList.toggle('active', t === tab));
+      renderEmojiPickerBody(pop, '');
+    });
+  });
+
+  searchInput?.addEventListener('input', () => {
+    renderEmojiPickerBody(pop, searchInput.value);
+  });
+
+  searchInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeEmojiPicker();
+      document.getElementById('composerInput')?.focus();
+    }
+  });
+
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const opening = pop.hidden;
+    closeComposerPopover();
+    pop.hidden = !opening;
+    if (opening) {
+      if (searchInput) searchInput.value = '';
+      renderEmojiPickerBody(pop, '');
+      searchInput?.focus();
+    }
+  });
+
+  document.addEventListener('click', () => {
+    if (!pop.hidden) pop.hidden = true;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !pop.hidden) {
+      pop.hidden = true;
+      document.getElementById('composerInput')?.focus();
+    }
+  });
 }
