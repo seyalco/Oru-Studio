@@ -1,6 +1,7 @@
 //! Oru Studio — Standalone Messenger-Style Personal Wiki, Voice/Media Notebook, Built-in Oru
 //! Viewer, Subscription Publisher (`rclone` / local folder), and Secure Mobile LAN Companion.
 
+mod astro_site;
 mod cache;
 mod desktop_window;
 mod lan;
@@ -36,8 +37,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subscriptions::{
     add_subscription, check_all_subscriptions, check_subscription, get_subscription,
     list_subscriptions, receive_subscription, received_oru_path, remove_subscription,
-    run_auto_updates, update_subscription_settings, AddSubscriptionRequest,
-    UpdateSubscriptionSettingsRequest,
+    run_auto_updates, update_subscription_astro_link, update_subscription_settings,
+    AddSubscriptionRequest, UpdateSubscriptionSettingsRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock, Semaphore};
@@ -306,6 +307,18 @@ fn build_app_router(state: StudioState) -> Router {
             put(api_update_subscription_settings),
         )
         .route("/api/subscriptions/{id}", delete(api_delete_subscription))
+        .route(
+            "/api/subscriptions/{id}/astro-link",
+            put(api_update_subscription_astro_link),
+        )
+        .route(
+            "/api/subscriptions/{id}/astro-content",
+            get(api_list_astro_content).post(api_save_astro_content),
+        )
+        .route(
+            "/api/subscriptions/{id}/astro-content/item",
+            get(api_get_astro_content_item).delete(api_delete_astro_content_item),
+        )
         .route(
             "/api/received-viewer/{id}/info",
             get(api_received_viewer_info),
@@ -2545,6 +2558,181 @@ async fn api_delete_subscription(
                 .write()
                 .await
                 .remove(&format!("received:{id}"));
+            (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateAstroLinkRequest {
+    #[serde(default)]
+    astro_project_path: Option<String>,
+    #[serde(default)]
+    admin_panel_url: Option<String>,
+}
+
+async fn api_update_subscription_astro_link(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateAstroLinkRequest>,
+) -> Response {
+    match update_subscription_astro_link(
+        &st.workspace_dir,
+        &id,
+        req.astro_project_path,
+        req.admin_panel_url,
+    ) {
+        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+fn linked_astro_project_dir(
+    workspace_dir: &Path,
+    sub_id: &str,
+) -> std::result::Result<PathBuf, String> {
+    let sub = get_subscription(workspace_dir, sub_id).map_err(|e| e.to_string())?;
+    let Some(path) = sub.astro_project_path else {
+        return Err(
+            "No local Astro project folder is linked to this site yet. Set it under Project & Admin Link."
+                .into(),
+        );
+    };
+    let pb = PathBuf::from(path);
+    if !astro_site::is_local_astro_project(&pb) {
+        return Err(format!(
+            "Linked Astro project folder is unavailable: {}",
+            pb.display()
+        ));
+    }
+    Ok(pb)
+}
+
+async fn api_list_astro_content(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let proj = match linked_astro_project_dir(&st.workspace_dir, &id) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+    };
+    match astro_site::read_astro_project_overview(&proj) {
+        Ok(overview) => (StatusCode::OK, Json(overview)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AstroItemQuery {
+    path: String,
+}
+
+async fn api_get_astro_content_item(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<AstroItemQuery>,
+) -> Response {
+    let proj = match linked_astro_project_dir(&st.workspace_dir, &id) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+    };
+    match astro_site::read_astro_content_item(&proj, &q.path) {
+        Ok(detail) => (StatusCode::OK, Json(detail)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_save_astro_content(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<astro_site::SaveAstroContentRequest>,
+) -> Response {
+    let proj = match linked_astro_project_dir(&st.workspace_dir, &id) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+    };
+    let summary = match astro_site::save_astro_content_item(&proj, &req) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    };
+
+    let mut refreshed = false;
+    if req.refresh_oru {
+        if let Ok(sub) = get_subscription(&st.workspace_dir, &id) {
+            if sub.site_kind == "astro_local" {
+                if receive_subscription(&st.workspace_dir, &id).await.is_ok() {
+                    st.archive_cache
+                        .write()
+                        .await
+                        .remove(&format!("received:{id}"));
+                    refreshed = true;
+                }
+            }
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "item": summary,
+            "refreshed_oru": refreshed,
+        })),
+    )
+        .into_response()
+}
+
+async fn api_delete_astro_content_item(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<AstroItemQuery>,
+) -> Response {
+    let proj = match linked_astro_project_dir(&st.workspace_dir, &id) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+    };
+    match astro_site::delete_astro_content_item(&proj, &q.path) {
+        Ok(()) => {
+            if let Ok(sub) = get_subscription(&st.workspace_dir, &id) {
+                if sub.site_kind == "astro_local" {
+                    let _ = receive_subscription(&st.workspace_dir, &id).await;
+                    st.archive_cache
+                        .write()
+                        .await
+                        .remove(&format!("received:{id}"));
+                }
+            }
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => (
@@ -5065,5 +5253,190 @@ Rendered identically in Studio and compiled .oru!
             .await
             .unwrap();
         assert_eq!(reshare_feed["items"][0]["title"], "QR Book");
+    }
+
+    #[tokio::test]
+    async fn astro_static_website_and_local_admin_e2e() {
+        // 1. Mock live Astro static website (homepage + /rss.xml + /threads.xml + /posts/hello/)
+        let site_router = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        r#"<!doctype html><html lang="fa" dir="rtl"><head>
+                        <title>سی‌نوشت</title>
+                        <meta name="description" content="یادداشت‌ها و ایده‌ها">
+                        <link rel="alternate" type="application/rss+xml" href="/rss.xml">
+                        </head><body><main><h1>سی‌نوشت</h1></main></body></html>"#,
+                    )
+                }),
+            )
+            .route(
+                "/rss.xml",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <rss version="2.0"><channel>
+                          <title>سی‌نوشت</title>
+                          <description>یادداشت‌ها و ایده‌ها</description>
+                          <language>fa</language>
+                          <item>
+                            <title>اولین نوشته</title>
+                            <link>/posts/hello/</link>
+                            <description>خلاصهٔ کوتاه</description>
+                            <pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate>
+                            <category>آسترو</category>
+                          </item>
+                        </channel></rss>"#,
+                    )
+                }),
+            )
+            .route(
+                "/threads.xml",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+                          <title>رشته‌ها | سی‌نوشت</title>
+                          <item>
+                            <title>رشته ۱</title>
+                            <link>/threads/1/</link>
+                            <description>سلام دنیا</description>
+                            <content:encoded><![CDATA[<p>سلام از رشته‌های <strong>آسترو</strong>!</p>]]></content:encoded>
+                            <pubDate>Tue, 15 Dec 2026 11:00:00 GMT</pubDate>
+                          </item>
+                        </channel></rss>"#,
+                    )
+                }),
+            )
+            .route(
+                "/posts/hello/",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        r#"<!doctype html><html lang="fa" dir="rtl"><body><main><article>
+                        <h1>اولین نوشته</h1><p>متن کامل مقاله داخل صفحهٔ استاتیک آسترو.</p>
+                        </article></main></body></html>"#,
+                    )
+                }),
+            );
+
+        let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site_addr = site_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(site_listener, site_router).await;
+        });
+
+        let ws = TempDir::new().unwrap();
+        let st = StudioState::new(ws.path().to_path_buf(), 0);
+        let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app_addr = app_listener.local_addr().unwrap();
+        st.set_loopback_port(app_addr.port());
+        let st_clone = st.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(app_listener, build_app_router(st_clone)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{app_addr}");
+
+        // Subscribe to the live Astro site URL & compile to offline `.oru`!
+        let sub: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions"))
+            .json(&json!({
+                "source": format!("http://{site_addr}/"),
+                "receive_now": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub["site_kind"], "astro_site");
+        assert_eq!(sub["title"], "سی‌نوشت");
+        assert!(sub["installed_edition"].as_str().is_some());
+
+        // Verify the compiled offline `.oru` book opens cleanly in the Built-in Viewer!
+        let sub_id = sub["id"].as_str().unwrap();
+        let info: serde_json::Value = client
+            .get(format!("{base}/api/received-viewer/{sub_id}/info"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(info["manifest"]["title"], "سی‌نوشت");
+        assert_eq!(info["manifest"]["default_locale"], "fa");
+
+        // 2. Link a local Astro project to this subscription and create a post via the Admin API!
+        let local_proj = TempDir::new().unwrap();
+        std::fs::create_dir_all(local_proj.path().join("src/content/posts")).unwrap();
+        std::fs::create_dir_all(local_proj.path().join("src/content/threads")).unwrap();
+        std::fs::write(
+            local_proj.path().join("varen.config.json"),
+            r#"{"siteTitle":"سی‌نوشت","siteAuthor":"Seyal","siteLanguage":"fa","siteDirection":"rtl","siteUrl":"https://fa.seyalcraft.net/"}"#,
+        )
+        .unwrap();
+
+        let linked: serde_json::Value = client
+            .put(format!("{base}/api/subscriptions/{sub_id}/astro-link"))
+            .json(&json!({
+                "astro_project_path": local_proj.path().display().to_string(),
+                "admin_panel_url": "http://127.0.0.1:4321/__admin"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(linked["admin_panel_url"], "http://127.0.0.1:4321/__admin");
+
+        let created: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/{sub_id}/astro-content"))
+            .json(&json!({
+                "collection": "posts",
+                "title": "پست جدید از اورو استودیو",
+                "slug": "new-from-oru",
+                "description": "ایجاد شده از پنل داخلی",
+                "category": "آسترو",
+                "tags": ["oru", "astro"],
+                "draft": false,
+                "body": "متن پست جدید."
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["ok"], true);
+        assert_eq!(created["item"]["path"], "src/content/posts/new-from-oru.md");
+        assert!(local_proj
+            .path()
+            .join("src/content/posts/new-from-oru.md")
+            .is_file());
+
+        // 3. Also test subscribing directly to a local Astro project folder!
+        let local_sub: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions"))
+            .json(&json!({
+                "source": local_proj.path().display().to_string(),
+                "receive_now": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(local_sub["site_kind"], "astro_local");
+        assert_eq!(local_sub["title"], "سی‌نوشت");
+        assert!(local_sub["installed_edition"].as_str().is_some());
     }
 }

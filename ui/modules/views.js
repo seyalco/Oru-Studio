@@ -290,6 +290,7 @@ export function initSecondaryViews(cbs) {
   });
 
   initDeviceSync();
+  initAstroAdminModal();
 
   // Settings controls
   document.getElementById('uiLangSelect').addEventListener('change', (e) => callbacks.applyLang(e.target.value));
@@ -779,6 +780,15 @@ function renderViewerBottomBar(isReadOnly, sub = null) {
         }
       });
       actions.appendChild(recBtn);
+
+      if (sub.site_kind === 'astro_site' || sub.site_kind === 'astro_local' || sub.astro_project_path || sub.admin_panel_url) {
+        const manageBtn = document.createElement('button');
+        manageBtn.type = 'button';
+        manageBtn.className = 'ghost-btn compact-btn';
+        manageBtn.textContent = '✍️ Manage / New Post';
+        manageBtn.addEventListener('click', () => openAstroAdminModal(sub.id));
+        actions.appendChild(manageBtn);
+      }
     }
   } else {
     const title = state.book?.meta?.title ? ` · ${escapeHtml(state.book.meta.title)}` : '';
@@ -1215,12 +1225,19 @@ function renderSubscriptions() {
       ? `<span class="update-pill">✨ ${isInstalled ? `Update v${escapeHtml(sub.available_edition || 'new')} available` : `Ready to receive${sub.available_edition ? ` v${escapeHtml(sub.available_edition)}` : ''}`}</span>`
       : '<span class="sub">✅ Up to date</span>';
 
+    const isAstro = sub.site_kind === 'astro_site' || sub.site_kind === 'astro_local';
+    const astroPill = sub.site_kind === 'astro_local'
+      ? '<span class="astro-site-pill">🚀 Local Astro</span>'
+      : sub.site_kind === 'astro_site'
+        ? '<span class="astro-site-pill">🚀 Astro Website</span>'
+        : '';
+
     card.innerHTML = `
       <div class="sub-card-head">
         <div>
           <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
             <strong>${escapeHtml(sub.title || 'Subscribed Book')}</strong>
-            <span class="ro-pill">🔒 Read-Only</span>
+            ${astroPill || '<span class="ro-pill">🔒 Read-Only</span>'}
             <span class="source-pill">${sourceBadgeLabel(sub.source_kind)}</span>
             ${updatePill}
           </div>
@@ -1230,17 +1247,20 @@ function renderSubscriptions() {
         </div>
         <button type="button" class="tiny-btn danger sub-del-btn" title="Unsubscribe &amp; remove local .oru">🗑</button>
       </div>
-      ${sub.available_changelog ? `<div class="sub">Changelog: ${escapeHtml(sub.available_changelog)}</div>` : ''}
+      ${sub.available_changelog ? `<div class="sub">${escapeHtml(sub.available_changelog)}</div>` : ''}
       ${sub.last_sync_summary ? `<div class="sub">${escapeHtml(sub.last_sync_summary)}</div>` : ''}
       ${sub.last_error ? `<div class="sync-error">${escapeHtml(sub.last_error)}</div>` : ''}
       <div class="sub-card-source" dir="ltr">${escapeHtml(sub.source)}</div>
       <div class="sub-card-actions">
         <div class="row-gap" style="flex-wrap:wrap;">
-          ${isInstalled ? '<button type="button" class="primary-btn compact-btn sub-read-btn">📖 Read Book</button>' : ''}
+          ${isInstalled ? '<button type="button" class="primary-btn compact-btn sub-read-btn">📖 Read Offline</button>' : ''}
           <button type="button" class="${sub.has_update || !isInstalled ? 'primary-btn' : 'ghost-btn'} compact-btn sub-receive-btn">
             ${!isInstalled ? '⬇ Receive Book' : sub.has_update ? `⬇ Receive Update${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}` : '⬇ Re-check & Update'}
           </button>
           <button type="button" class="ghost-btn compact-btn sub-check-btn">🔍 Check</button>
+          ${isAstro ? '<button type="button" class="ghost-btn compact-btn sub-astro-manage-btn">✍️ Manage / New Post</button>' : ''}
+          ${sub.admin_panel_url ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.admin_panel_url)}" target="_blank" rel="noopener noreferrer">🎛 Admin Panel</a>` : ''}
+          ${sub.site_url ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.site_url)}" target="_blank" rel="noopener noreferrer">🌐 Live Site</a>` : ''}
         </div>
         <label class="check-row" style="font-size:0.78rem;">
           <input type="checkbox" class="sub-auto-toggle" ${sub.auto_update ? 'checked' : ''} />
@@ -1250,6 +1270,7 @@ function renderSubscriptions() {
     `;
 
     card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id));
+    card.querySelector('.sub-astro-manage-btn')?.addEventListener('click', () => openAstroAdminModal(sub.id));
     card.querySelector('.sub-receive-btn')?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
       btn.disabled = true;
@@ -1481,5 +1502,275 @@ function initDeviceSync() {
   document.getElementById('copySyncPairBtn').addEventListener('click', () => {
     navigator.clipboard?.writeText(document.getElementById('syncPairUrl').textContent || '');
     showToast('Copied pairing link');
+  });
+}
+
+// ── LIGHTWEIGHT ASTRO SITE MANAGER MODAL ────────────────────────────────────
+
+let activeAstroSubId = null;
+let editingAstroPath = null;
+
+function switchAstroTab(tab) {
+  document.querySelectorAll('[data-astro-tab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.astroTab === tab);
+  });
+  document.getElementById('astroComposeForm').hidden = tab !== 'compose';
+  document.getElementById('astroItemsPane').hidden = tab !== 'items';
+  document.getElementById('astroLinkForm').hidden = tab !== 'settings';
+}
+
+function syncAstroCollectionFields() {
+  const col = document.getElementById('astroCollectionSelect')?.value || 'posts';
+  const isThread = col === 'threads';
+  const postMeta = document.getElementById('astroPostMetaFields');
+  const catWrap = document.getElementById('astroCategoryWrap');
+  const titleInput = document.getElementById('astroTitleInput');
+  if (postMeta) postMeta.hidden = isThread;
+  if (catWrap) catWrap.hidden = isThread;
+  if (titleInput) titleInput.required = !isThread;
+}
+
+function resetAstroComposeForm() {
+  editingAstroPath = null;
+  document.getElementById('astroTitleInput').value = '';
+  document.getElementById('astroSlugInput').value = '';
+  document.getElementById('astroDescInput').value = '';
+  document.getElementById('astroCategoryInput').value = '';
+  document.getElementById('astroTagsInput').value = '';
+  document.getElementById('astroDraftCheck').checked = false;
+  document.getElementById('astroBodyInput').value = '';
+  document.getElementById('astroEditingBadge').textContent = 'Creating new item';
+  document.getElementById('astroSaveContentBtn').textContent = '💾 Save Post';
+  syncAstroCollectionFields();
+}
+
+async function loadAstroProjectContent(subId) {
+  const sub = (state.subscriptions || []).find((s) => s.id === subId);
+  const unlinked = document.getElementById('astroUnlinkedNotice');
+  const saveBtn = document.getElementById('astroSaveContentBtn');
+  const listEl = document.getElementById('astroItemsList');
+  const countEl = document.getElementById('astroItemsCount');
+
+  if (!sub?.astro_project_path) {
+    if (unlinked) unlinked.hidden = false;
+    if (saveBtn) saveBtn.disabled = true;
+    if (countEl) countEl.textContent = 'No local Astro project linked yet.';
+    if (listEl) {
+      listEl.innerHTML =
+        '<div class="muted" style="padding:0.6rem;">Open the <strong>⚙ Project &amp; Admin Link</strong> tab to link your local Astro folder (e.g. <code>/home/seyal/Social/seyalcraft-fa</code>).</div>';
+    }
+    return;
+  }
+
+  if (unlinked) unlinked.hidden = true;
+  if (saveBtn) saveBtn.disabled = false;
+  if (countEl) countEl.textContent = 'Loading posts & threads…';
+
+  try {
+    const overview = await api(`/api/subscriptions/${encodeURIComponent(subId)}/astro-content`);
+    const colSel = document.getElementById('astroCollectionSelect');
+    const prevCol = colSel.value;
+    colSel.innerHTML = overview.collections
+      .map((c) => `<option value="${escapeHtml(c)}">${c === 'threads' ? '🧵 Threads' : `📝 ${escapeHtml(c)}`}</option>`)
+      .join('');
+    if (overview.collections.includes(prevCol)) colSel.value = prevCol;
+    syncAstroCollectionFields();
+
+    const dl = document.getElementById('astroCategoryList');
+    if (dl) {
+      dl.innerHTML = (overview.categories || [])
+        .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+        .join('');
+    }
+
+    const items = overview.items || [];
+    countEl.textContent = `${items.length} item${items.length === 1 ? '' : 's'} in ${overview.project_path}`;
+    listEl.innerHTML = '';
+    if (!items.length) {
+      listEl.innerHTML = '<div class="muted" style="padding:0.6rem;">No posts or threads found yet.</div>';
+      return;
+    }
+
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'astro-item-row';
+      row.innerHTML = `
+        <div class="astro-item-meta">
+          <strong dir="auto">${item.collection === 'threads' ? '🧵' : '📝'} ${escapeHtml(item.title)}</strong>
+          <div class="sub">${escapeHtml(item.collection)}${item.category ? ` · ${escapeHtml(item.category)}` : ''}${item.draft ? ' · 🟡 Draft' : ''}${item.date ? ` · ${escapeHtml(item.date.slice(0, 10))}` : ''}</div>
+        </div>
+        <div class="row-gap">
+          <button type="button" class="ghost-btn compact-btn astro-edit-item">✎ Edit</button>
+          <button type="button" class="tiny-btn danger astro-del-item" title="Delete file">🗑</button>
+        </div>
+      `;
+      row.querySelector('.astro-edit-item').addEventListener('click', async () => {
+        try {
+          const detail = await api(
+            `/api/subscriptions/${encodeURIComponent(subId)}/astro-content/item?path=${encodeURIComponent(item.path)}`
+          );
+          editingAstroPath = detail.summary.path;
+          colSel.value = detail.summary.collection;
+          syncAstroCollectionFields();
+          document.getElementById('astroTitleInput').value = detail.summary.title || '';
+          document.getElementById('astroSlugInput').value = detail.summary.slug || '';
+          document.getElementById('astroDescInput').value = detail.summary.description || '';
+          document.getElementById('astroCategoryInput').value = detail.summary.category || '';
+          document.getElementById('astroTagsInput').value = (detail.summary.tags || []).join(', ');
+          document.getElementById('astroDraftCheck').checked = Boolean(detail.summary.draft);
+          document.getElementById('astroBodyInput').value = detail.body || '';
+          document.getElementById('astroEditingBadge').textContent = `Editing: ${detail.summary.path}`;
+          document.getElementById('astroSaveContentBtn').textContent = '💾 Update File';
+          switchAstroTab('compose');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      row.querySelector('.astro-del-item').addEventListener('click', async () => {
+        const ok = await showConfirmDialog(
+          'Delete Astro Content File?',
+          `Delete "${item.path}" from your Astro project?`,
+          'Delete',
+          true
+        );
+        if (!ok) return;
+        try {
+          await api(
+            `/api/subscriptions/${encodeURIComponent(subId)}/astro-content/item?path=${encodeURIComponent(item.path)}`,
+            { method: 'DELETE' }
+          );
+          if (editingAstroPath === item.path) resetAstroComposeForm();
+          showToast(`Deleted ${item.path}`);
+          await loadAstroProjectContent(subId);
+          await refreshSubscriptions({ silent: true });
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    countEl.textContent = `Error: ${err.message}`;
+    listEl.innerHTML = `<div class="sync-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+export async function openAstroAdminModal(subId) {
+  activeAstroSubId = subId;
+  const sub = (state.subscriptions || []).find((s) => s.id === subId);
+  if (!sub) return;
+
+  document.getElementById('astroAdminTitle').textContent = `✍️ Manage "${sub.title}"`;
+  document.getElementById('astroAdminSub').textContent = sub.astro_project_path
+    ? `Linked Astro project: ${sub.astro_project_path}`
+    : 'Link a local Astro project folder or remote Admin URL to create & edit posts.';
+
+  document.getElementById('astroProjectPathInput').value = sub.astro_project_path || '';
+  document.getElementById('astroAdminUrlInput').value = sub.admin_panel_url || '';
+  const openRemote = document.getElementById('astroOpenRemoteAdminLink');
+  if (openRemote) {
+    openRemote.hidden = !sub.admin_panel_url;
+    if (sub.admin_panel_url) openRemote.href = sub.admin_panel_url;
+  }
+
+  resetAstroComposeForm();
+  switchAstroTab(sub.astro_project_path ? 'compose' : 'settings');
+  document.getElementById('astroAdminModal').showModal();
+  await loadAstroProjectContent(subId);
+}
+
+function initAstroAdminModal() {
+  document.getElementById('closeAstroAdminBtn')?.addEventListener('click', () => {
+    document.getElementById('astroAdminModal')?.close();
+  });
+  document.querySelectorAll('[data-astro-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      switchAstroTab(btn.dataset.astroTab);
+      if (btn.dataset.astroTab === 'items' && activeAstroSubId) {
+        void loadAstroProjectContent(activeAstroSubId);
+      }
+    });
+  });
+  document.getElementById('astroCollectionSelect')?.addEventListener('change', syncAstroCollectionFields);
+  document.getElementById('astroResetComposeBtn')?.addEventListener('click', resetAstroComposeForm);
+  document.getElementById('astroRefreshItemsBtn')?.addEventListener('click', () => {
+    if (activeAstroSubId) void loadAstroProjectContent(activeAstroSubId);
+  });
+
+  document.getElementById('astroLinkForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeAstroSubId) return;
+    const proj = document.getElementById('astroProjectPathInput').value.trim();
+    const adminUrl = document.getElementById('astroAdminUrlInput').value.trim();
+    try {
+      const updated = await api(`/api/subscriptions/${encodeURIComponent(activeAstroSubId)}/astro-link`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          astro_project_path: proj || null,
+          admin_panel_url: adminUrl || null,
+        }),
+      });
+      await refreshSubscriptions({ silent: true });
+      const openRemote = document.getElementById('astroOpenRemoteAdminLink');
+      if (openRemote) {
+        openRemote.hidden = !updated.admin_panel_url;
+        if (updated.admin_panel_url) openRemote.href = updated.admin_panel_url;
+      }
+      document.getElementById('astroAdminSub').textContent = updated.astro_project_path
+        ? `Linked Astro project: ${updated.astro_project_path}`
+        : 'Link saved.';
+      showToast('Saved Astro project & admin links');
+      if (updated.astro_project_path) {
+        await loadAstroProjectContent(activeAstroSubId);
+        switchAstroTab('compose');
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById('astroComposeForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeAstroSubId) return;
+    const btn = document.getElementById('astroSaveContentBtn');
+    const col = document.getElementById('astroCollectionSelect').value || 'posts';
+    const tags = document
+      .getElementById('astroTagsInput')
+      .value.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/subscriptions/${encodeURIComponent(activeAstroSubId)}/astro-content`, {
+        method: 'POST',
+        body: JSON.stringify({
+          path: editingAstroPath,
+          collection: col,
+          title: document.getElementById('astroTitleInput').value.trim(),
+          slug: document.getElementById('astroSlugInput').value.trim(),
+          description: document.getElementById('astroDescInput').value.trim(),
+          category: document.getElementById('astroCategoryInput').value.trim(),
+          tags,
+          draft: Boolean(document.getElementById('astroDraftCheck').checked),
+          body: document.getElementById('astroBodyInput').value,
+          refresh_oru: true,
+        }),
+      });
+      showToast(
+        res.refreshed_oru
+          ? `✅ Saved ${res.item.path} & refreshed offline .oru book!`
+          : `✅ Saved ${res.item.path} to your Astro project!`
+      );
+      resetAstroComposeForm();
+      await loadAstroProjectContent(activeAstroSubId);
+      await refreshSubscriptions({ silent: true });
+      if (res.refreshed_oru && state.viewerTarget?.kind === 'received' && state.viewerTarget.id === activeAstroSubId) {
+        await openReceivedBookInViewer(activeAstroSubId);
+      }
+    } catch (err) {
+      showToast(`Save failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
   });
 }
