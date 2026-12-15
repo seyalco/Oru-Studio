@@ -391,20 +391,20 @@
             <form id="addSubscriptionForm" class="card stack">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
-                  <h2 style="margin:0;">📥 Subscribe to Oru Books &amp; Astro Websites</h2>
-                  <div class="sub">Paste any <strong>Oru release link</strong> (<code>oru-feed.json</code> / <code>.oru</code>), any <strong>Astro static website</strong> (e.g. <code>https://fa.seyalcraft.net</code>, <code>https://en.seyalcraft.net</code>, RSS/Atom feed), or a <strong>local Astro project folder</strong> to read offline as an <code>.oru</code> book and manage posts.</div>
+                  <h2 style="margin:0;">📥 Subscribe to Oru Books &amp; RSS Websites</h2>
+                  <div class="sub">Subscribe to any <strong>Oru release link</strong> (<code>oru-feed.json</code> / <code>.oru</code>), any <strong>Oru-compatible website</strong> (<code>application/oru+json</code>), or any standard <strong>RSS / Atom website</strong> (e.g. <code>https://fa.seyalcraft.net</code>) for strictly read-only offline reading.</div>
                 </div>
-                <span class="ro-pill">🔒 Offline Reader</span>
+                <span class="ro-pill">🔒 Read-Only Reader</span>
               </div>
 
               <label>
-                <span>Oru Release Link, Astro Website URL, or Local Astro Project Path</span>
+                <span>Oru Release Link, Website / RSS URL, or Local Release Folder</span>
                 <input
                   id="subSourceInput"
                   type="text"
                   dir="ltr"
                   required
-                  placeholder="https://fa.seyalcraft.net · https://.../oru-feed.json · /path/to/astro-project"
+                  placeholder="https://.../oru-feed.json · https://fa.seyalcraft.net · https://.../rss.xml · /path/to/release-folder"
                 />
               </label>
 
@@ -757,113 +757,6 @@
           <button id="scanQrSubmitBtn" class="primary-btn" type="submit">➕ Add Subscription / Import</button>
         </div>
       </form>
-    </dialog>
-
-    <!-- 1e. LIGHTWEIGHT ASTRO SITE ADMIN / POST MANAGER MODAL -->
-    <dialog id="astroAdminModal" class="modal-dlg astro-admin-dlg">
-      <div class="stack">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
-          <div>
-            <h3 id="astroAdminTitle" style="margin:0;">✍️ Astro Site Manager</h3>
-            <div id="astroAdminSub" class="sub">Create &amp; edit posts/threads in your Astro project and refresh the offline .oru book.</div>
-          </div>
-          <button id="closeAstroAdminBtn" class="tiny-btn" type="button">✕</button>
-        </div>
-
-        <div class="astro-tabs" role="tablist">
-          <button id="astroTabCompose" class="astro-tab active" type="button" data-astro-tab="compose">✍️ Write Post / Thread</button>
-          <button id="astroTabItems" class="astro-tab" type="button" data-astro-tab="items">📄 Posts &amp; Drafts</button>
-          <button id="astroTabSettings" class="astro-tab" type="button" data-astro-tab="settings">⚙ Project &amp; Admin Link</button>
-        </div>
-
-        <!-- TAB 1: COMPOSE / EDIT POST OR THREAD -->
-        <form id="astroComposeForm" class="stack">
-          <div id="astroUnlinkedNotice" class="share-qr-notice is-warn" hidden>
-            Link this website's local Astro project folder under <strong>⚙ Project &amp; Admin Link</strong> (or open your Remote Admin Panel) to create and edit posts directly from Oru Studio.
-          </div>
-
-          <div class="astro-form-grid">
-            <label>
-              <span>Collection</span>
-              <select id="astroCollectionSelect">
-                <option value="posts">📝 Posts</option>
-                <option value="threads">🧵 Threads</option>
-              </select>
-            </label>
-            <label id="astroCategoryWrap">
-              <span>Category</span>
-              <input id="astroCategoryInput" type="text" list="astroCategoryList" placeholder="e.g. فنی-و-آسترو" dir="auto" />
-              <datalist id="astroCategoryList"></datalist>
-            </label>
-          </div>
-
-          <div id="astroPostMetaFields" class="stack">
-            <label>
-              <span>Title</span>
-              <input id="astroTitleInput" type="text" placeholder="Post title..." dir="auto" />
-            </label>
-            <div class="astro-form-grid">
-              <label>
-                <span>Slug (optional)</span>
-                <input id="astroSlugInput" type="text" placeholder="auto-from-title" dir="auto" />
-              </label>
-              <label>
-                <span>Description</span>
-                <input id="astroDescInput" type="text" placeholder="Short summary for SEO &amp; RSS" dir="auto" />
-              </label>
-            </div>
-          </div>
-
-          <div class="astro-form-grid">
-            <label>
-              <span>Tags (comma-separated)</span>
-              <input id="astroTagsInput" type="text" placeholder="astro, web, notes" dir="auto" />
-            </label>
-            <label class="check-row" style="align-self:end;padding-bottom:0.45rem;">
-              <input id="astroDraftCheck" type="checkbox" />
-              <span>Save as Draft</span>
-            </label>
-          </div>
-
-          <label>
-            <span>Content (Markdown / MDX)</span>
-            <textarea id="astroBodyInput" rows="9" dir="auto" required placeholder="Write your post or thread in Markdown / MDX..."></textarea>
-          </label>
-
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
-            <span id="astroEditingBadge" class="sub">Creating new item</span>
-            <div class="row-gap">
-              <button id="astroResetComposeBtn" class="ghost-btn compact-btn" type="button">+ New Blank</button>
-              <button id="astroSaveContentBtn" class="primary-btn" type="submit">💾 Save Post</button>
-            </div>
-          </div>
-        </form>
-
-        <!-- TAB 2: EXISTING POSTS & DRAFTS -->
-        <div id="astroItemsPane" class="stack" hidden>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
-            <span id="astroItemsCount" class="sub">Loading items…</span>
-            <button id="astroRefreshItemsBtn" class="ghost-btn compact-btn" type="button">↻ Refresh List</button>
-          </div>
-          <div id="astroItemsList" class="astro-items-list"></div>
-        </div>
-
-        <!-- TAB 3: LINK LOCAL ASTRO PROJECT & REMOTE ADMIN PANEL -->
-        <form id="astroLinkForm" class="stack" hidden>
-          <label>
-            <span>Local Astro Project Folder (for direct post &amp; thread authoring)</span>
-            <input id="astroProjectPathInput" type="text" dir="ltr" placeholder="/home/user/Social/seyalcraft-fa" />
-          </label>
-          <label>
-            <span>Remote Admin / Varen-Astroid Panel URL (optional, opens in browser)</span>
-            <input id="astroAdminUrlInput" type="url" dir="ltr" placeholder="http://127.0.0.1:4321/__admin or https://studio.example.com" />
-          </label>
-          <div class="row-gap" style="justify-content:space-between;flex-wrap:wrap;">
-            <a id="astroOpenRemoteAdminLink" class="ghost-btn compact-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>🎛 Open Remote Admin Panel</a>
-            <button id="astroSaveLinkBtn" class="primary-btn" type="submit">💾 Save Links</button>
-          </div>
-        </form>
-      </div>
     </dialog>
 
     <!-- 1b. QUICK PUBLISH NEW RELEASE MODAL -->

@@ -18,8 +18,7 @@
 //!    previously received `.oru` archive with zero redundant transfer.
 
 use crate::astro_site::{
-    build_http_astro_site_oru, build_local_astro_project_oru, is_local_astro_project,
-    probe_http_astro_site, probe_local_astro_project, AstroHttpProbe, AstroLocalProbe,
+    build_http_rss_site_oru, discover_native_oru_feed_url, probe_http_rss_site, RssSiteProbe,
 };
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
@@ -87,18 +86,12 @@ pub struct ReceivedSubscription {
     pub last_error: Option<String>,
     pub oru_filename: String,
     pub added_at: String,
-    /// `"oru"` (default) | `"astro_site"` (live HTTP Astro/RSS site) | `"astro_local"` (local Astro project).
+    /// `"oru"` (native `.oru` book / Oru-compatible site) | `"rss_site"` (read-only RSS/Atom reader).
     #[serde(default = "default_site_kind")]
     pub site_kind: String,
-    /// Live website URL when subscribed to an Astro / static website.
+    /// Original website URL when subscribed to an external website / RSS feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_url: Option<String>,
-    /// Optional linked local Astro project folder for creating/editing posts & threads inside Oru Studio.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub astro_project_path: Option<String>,
-    /// Optional remote Admin / Varen-Astroid Studio URL for 1-click full management.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin_panel_url: Option<String>,
 }
 
 fn default_site_kind() -> String {
@@ -195,8 +188,7 @@ enum ResolvedSource {
         size_bytes: u64,
         published_at: Option<String>,
     },
-    HttpAstroSite(AstroHttpProbe),
-    LocalAstroProject(AstroLocalProbe),
+    HttpRssSite(RssSiteProbe),
 }
 
 fn received_root(workspace_dir: &Path) -> PathBuf {
@@ -383,48 +375,6 @@ pub fn update_subscription_settings(
     Ok(updated)
 }
 
-pub fn update_subscription_astro_link(
-    workspace_dir: &Path,
-    id: &str,
-    astro_project_path: Option<String>,
-    admin_panel_url: Option<String>,
-) -> Result<ReceivedSubscription> {
-    let clean = sanitize_sub_id(id)?;
-    let norm_proj = astro_project_path
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if let Some(ref p) = norm_proj {
-        if !is_local_astro_project(Path::new(p)) {
-            return Err(StudioError::Publish(format!(
-                "Directory '{p}' does not look like an Astro project (expected astro.config.* or varen.config.json with src/content/)"
-            )));
-        }
-    }
-    let norm_admin = admin_panel_url
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if let Some(ref u) = norm_admin {
-        let lower = u.to_ascii_lowercase();
-        if !lower.starts_with("http://") && !lower.starts_with("https://") {
-            return Err(StudioError::Publish(
-                "Admin panel URL must start with http:// or https://".into(),
-            ));
-        }
-    }
-
-    let mut reg = load_registry(workspace_dir);
-    let sub = reg
-        .subscriptions
-        .iter_mut()
-        .find(|s| s.id == clean)
-        .ok_or_else(|| StudioError::BookNotFound(format!("subscription '{clean}'")))?;
-    sub.astro_project_path = norm_proj;
-    sub.admin_panel_url = norm_admin;
-    let updated = sub.clone();
-    save_registry(workspace_dir, &reg)?;
-    Ok(updated)
-}
-
 pub fn remove_subscription(workspace_dir: &Path, id: &str) -> Result<()> {
     let clean = sanitize_sub_id(id)?;
     let mut reg = load_registry(workspace_dir);
@@ -502,8 +452,6 @@ pub async fn add_subscription(
         added_at: now_rfc3339(),
         site_kind: default_site_kind(),
         site_url: None,
-        astro_project_path: None,
-        admin_panel_url: None,
     };
     apply_resolved_metadata(&mut sub, &resolved);
     reg.subscriptions.push(sub.clone());
@@ -599,10 +547,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             ResolvedSource::HttpDirectOru {
                 etag_or_sig: None, ..
             } => false,
-            ResolvedSource::HttpAstroSite(p) => {
-                existing_sub.installed_sha256.as_deref() == Some(p.signature.as_str())
-            }
-            ResolvedSource::LocalAstroProject(p) => {
+            ResolvedSource::HttpRssSite(p) => {
                 existing_sub.installed_sha256.as_deref() == Some(p.signature.as_str())
             }
         };
@@ -753,28 +698,11 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             Some(sha256.as_str()),
             &dest_path,
         )?,
-        ResolvedSource::HttpAstroSite(probe) => {
+        ResolvedSource::HttpRssSite(probe) => {
             let client = build_http_client()?;
-            let (files, bytes) = build_http_astro_site_oru(&client, probe, &dest_path).await?;
+            let (files, bytes) = build_http_rss_site_oru(&client, probe, &dest_path).await?;
             TransferStats {
-                strategy: "astro-http-compile".to_string(),
-                downloaded_files: files,
-                downloaded_bytes: bytes,
-                reused_files: 0,
-                reused_bytes: 0,
-            }
-        }
-        ResolvedSource::LocalAstroProject(probe) => {
-            let probe_clone = probe.clone();
-            let dest_clone = dest_path.clone();
-            let files = tokio::task::spawn_blocking(move || {
-                build_local_astro_project_oru(&probe_clone, &dest_clone)
-            })
-            .await
-            .map_err(|e| StudioError::Publish(format!("Astro compile task failed: {e}")))??;
-            let bytes = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
-            TransferStats {
-                strategy: "astro-local-compile".to_string(),
+                strategy: "rss-reader-compile".to_string(),
                 downloaded_files: files,
                 downloaded_bytes: bytes,
                 reused_files: 0,
@@ -807,8 +735,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
         ResolvedSource::HttpDirectOru {
             etag_or_sig: None, ..
         } => sha256_file(&dest_path)?,
-        ResolvedSource::HttpAstroSite(p) => p.signature.clone(),
-        ResolvedSource::LocalAstroProject(p) => p.signature.clone(),
+        ResolvedSource::HttpRssSite(p) => p.signature.clone(),
     };
 
     let summary = if transfer.reused_files > 0 {
@@ -1009,8 +936,8 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             sub.has_update = sub.installed_sha256.as_deref() != Some(sha256.as_str())
                 || sub.installed_edition.as_deref() != Some(edition.as_str());
         }
-        ResolvedSource::HttpAstroSite(p) => {
-            sub.site_kind = "astro_site".to_string();
+        ResolvedSource::HttpRssSite(p) => {
+            sub.site_kind = "rss_site".to_string();
             sub.site_url = Some(p.site_url.clone());
             sub.title = p.title.clone();
             if !p.author.is_empty() {
@@ -1023,31 +950,9 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             sub.available_sha256 = Some(p.signature.clone());
             sub.available_published_at = p.latest_published.clone();
             sub.available_changelog = Some(format!(
-                "Astro website · {} item(s) across {} feed(s)",
+                "RSS/Atom Reader · {} item(s) across {} feed(s)",
                 p.item_count,
                 p.feeds.len()
-            ));
-            sub.has_update = sub.installed_sha256.as_deref() != Some(p.signature.as_str());
-        }
-        ResolvedSource::LocalAstroProject(p) => {
-            sub.site_kind = "astro_local".to_string();
-            sub.site_url = p.site_url.clone();
-            if sub.astro_project_path.is_none() {
-                sub.astro_project_path = Some(p.project_dir.display().to_string());
-            }
-            sub.title = p.title.clone();
-            if !p.author.is_empty() {
-                sub.author = p.author.clone();
-            }
-            if !p.description.is_empty() {
-                sub.description = p.description.clone();
-            }
-            sub.available_edition = Some(p.edition.clone());
-            sub.available_sha256 = Some(p.signature.clone());
-            sub.available_published_at = p.latest_published.clone();
-            sub.available_changelog = Some(format!(
-                "Local Astro project · {} published item(s)",
-                p.item_count
             ));
             sub.has_update = sub.installed_sha256.as_deref() != Some(p.signature.as_str());
         }
@@ -1193,9 +1098,51 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
         });
     }
 
-    // Fallback: Astro / Static Website or RSS/Atom feed (e.g. `https://fa.seyalcraft.net`).
-    let astro = probe_http_astro_site(&client, &url, &content_type, &bytes).await?;
-    Ok(ResolvedSource::HttpAstroSite(astro))
+    // Level 2 Discovery: If an HTML page advertises `<link rel="alternate" type="application/oru+json" href="...">`,
+    // follow it directly so Oru-compatible Astro sites deliver their authentic native `.oru` edition!
+    if content_type.contains("text/html") || bytes.starts_with(b"<!") || bytes.starts_with(b"<html") {
+        let html = String::from_utf8_lossy(&bytes);
+        if let Some(native_feed_url) = discover_native_oru_feed_url(&html, &url) {
+            if let Ok(feed_resp) = client.get(&native_feed_url).send().await {
+                if feed_resp.status().is_success() {
+                    if let Ok(feed_bytes) = feed_resp.bytes().await {
+                        if let Ok(feed) = serde_json::from_slice::<OruFeed>(&feed_bytes) {
+                            if feed.validate().is_ok() {
+                                if let Some(item) = feed.items.first() {
+                                    let author = feed
+                                        .authors
+                                        .first()
+                                        .map(|a| a.name.clone())
+                                        .unwrap_or_default();
+                                    return Ok(ResolvedSource::HttpFeed {
+                                        download_url: normalize_public_download_url(&item.download_url),
+                                        sync_manifest_url: item
+                                            .sync_manifest_url
+                                            .as_deref()
+                                            .map(normalize_public_download_url),
+                                        sync_manifest_sha256: item.sync_manifest_sha256.clone(),
+                                        book_id: item.id.clone(),
+                                        title: item.title.clone(),
+                                        author,
+                                        description: feed.description.clone().unwrap_or_default(),
+                                        edition: item.edition.clone(),
+                                        sha256: item.sha256.clone(),
+                                        size_bytes: item.size_bytes,
+                                        changelog: item.changelog.clone(),
+                                        published_at: item.published_at.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Level 1 Fallback: Read-Only RSS 2.0 / Atom Reader for standard websites & feeds.
+    let rss = probe_http_rss_site(&client, &url, &content_type, &bytes).await?;
+    Ok(ResolvedSource::HttpRssSite(rss))
 }
 
 fn resolve_local_source(path: &Path) -> Result<ResolvedSource> {
@@ -1229,14 +1176,8 @@ fn resolve_local_source(path: &Path) -> Result<ResolvedSource> {
         if let Some(first) = candidates.into_iter().next() {
             return resolve_local_oru(&first);
         }
-        // Fallback: Local Astro project folder (`astro.config.*` / `varen.config.json` + `src/content/`).
-        if is_local_astro_project(path) {
-            return Ok(ResolvedSource::LocalAstroProject(probe_local_astro_project(
-                path,
-            )?));
-        }
         return Err(StudioError::Publish(format!(
-            "No oru-feed.json, oru-sync.json, .oru archive, or Astro project found in {}",
+            "No oru-feed.json, oru-sync.json, or .oru archive found in {}",
             path.display()
         )));
     }

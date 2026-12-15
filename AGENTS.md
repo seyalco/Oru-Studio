@@ -26,6 +26,13 @@ Before changing workspace layout, base template structure, media handling, or bu
 4. **Permissive Apache-2.0 Licensing:**
    - Keep all code, templates, and linked dependencies strictly compatible with **Apache-2.0** (no linked GPL/AGPL crates) so anyone can fork Oru Studio to build specialized themes or commercial studios without friction.
 
+5. **Strict Read-Only Boundary for External Websites (Never a Generic Astro CMS):**
+   - **Oru Studio is NOT a generic CMS or admin panel for arbitrary external Astro themes.** Every Astro site template (such as `Varen-Astrocore`, Starlight, or custom blogs) has its own content schemas, media pipelines (e.g., R2/S3), and deployment flows; managing and publishing those sites belongs strictly to their own dedicated admin panels (such as **[Varen Astroid](https://github.com/seyalco/Varen-Astroid)**).
+   - For external websites, Oru Studio acts **strictly as an offline Read-Only Reader** following the two-level contract in **[docs/oru-compatible-sites.md](docs/oru-compatible-sites.md)**:
+     1. **Level 2 (Preferred — Native Oru-Compatible Site):** Auto-discover `<link rel="alternate" type="application/oru+json" href="...">` in the site's HTML `<head>` and subscribe directly to its native `oru-feed.json`, preserving 100% of the site's authentic theme and components.
+     2. **Level 1 (Fallback — Standard RSS / Atom Reader):** Auto-discover RSS 2.0 / Atom feeds (`/rss.xml`, `/threads.xml`, `/feed.xml`, `/atom.xml`, or `<link rel="alternate">`) and compile a clean, read-only offline `.oru` edition.
+   - If a user wants to draft raw thoughts offline on mobile/desktop before publishing to an external site, they write them inside their own personal Oru Studio notebook and let their site's dedicated tool or agent transform and publish them separately. Do **not** add arbitrary external-site post editors, frontmatter writers, or cloud deployment panels to Oru Studio.
+
 ## Specialized Workspace Skills
 
 Activate the matching skill in `skills/` (auto-discovered via `.agents/skills.json`) when working on its domain:

@@ -1,17 +1,18 @@
-//! Astro Static Website & Local Astro Project ingestion + lightweight Admin Content Manager.
+//! Read-Only Web & RSS/Atom Reader ingestion + Native Oru Feed Auto-Discovery.
 //!
-//! Allows Oru Studio to:
-//! 1. Subscribe to **any live Astro / static website** (e.g. `https://fa.seyalcraft.net`,
-//!    `https://en.seyalcraft.net`, or any RSS 2.0 / Atom XML feed), auto-discovering site
-//!    metadata, RTL/LTR direction, `/rss.xml`, `/threads.xml`, `/feed.xml`, `/atom.xml`,
-//!    fetching clean article bodies, and compiling an offline-readable `.oru` archive.
-//! 2. Subscribe directly to a **local Astro project directory** (e.g. `seyalcraft-fa` /
-//!    `seyalcraft-en` with `astro.config.*` and `src/content/`), compiling `.md`/`.mdx` posts
-//!    and threads into an offline `.oru` archive in milliseconds.
-//! 3. Provide a **built-in lightweight Admin Content Manager** for linked local Astro projects:
-//!    list posts/threads/drafts, create new posts or threads with schema-accurate YAML
-//!    frontmatter (`pubDatetime` / `pubDate`, `createdAt`, `tags`, `category`, `draft`),
-//!    edit existing items atomically, and refresh the compiled `.oru` archive on demand.
+//! Oru Studio strictly follows a two-level read-only contract for external websites
+//! (see `docs/oru-compatible-sites.md`):
+//!
+//! - **Level 2 (Native Oru-Compatible Astro Site — Preferred):** If an HTML page advertises
+//!   `<link rel="alternate" type="application/oru+json" href="...">`, Oru Studio follows that
+//!   link directly to the site's native `oru-feed.json` so the reader receives the website's
+//!   exact compiled `.oru` archive (preserving 100% of its authentic theme, fonts, and layout).
+//! - **Level 1 (Standard RSS 2.0 / Atom Fallback — Read-Only Reader):** For any static site
+//!   or blog exposing `/rss.xml`, `/threads.xml`, `/feed.xml`, `/atom.xml`, or `<link rel="alternate">`
+//!   RSS/Atom feeds, Oru Studio compiles a clean, offline-readable `.oru` reader edition.
+//!
+//! By design, Oru Studio never acts as a generic CMS or admin panel for external Astro themes;
+//! site authoring and deployment belong to dedicated site tools (such as Varen Astroid).
 
 use crate::renderer::render_instant_dist;
 use crate::workspace::{
@@ -23,16 +24,12 @@ use oru_format::{sha256_hex, Author, LocaleEntry, Permissions, ReadingMode, TocE
 use oru_maker_core::{pack_dist_directory, ManifestOverride, PackOptions};
 use regex::Regex;
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
 const MAX_FETCH_POST_PAGES: usize = 60;
-const ALLOWED_COLLECTIONS: &[&str] = &["posts", "blog", "articles", "threads", "notes", "docs"];
-
-// ── PUBLIC DATA TYPES ────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredFeed {
@@ -44,103 +41,17 @@ pub struct DiscoveredFeed {
 }
 
 #[derive(Debug, Clone)]
-pub struct AstroHttpProbe {
+pub struct RssSiteProbe {
     pub site_url: String,
     pub title: String,
     pub author: String,
     pub description: String,
     pub lang: String,
-    #[allow(dead_code)]
-    pub dir: String,
     pub feeds: Vec<DiscoveredFeed>,
     pub item_count: usize,
     pub latest_published: Option<String>,
     pub edition: String,
     pub signature: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct AstroLocalProbe {
-    pub project_dir: PathBuf,
-    pub site_url: Option<String>,
-    pub title: String,
-    pub author: String,
-    pub description: String,
-    pub lang: String,
-    #[allow(dead_code)]
-    pub dir: String,
-    pub media_origin: Option<String>,
-    pub item_count: usize,
-    pub latest_published: Option<String>,
-    pub edition: String,
-    pub signature: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AstroContentItemSummary {
-    pub path: String,
-    pub collection: String,
-    pub slug: String,
-    pub title: String,
-    pub description: String,
-    pub category: String,
-    pub tags: Vec<String>,
-    pub draft: bool,
-    pub date: String,
-    pub thread_id: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AstroContentItemDetail {
-    pub summary: AstroContentItemSummary,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AstroProjectOverview {
-    pub project_path: String,
-    pub title: String,
-    pub site_url: Option<String>,
-    pub lang: String,
-    pub dir: String,
-    pub collections: Vec<String>,
-    pub categories: Vec<String>,
-    pub items: Vec<AstroContentItemSummary>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SaveAstroContentRequest {
-    /// Existing relative path (`src/content/...`) when editing, or `None` when creating.
-    #[serde(default)]
-    pub path: Option<String>,
-    /// Target collection: `"posts"`, `"threads"`, `"blog"`, etc.
-    #[serde(default = "default_posts_collection")]
-    pub collection: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub slug: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub draft: bool,
-    #[serde(default)]
-    pub date: Option<String>,
-    pub body: String,
-    #[serde(default = "default_true")]
-    pub refresh_oru: bool,
-}
-
-fn default_posts_collection() -> String {
-    "posts".to_string()
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone)]
@@ -162,328 +73,42 @@ struct ParsedFeed {
     items: Vec<FeedItem>,
 }
 
-// ── LOCAL ASTRO PROJECT DETECTION & PROBING ──────────────────────────────────
-
-pub fn is_local_astro_project(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-    let has_content = dir.join("src").join("content").is_dir();
-    let has_astro_cfg = ["astro.config.mjs", "astro.config.ts", "astro.config.js", "astro.config.cjs"]
-        .iter()
-        .any(|f| dir.join(f).is_file());
-    let has_varen_cfg = dir.join("varen.config.json").is_file();
-    has_content && (has_astro_cfg || has_varen_cfg)
-}
-
-#[derive(Debug, Clone, Default)]
-struct LocalAstroMeta {
-    title: String,
-    author: String,
-    description: String,
-    lang: String,
-    dir: String,
-    site_url: Option<String>,
-    media_origin: Option<String>,
-}
-
-fn read_local_astro_meta(dir: &Path) -> LocalAstroMeta {
-    let mut meta = LocalAstroMeta {
-        title: dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Astro Site")
-            .to_string(),
-        author: String::new(),
-        description: String::new(),
-        lang: "en".to_string(),
-        dir: "ltr".to_string(),
-        site_url: None,
-        media_origin: None,
-    };
-
-    // Prefer `varen.config.json` when present (exact metadata for seyalcraft-fa / seyalcraft-en / Varen-Astrocore).
-    let varen_json = dir.join("varen.config.json");
-    if let Ok(raw) = std::fs::read_to_string(&varen_json) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(s) = v.get("siteTitle").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.title = s.trim().to_string();
-            }
-            if let Some(s) = v.get("siteAuthor").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.author = s.trim().to_string();
-            }
-            if let Some(s) = v.get("siteDescription").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.description = s.trim().to_string();
-            }
-            if let Some(s) = v.get("siteLanguage").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.lang = s.trim().to_string();
-            }
-            if let Some(s) = v.get("siteDirection").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.dir = s.trim().to_ascii_lowercase();
-            } else if is_rtl_lang(&meta.lang) {
-                meta.dir = "rtl".to_string();
-            }
-            if let Some(s) = v.get("siteUrl").and_then(|x| x.as_str()).filter(|s| s.starts_with("http")) {
-                meta.site_url = Some(s.trim().to_string());
-            }
-            if let Some(s) = v
-                .get("eventsPublicBaseUrl")
-                .and_then(|x| x.as_str())
-                .and_then(extract_origin)
-            {
-                meta.media_origin = Some(s);
-            }
-        }
-    } else if let Ok(raw) = std::fs::read_to_string(dir.join("package.json")) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(s) = v.get("name").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.title = s.trim().to_string();
-            }
-            if let Some(s) = v.get("description").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
-                meta.description = s.trim().to_string();
-            }
-        }
-    }
-
-    meta
-}
-
-pub fn probe_local_astro_project(dir: &Path) -> Result<AstroLocalProbe> {
-    if !is_local_astro_project(dir) {
-        return Err(StudioError::Publish(format!(
-            "Directory '{}' is not an Astro project (expected astro.config.* or varen.config.json with src/content/)",
-            dir.display()
-        )));
-    }
-    let meta = read_local_astro_meta(dir);
-    let items = scan_local_astro_items(dir, false)?;
-    let mut sig_buf = String::new();
-    sig_buf.push_str(&meta.title);
-    sig_buf.push('|');
-    sig_buf.push_str(&meta.description);
-    sig_buf.push('\n');
-
-    let mut latest: Option<String> = None;
-    for (summary, body) in &items {
-        sig_buf.push_str(&summary.path);
-        sig_buf.push('|');
-        sig_buf.push_str(&summary.title);
-        sig_buf.push('|');
-        sig_buf.push_str(&summary.date);
-        sig_buf.push('|');
-        sig_buf.push_str(&sha256_hex(body.as_bytes()));
-        sig_buf.push('\n');
-        if !summary.date.is_empty()
-            && latest
-                .as_deref()
-                .map(|cur| summary.date.as_str() > cur)
-                .unwrap_or(true)
-        {
-            latest = Some(summary.date.clone());
-        }
-    }
-
-    let signature = sha256_hex(sig_buf.as_bytes());
-    let edition = format_site_edition(latest.as_deref(), items.len(), &signature);
-    Ok(AstroLocalProbe {
-        project_dir: dir.to_path_buf(),
-        site_url: meta.site_url,
-        title: meta.title,
-        author: meta.author,
-        description: meta.description,
-        lang: meta.lang,
-        dir: meta.dir,
-        media_origin: meta.media_origin,
-        item_count: items.len(),
-        latest_published: latest,
-        edition,
-        signature,
-    })
-}
-
-/// Compiles a local Astro project's published content into a read-only `.oru` archive at `dest_path`.
-pub fn build_local_astro_project_oru(probe: &AstroLocalProbe, dest_path: &Path) -> Result<usize> {
-    let items = scan_local_astro_items(&probe.project_dir, false)?;
-    let mut entries = Vec::new();
-    let mut thread_messages = Vec::new();
-    let mut folders = BTreeSet::new();
-    let mut allowed_origins = BTreeSet::new();
-
-    if let Some(ref origin) = probe.site_url.as_deref().and_then(extract_origin) {
-        allowed_origins.insert(origin.clone());
-    }
-    if let Some(ref media_origin) = probe.media_origin {
-        allowed_origins.insert(media_origin.clone());
-    }
-
-    let mut post_count = 0usize;
-    let mut thread_count = 0usize;
-
-    for (summary, body) in &items {
-        collect_origins_from_text(body, &mut allowed_origins);
-        if summary.collection == "threads" {
-            thread_count += 1;
-            let mut msg_body = body.trim().to_string();
-            if !summary.tags.is_empty() {
-                let tag_line = summary
-                    .tags
-                    .iter()
-                    .map(|t| format!("#{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !msg_body.is_empty() {
-                    msg_body.push_str("\n\n");
-                }
-                msg_body.push_str(&tag_line);
-            }
-            let ts = normalize_iso_or_now(&summary.date);
-            thread_messages.push(EntryMessage {
-                id: format!("thr-{}", summary.slug),
-                kind: "text".to_string(),
-                body: msg_body,
-                media_url: None,
-                media_name: None,
-                pinned: false,
-                starred: false,
-                reply_to: None,
-                audio_duration_ms: None,
-                attachments: Vec::new(),
-                created_at: ts.clone(),
-                updated_at: ts,
-                scheduled_for: None,
-            });
+/// Level 2 Discovery: inspects an HTML page for `<link rel="alternate" type="application/oru+json" href="...">`
+/// (or `application/vnd.oru.feed+json`) so Oru-compatible Astro sites can serve their authentic native `.oru` feed.
+pub fn discover_native_oru_feed_url(html: &str, base_url: &str) -> Option<String> {
+    static LINK_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let link_re = LINK_TAG_RE.get_or_init(|| Regex::new(r"(?is)<link\b([^>]+)>").unwrap());
+    for cap in link_re.captures_iter(html) {
+        let Some(attrs) = cap.get(1).map(|m| m.as_str()) else {
             continue;
-        }
-
-        post_count += 1;
-        let folder = if !summary.category.trim().is_empty() {
-            summary.category.trim().to_string()
-        } else {
-            "Posts".to_string()
         };
-        folders.insert(folder.clone());
-
-        let ts = normalize_iso_or_now(&summary.date);
-        let mut full_md = String::new();
-        if !summary.description.trim().is_empty() {
-            full_md.push_str(&format!("> {}\n\n", summary.description.trim()));
+        let rel = extract_attr(attrs, "rel")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let typ = extract_attr(attrs, "type")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if rel.contains("alternate")
+            && (typ.contains("application/oru+json") || typ.contains("application/vnd.oru.feed+json"))
+        {
+            if let Some(href) = extract_attr(attrs, "href") {
+                let resolved = resolve_url(base_url, &href);
+                if resolved.starts_with("http://") || resolved.starts_with("https://") {
+                    return Some(resolved);
+                }
+            }
         }
-        full_md.push_str(body.trim());
-        if let Some(ref site_url) = probe.site_url {
-            let clean_site = site_url.trim_end_matches('/');
-            let live_link = format!("{clean_site}/{}/{}/", summary.collection, summary.slug);
-            full_md.push_str(&format!("\n\n---\n🔗 [Open on live site]({live_link})"));
-        }
-
-        let slug = unique_topic_slug(&summary.collection, &summary.slug, entries.len());
-        entries.push(EntryDoc {
-            slug,
-            title: if summary.title.is_empty() {
-                summary.slug.clone()
-            } else {
-                summary.title.clone()
-            },
-            locale: probe.lang.clone(),
-            pinned: false,
-            icon: "📝".to_string(),
-            folder: Some(folder),
-            parent_slug: None,
-            color: None,
-            archived: false,
-            order: None,
-            tags: summary.tags.clone(),
-            messages: vec![EntryMessage {
-                id: format!("post-{}", summary.slug),
-                kind: "text".to_string(),
-                body: full_md,
-                media_url: None,
-                media_name: None,
-                pinned: false,
-                starred: false,
-                reply_to: None,
-                audio_duration_ms: None,
-                attachments: Vec::new(),
-                created_at: ts.clone(),
-                updated_at: ts.clone(),
-                scheduled_for: None,
-            }],
-            created_at: ts.clone(),
-            updated_at: ts,
-        });
     }
-
-    // Sort posts newest-first by updated_at
-    entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-
-    // Add chronological Threads stream topic if threads exist.
-    if !thread_messages.is_empty() {
-        thread_messages.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        let last_ts = thread_messages
-            .last()
-            .map(|m| m.created_at.clone())
-            .unwrap_or_else(now_rfc3339);
-        folders.insert("Threads".to_string());
-        entries.insert(
-            0,
-            EntryDoc {
-                slug: "threads".to_string(),
-                title: if probe.lang.starts_with("fa") {
-                    "رشته‌ها".to_string()
-                } else {
-                    "Threads".to_string()
-                },
-                locale: probe.lang.clone(),
-                pinned: true,
-                icon: "🧵".to_string(),
-                folder: Some("Threads".to_string()),
-                parent_slug: None,
-                color: None,
-                archived: false,
-                order: Some(1),
-                tags: vec!["threads".to_string()],
-                messages: thread_messages,
-                created_at: last_ts.clone(),
-                updated_at: last_ts,
-            },
-        );
-    }
-
-    // Add pinned Overview topic at the very top.
-    entries.insert(
-        0,
-        build_overview_entry(
-            &probe.title,
-            &probe.description,
-            probe.site_url.as_deref(),
-            &probe.lang,
-            post_count,
-            thread_count,
-            probe.latest_published.as_deref(),
-        ),
-    );
-
-    compile_entries_to_oru(
-        &probe.title,
-        &probe.author,
-        &probe.description,
-        &probe.lang,
-        &probe.edition,
-        folders.into_iter().collect(),
-        allowed_origins.into_iter().collect(),
-        entries,
-        dest_path,
-    )
+    None
 }
 
-// ── LIVE HTTP ASTRO STATIC WEBSITE PROBING & INGESTION ───────────────────────
-
-/// Probes an HTTP(S) URL as a static Astro / RSS / Atom website.
-pub async fn probe_http_astro_site(
+/// Level 1 Discovery: probes an HTTP(S) URL as an RSS 2.0 / Atom feed or a static website with RSS/Atom feeds.
+pub async fn probe_http_rss_site(
     client: &Client,
     url: &str,
     content_type: &str,
     initial_bytes: &[u8],
-) -> Result<AstroHttpProbe> {
+) -> Result<RssSiteProbe> {
     let body_text = String::from_utf8_lossy(initial_bytes).to_string();
     let trimmed = body_text.trim_start();
     let looks_xml = content_type.contains("xml")
@@ -499,12 +124,11 @@ pub async fn probe_http_astro_site(
     let mut author = String::new();
     let mut description = String::new();
     let mut lang = String::new();
-    let mut dir = String::new();
 
     if looks_xml {
         let parsed = parse_rss_or_atom_xml(&body_text).ok_or_else(|| {
             StudioError::Publish(format!(
-                "URL '{url}' returned XML, but it is not a valid RSS or Atom feed"
+                "URL '{url}' returned XML, but it is not a valid RSS 2.0 or Atom feed"
             ))
         })?;
         title = parsed.title;
@@ -525,17 +149,18 @@ pub async fn probe_http_astro_site(
             kind: kind.to_string(),
             xml: body_text,
         });
-    } else if content_type.contains("text/html") || trimmed.to_ascii_lowercase().contains("<html") || trimmed.starts_with("<!doctype") {
+    } else if content_type.contains("text/html")
+        || trimmed.to_ascii_lowercase().contains("<html")
+        || trimmed.to_ascii_lowercase().starts_with("<!doctype")
+    {
         let html_meta = extract_html_site_meta(&body_text, url);
         title = html_meta.title;
         description = html_meta.description;
         lang = html_meta.lang;
-        dir = html_meta.dir;
         if let Some(origin) = extract_origin(url) {
             site_url = format!("{origin}/");
         }
 
-        // Collect candidate feed URLs: HTML `<link rel="alternate">` first, then standard Astro / Varen paths.
         let mut candidate_urls: Vec<(String, String)> = Vec::new();
         let mut seen = HashSet::new();
         for link_url in html_meta.feed_links {
@@ -564,7 +189,6 @@ pub async fn probe_http_astro_site(
 
         let mut seen_xml_hashes = HashSet::new();
         for (feed_url, kind) in candidate_urls {
-            // Skip redundant fallback feeds if we already found a posts feed and this is a generic `/feed.xml` or `/atom.xml`.
             if kind == "feed" && feeds.iter().any(|f| f.kind == "posts") {
                 continue;
             }
@@ -590,11 +214,10 @@ pub async fn probe_http_astro_site(
 
     if feeds.is_empty() {
         return Err(StudioError::Publish(format!(
-            "URL '{url}' is not a valid Oru feed, .oru archive, or Astro/RSS website (no RSS/Atom feed found at /rss.xml, /feed.xml, or <link rel=\"alternate\">)"
+            "URL '{url}' is neither a valid Oru feed (.oru / oru-feed.json) nor a website exposing an RSS/Atom feed"
         )));
     }
 
-    // Aggregate items across discovered feeds to build metadata + deterministic signature.
     let mut sig_buf = String::new();
     let mut item_count = 0usize;
     let mut latest: Option<String> = None;
@@ -651,13 +274,6 @@ pub async fn probe_http_astro_site(
             "en".to_string()
         };
     }
-    if dir.is_empty() {
-        dir = if is_rtl_lang(&lang) {
-            "rtl".to_string()
-        } else {
-            "ltr".to_string()
-        };
-    }
     if title.is_empty() {
         title = site_url
             .trim_start_matches("https://")
@@ -669,13 +285,12 @@ pub async fn probe_http_astro_site(
     let signature = sha256_hex(sig_buf.as_bytes());
     let edition = format_site_edition(latest.as_deref(), item_count, &signature);
 
-    Ok(AstroHttpProbe {
+    Ok(RssSiteProbe {
         site_url,
         title,
         author,
         description,
         lang,
-        dir,
         feeds,
         item_count,
         latest_published: latest,
@@ -684,10 +299,10 @@ pub async fn probe_http_astro_site(
     })
 }
 
-/// Downloads article pages when needed and compiles a live Astro/RSS website into a `.oru` archive.
-pub async fn build_http_astro_site_oru(
+/// Downloads article pages when needed and compiles a read-only offline `.oru` edition for an RSS/Atom site.
+pub async fn build_http_rss_site_oru(
     client: &Client,
-    probe: &AstroHttpProbe,
+    probe: &RssSiteProbe,
     dest_path: &Path,
 ) -> Result<(usize, u64)> {
     let mut post_items: Vec<FeedItem> = Vec::new();
@@ -700,7 +315,9 @@ pub async fn build_http_astro_site_oru(
         };
         for mut item in parsed.items {
             item.link = resolve_url(&probe.site_url, &item.link);
-            if !item.link.is_empty() && !seen_links.insert(format!("{}::{}", feed.kind, item.link)) {
+            if !item.link.is_empty()
+                && !seen_links.insert(format!("{}::{}", feed.kind, item.link))
+            {
                 continue;
             }
             if feed.kind == "threads" {
@@ -716,8 +333,7 @@ pub async fn build_http_astro_site_oru(
         allowed_origins.insert(origin);
     }
 
-    // For posts that don't include full `<content:encoded>` in RSS (like Astro / Varen `rss.xml`),
-    // fetch the rendered static HTML pages concurrently (bounded concurrency = 6) and extract clean article body.
+    // Fetch full static article HTML for summary-only RSS feeds with bounded concurrency.
     let sem = Arc::new(Semaphore::new(6));
     let mut handles = Vec::new();
     let total_downloaded_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -838,7 +454,6 @@ pub async fn build_http_astro_site_oru(
 
     entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
 
-    // Threads stream topic (if `/threads.xml` was discovered)
     if !thread_items.is_empty() {
         let mut thread_msgs = Vec::new();
         for (idx, item) in thread_items.iter().enumerate() {
@@ -990,20 +605,16 @@ fn build_overview_entry(
 
     EntryDoc {
         slug: "overview".to_string(),
-        title: if is_fa {
-            format!("🏠 {title}")
-        } else {
-            format!("🏠 {title}")
-        },
+        title: format!("🏠 {title}"),
         locale: lang.to_string(),
         pinned: true,
-        icon: "🌐".to_string(),
+        icon: "📰".to_string(),
         folder: None,
         parent_slug: None,
         color: None,
         archived: false,
         order: Some(0),
-        tags: vec!["astro".to_string(), "site".to_string()],
+        tags: vec!["rss".to_string(), "reader".to_string()],
         messages: vec![EntryMessage {
             id: "overview-1".to_string(),
             kind: "text".to_string(),
@@ -1044,7 +655,7 @@ fn compile_entries_to_oru(
     dest_path: &Path,
 ) -> Result<usize> {
     let unique = format!(
-        "oru-astro-{}-{}",
+        "oru-rss-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1053,10 +664,10 @@ fn compile_entries_to_oru(
     );
     let temp_root = std::env::temp_dir().join(unique);
     let _guard = TempDirGuard(temp_root.clone());
-    let book_dir = temp_root.join("astro-book");
+    let book_dir = temp_root.join("rss-book");
     std::fs::create_dir_all(book_dir.join("public"))?;
 
-    let slug = slugify_ascii(title, "astro-site");
+    let slug = slugify_ascii(title, "web-feed");
     let default_locale = if lang.trim().is_empty() {
         "en".to_string()
     } else {
@@ -1099,9 +710,9 @@ fn compile_entries_to_oru(
         .collect();
 
     let manifest_override = ManifestOverride {
-        id: Some(format!("astro.{slug}")),
+        id: Some(format!("rss.{slug}")),
         title: Some(title.to_string()),
-        subtitle: Some("Astro Static Website".to_string()),
+        subtitle: Some("RSS / Web Reader Edition".to_string()),
         description: Some(description.to_string()),
         authors: Some(vec![Author {
             name: book_author.clone(),
@@ -1128,9 +739,9 @@ fn compile_entries_to_oru(
     let book = StudioBookDetail {
         meta: StudioBookMeta {
             slug: slug.clone(),
-            id: format!("astro.{slug}"),
+            id: format!("rss.{slug}"),
             title: title.to_string(),
-            subtitle: "Astro Static Website".to_string(),
+            subtitle: "RSS / Web Reader Edition".to_string(),
             description: description.to_string(),
             author: book_author,
             edition: edition.to_string(),
@@ -1152,7 +763,7 @@ fn compile_entries_to_oru(
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp_oru = dest_path.with_extension("oru.astro.tmp");
+    let tmp_oru = dest_path.with_extension("oru.rss.tmp");
     let pack_opts = PackOptions {
         project_dir: book_dir.clone(),
         output_oru: tmp_oru.clone(),
@@ -1169,505 +780,12 @@ fn compile_entries_to_oru(
     Ok(pack.audit.file_count)
 }
 
-// ── LIGHTWEIGHT ASTRO ADMIN CONTENT MANAGER (LOCAL PROJECTS) ─────────────────
-
-pub fn read_astro_project_overview(project_dir: &Path) -> Result<AstroProjectOverview> {
-    if !is_local_astro_project(project_dir) {
-        return Err(StudioError::Publish(format!(
-            "Not a valid Astro project directory: {}",
-            project_dir.display()
-        )));
-    }
-    let meta = read_local_astro_meta(project_dir);
-    let content_dir = project_dir.join("src").join("content");
-    let mut collections = Vec::new();
-    for col in ALLOWED_COLLECTIONS {
-        if content_dir.join(col).is_dir() {
-            collections.push((*col).to_string());
-        }
-    }
-    if collections.is_empty() {
-        collections.push("posts".to_string());
-    }
-
-    let raw_items = scan_local_astro_items(project_dir, true)?;
-    let mut categories = BTreeSet::new();
-    let mut items = Vec::with_capacity(raw_items.len());
-    for (summary, _) in raw_items {
-        if !summary.category.trim().is_empty() {
-            categories.insert(summary.category.trim().to_string());
-        }
-        items.push(summary);
-    }
-
-    Ok(AstroProjectOverview {
-        project_path: project_dir.display().to_string(),
-        title: meta.title,
-        site_url: meta.site_url,
-        lang: meta.lang,
-        dir: meta.dir,
-        collections,
-        categories: categories.into_iter().collect(),
-        items,
-    })
-}
-
-pub fn read_astro_content_item(
-    project_dir: &Path,
-    rel_path: &str,
-) -> Result<AstroContentItemDetail> {
-    let abs = resolve_safe_content_file(project_dir, rel_path)?;
-    let raw = std::fs::read_to_string(&abs)?;
-    let (summary, body) = parse_local_content_file(project_dir, &abs, &raw)?;
-    Ok(AstroContentItemDetail { summary, body })
-}
-
-pub fn save_astro_content_item(
-    project_dir: &Path,
-    req: &SaveAstroContentRequest,
-) -> Result<AstroContentItemSummary> {
-    if !is_local_astro_project(project_dir) {
-        return Err(StudioError::Publish(format!(
-            "Not a valid Astro project directory: {}",
-            project_dir.display()
-        )));
-    }
-    let collection = req.collection.trim().to_ascii_lowercase();
-    if !ALLOWED_COLLECTIONS.contains(&collection.as_str()) {
-        return Err(StudioError::InvalidName(format!(
-            "Unsupported Astro content collection '{collection}'"
-        )));
-    }
-
-    let col_dir = project_dir.join("src").join("content").join(&collection);
-    std::fs::create_dir_all(&col_dir)?;
-
-    let (target_abs, existing_thread_id) = if let Some(ref rel) = req.path {
-        if !rel.trim().is_empty() {
-            let abs = resolve_safe_content_file(project_dir, rel)?;
-            let old_tid = std::fs::read_to_string(&abs)
-                .ok()
-                .and_then(|r| {
-                    let (fm, _) = split_frontmatter(&r);
-                    fm_get_string(fm, "id").and_then(|v| v.parse::<u64>().ok())
-                });
-            (abs, old_tid)
-        } else {
-            create_new_content_target(&col_dir, &collection, req)?
-        }
-    } else {
-        create_new_content_target(&col_dir, &collection, req)?
-    };
-
-    // Detect date key convention (`pubDatetime` vs `pubDate`) from existing collection files.
-    let uses_pub_date = collection != "threads" && detect_uses_pub_date(&col_dir);
-    let iso_date = req
-        .date
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(parse_any_date_to_rfc3339)
-        .unwrap_or_else(now_rfc3339);
-
-    let mut fm = String::from("---\n");
-    if collection == "threads" {
-        let tid = existing_thread_id.unwrap_or_else(|| next_thread_id(&col_dir));
-        fm.push_str(&format!("id: {tid}\n"));
-        fm.push_str(&format!("createdAt: {iso_date}\n"));
-        if req.draft {
-            fm.push_str("draft: true\n");
-        }
-        if !req.tags.is_empty() {
-            fm.push_str("tags:\n");
-            for t in &req.tags {
-                let clean = t.trim();
-                if !clean.is_empty() {
-                    fm.push_str(&format!("  - {}\n", yaml_scalar(clean)));
-                }
-            }
-        }
-    } else {
-        let title = req.title.trim();
-        if title.is_empty() {
-            return Err(StudioError::InvalidName("Post title cannot be empty".into()));
-        }
-        if !req.category.trim().is_empty() {
-            fm.push_str(&format!("category: {}\n", yaml_quoted(req.category.trim())));
-        }
-        fm.push_str(&format!("title: {}\n", yaml_quoted(title)));
-        let desc = if req.description.trim().is_empty() {
-            title
-        } else {
-            req.description.trim()
-        };
-        fm.push_str(&format!("description: {}\n", yaml_quoted(desc)));
-        if uses_pub_date {
-            fm.push_str(&format!("pubDate: {iso_date}\n"));
-        } else {
-            fm.push_str(&format!("pubDatetime: {iso_date}\n"));
-        }
-        if req.draft {
-            fm.push_str("draft: true\n");
-        }
-        if !req.tags.is_empty() {
-            fm.push_str("tags:\n");
-            for t in &req.tags {
-                let clean = t.trim();
-                if !clean.is_empty() {
-                    fm.push_str(&format!("  - {}\n", yaml_scalar(clean)));
-                }
-            }
-        }
-    }
-    fm.push_str("---\n\n");
-    fm.push_str(req.body.trim_end());
-    fm.push('\n');
-
-    // Atomic write inside the collection directory.
-    let tmp = target_abs.with_extension("oru-tmp");
-    std::fs::write(&tmp, &fm)?;
-    std::fs::rename(&tmp, &target_abs)?;
-
-    let (summary, _) = parse_local_content_file(project_dir, &target_abs, &fm)?;
-    Ok(summary)
-}
-
-pub fn delete_astro_content_item(project_dir: &Path, rel_path: &str) -> Result<()> {
-    let abs = resolve_safe_content_file(project_dir, rel_path)?;
-    if !abs.is_file() {
-        return Err(StudioError::EntryNotFound(rel_path.to_string()));
-    }
-    std::fs::remove_file(abs)?;
-    Ok(())
-}
-
-fn create_new_content_target(
-    col_dir: &Path,
-    collection: &str,
-    req: &SaveAstroContentRequest,
-) -> Result<(PathBuf, Option<u64>)> {
-    if collection == "threads" {
-        let tid = next_thread_id(col_dir);
-        return Ok((col_dir.join(format!("{tid}.mdx")), Some(tid)));
-    }
-    let raw_slug = if !req.slug.trim().is_empty() {
-        req.slug.trim().to_string()
-    } else {
-        slugify_unicode(req.title.trim())
-    };
-    if raw_slug.is_empty() {
-        return Err(StudioError::InvalidName(
-            "Could not derive a valid filename slug from the title".into(),
-        ));
-    }
-    let ext = detect_default_extension(col_dir);
-    let mut candidate = col_dir.join(format!("{raw_slug}.{ext}"));
-    let mut suffix = 2usize;
-    while candidate.exists() {
-        candidate = col_dir.join(format!("{raw_slug}-{suffix}.{ext}"));
-        suffix += 1;
-    }
-    Ok((candidate, None))
-}
-
-fn resolve_safe_content_file(project_dir: &Path, rel_path: &str) -> Result<PathBuf> {
-    let norm = rel_path.trim().replace('\\', "/");
-    if norm.is_empty() || norm.contains('\0') {
-        return Err(StudioError::InvalidName("Invalid content path".into()));
-    }
-    let parts: Vec<&str> = norm.split('/').collect();
-    if parts.len() < 4
-        || parts[0] != "src"
-        || parts[1] != "content"
-        || !ALLOWED_COLLECTIONS.contains(&parts[2])
-        || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..")
-    {
-        return Err(StudioError::InvalidName(format!(
-            "Content path must be inside src/content/<collection>/: {rel_path}"
-        )));
-    }
-    let lower = norm.to_ascii_lowercase();
-    if !lower.ends_with(".md") && !lower.ends_with(".mdx") {
-        return Err(StudioError::InvalidName(
-            "Only .md and .mdx content files are editable".into(),
-        ));
-    }
-    let content_root = project_dir.join("src").join("content");
-    let mut abs = project_dir.to_path_buf();
-    for p in parts {
-        abs.push(p);
-    }
-    if abs.is_symlink() {
-        return Err(StudioError::InvalidName("Symlinked content files are rejected".into()));
-    }
-    let canon_root = std::fs::canonicalize(&content_root)?;
-    let canon_parent = std::fs::canonicalize(
-        abs.parent()
-            .ok_or_else(|| StudioError::InvalidName("Invalid parent directory".into()))?,
-    )?;
-    if !canon_parent.starts_with(&canon_root) {
-        return Err(StudioError::InvalidName("Path escapes src/content".into()));
-    }
-    Ok(abs)
-}
-
-fn scan_local_astro_items(
-    project_dir: &Path,
-    include_drafts: bool,
-) -> Result<Vec<(AstroContentItemSummary, String)>> {
-    let content_root = project_dir.join("src").join("content");
-    let mut out = Vec::new();
-    for col in ALLOWED_COLLECTIONS {
-        let dir = content_root.join(col);
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                if !p.is_file() || p.is_symlink() {
-                    return false;
-                }
-                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if name.starts_with('_') {
-                    return false;
-                }
-                let ext = p
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                ext == "md" || ext == "mdx"
-            })
-            .collect();
-        files.sort();
-        for file in files {
-            if let Ok(raw) = std::fs::read_to_string(&file) {
-                if let Ok((summary, body)) = parse_local_content_file(project_dir, &file, &raw) {
-                    if include_drafts || !summary.draft {
-                        out.push((summary, body));
-                    }
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| b.0.date.cmp(&a.0.date).then_with(|| a.0.path.cmp(&b.0.path)));
-    Ok(out)
-}
-
-fn parse_local_content_file(
-    project_dir: &Path,
-    abs: &Path,
-    raw: &str,
-) -> Result<(AstroContentItemSummary, String)> {
-    let rel = abs
-        .strip_prefix(project_dir)
-        .unwrap_or(abs)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let parts: Vec<&str> = rel.split('/').collect();
-    let collection = parts.get(2).copied().unwrap_or("posts").to_string();
-    let slug = abs
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("note")
-        .to_string();
-
-    let (fm, body) = split_frontmatter(raw);
-    let title = fm_get_string(fm, "title").unwrap_or_else(|| {
-        if collection == "threads" {
-            let preview: String = body.trim().chars().take(64).collect();
-            if preview.is_empty() {
-                format!("Thread #{slug}")
-            } else {
-                preview.replace('\n', " ")
-            }
-        } else {
-            slug.clone()
-        }
-    });
-    let description = fm_get_string(fm, "description").unwrap_or_default();
-    let category = fm_get_string(fm, "category").unwrap_or_default();
-    let tags = fm_get_list(fm, "tags");
-    let draft = fm_get_string(fm, "draft")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    let thread_id = fm_get_string(fm, "id").and_then(|v| v.parse::<u64>().ok());
-    let date_raw = fm_get_string(fm, "modDatetime")
-        .or_else(|| fm_get_string(fm, "pubDatetime"))
-        .or_else(|| fm_get_string(fm, "createdAt"))
-        .or_else(|| fm_get_string(fm, "pubDate"))
-        .or_else(|| fm_get_string(fm, "date"))
-        .unwrap_or_default();
-    let date = parse_any_date_to_rfc3339(&date_raw).unwrap_or(date_raw);
-
-    Ok((
-        AstroContentItemSummary {
-            path: rel,
-            collection,
-            slug,
-            title,
-            description,
-            category,
-            tags,
-            draft,
-            date,
-            thread_id,
-        },
-        body.trim().to_string(),
-    ))
-}
-
-fn next_thread_id(col_dir: &Path) -> u64 {
-    let mut max_id = 0u64;
-    if let Ok(rd) = std::fs::read_dir(col_dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                if let Ok(n) = stem.parse::<u64>() {
-                    max_id = max_id.max(n);
-                }
-            }
-        }
-    }
-    max_id + 1
-}
-
-fn detect_default_extension(col_dir: &Path) -> &'static str {
-    let mut mdx = 0usize;
-    let mut md = 0usize;
-    if let Ok(rd) = std::fs::read_dir(col_dir) {
-        for entry in rd.flatten() {
-            let ext = entry
-                .path()
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if ext == "mdx" {
-                mdx += 1;
-            } else if ext == "md" {
-                md += 1;
-            }
-        }
-    }
-    if mdx > md { "mdx" } else { "md" }
-}
-
-fn detect_uses_pub_date(col_dir: &Path) -> bool {
-    if let Ok(rd) = std::fs::read_dir(col_dir) {
-        for entry in rd.flatten().take(10) {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            if let Ok(raw) = std::fs::read_to_string(&p) {
-                let (fm, _) = split_frontmatter(&raw);
-                if fm_get_string(fm, "pubDatetime").is_some() {
-                    return false;
-                }
-                if fm_get_string(fm, "pubDate").is_some() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-// ── FRONTMATTER PARSING HELPERS ──────────────────────────────────────────────
-
-fn split_frontmatter(raw: &str) -> (&str, &str) {
-    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    if let Some(rest) = trimmed.strip_prefix("---\n").or_else(|| trimmed.strip_prefix("---\r\n")) {
-        if let Some(idx) = rest.find("\n---") {
-            let fm = &rest[..idx];
-            let after = &rest[idx + 4..];
-            let body = after
-                .strip_prefix("\r\n")
-                .or_else(|| after.strip_prefix('\n'))
-                .unwrap_or(after);
-            return (fm, body);
-        }
-    }
-    ("", trimmed)
-}
-
-fn fm_get_string(fm: &str, key: &str) -> Option<String> {
-    let prefix = format!("{key}:");
-    for line in fm.lines() {
-        if let Some(val) = line.strip_prefix(&prefix) {
-            let v = val.trim();
-            if v.is_empty() || v == "null" || v == "~" {
-                return None;
-            }
-            if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {
-                if let Ok(parsed) = serde_json::from_str::<String>(v) {
-                    return Some(parsed);
-                }
-                return Some(v[1..v.len() - 1].to_string());
-            }
-            if v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2 {
-                return Some(v[1..v.len() - 1].replace("''", "'"));
-            }
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
-fn fm_get_list(fm: &str, key: &str) -> Vec<String> {
-    let prefix = format!("{key}:");
-    let lines: Vec<&str> = fm.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
-        if let Some(rest) = line.strip_prefix(&prefix) {
-            let trimmed = rest.trim();
-            // Inline YAML array: `tags: [a, b, "c"]`
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                return trimmed[1..trimmed.len() - 1]
-                    .split(',')
-                    .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-            }
-            // Block YAML list: lines starting with `  - `
-            let mut out = Vec::new();
-            for next in lines.iter().skip(i + 1) {
-                let t = next.trim_start();
-                if let Some(item) = t.strip_prefix("- ") {
-                    let clean = item.trim().trim_matches('"').trim_matches('\'').to_string();
-                    if !clean.is_empty() {
-                        out.push(clean);
-                    }
-                } else if !next.trim().is_empty() && !next.starts_with(' ') && !next.starts_with('\t') {
-                    break;
-                }
-            }
-            return out;
-        }
-    }
-    Vec::new()
-}
-
-fn yaml_quoted(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s.replace('"', "\\\"")))
-}
-
-fn yaml_scalar(s: &str) -> String {
-    if s.contains(':') || s.contains('#') || s.contains('"') || s.contains('\'') || s.starts_with('-') {
-        yaml_quoted(s)
-    } else {
-        s.to_string()
-    }
-}
-
 // ── RSS 2.0 / ATOM XML & HTML EXTRACTION HELPERS ─────────────────────────────
 
 struct HtmlSiteMeta {
     title: String,
     description: String,
     lang: String,
-    dir: String,
     feed_links: Vec<String>,
 }
 
@@ -1689,14 +807,9 @@ fn extract_html_site_meta(html: &str, base_url: &str) -> HtmlSiteMeta {
         .unwrap_or_default();
 
     let mut lang = String::new();
-    let mut dir = String::new();
     if let Some(attrs) = html_tag_re.captures(html).and_then(|c| c.get(1)) {
-        let a = attrs.as_str();
-        if let Some(v) = extract_attr(a, "lang") {
+        if let Some(v) = extract_attr(attrs.as_str(), "lang") {
             lang = v;
-        }
-        if let Some(v) = extract_attr(a, "dir") {
-            dir = v.to_ascii_lowercase();
         }
     }
 
@@ -1744,7 +857,6 @@ fn extract_html_site_meta(html: &str, base_url: &str) -> HtmlSiteMeta {
         title,
         description,
         lang,
-        dir,
         feed_links,
     }
 }
@@ -1763,7 +875,6 @@ fn parse_rss_or_atom_xml(xml: &str) -> Option<ParsedFeed> {
     let entry_re = ENTRY_RE.get_or_init(|| Regex::new(r"(?is)<entry\b[^>]*>(.*?)</entry>").unwrap());
 
     if is_rss {
-        // Channel header sits before the first `<item`.
         let head = xml.split("<item").next().unwrap_or(xml);
         let title = extract_xml_tag(head, "title").unwrap_or_default();
         let description = extract_xml_tag(head, "description").unwrap_or_default();
@@ -1801,7 +912,6 @@ fn parse_rss_or_atom_xml(xml: &str) -> Option<ParsedFeed> {
         });
     }
 
-    // Atom feed
     let head = xml.split("<entry").next().unwrap_or(xml);
     let title = extract_xml_tag(head, "title").unwrap_or_default();
     let description = extract_xml_tag(head, "subtitle").unwrap_or_default();
@@ -1939,7 +1049,6 @@ fn unescape_xml_entities(input: &str) -> String {
     s.replace("&amp;", "&")
 }
 
-/// Extracts clean article Markdown from a rendered Astro static HTML page.
 fn extract_article_markdown_from_html(html: &str, page_url: &str) -> String {
     static ARTICLE_RE: OnceLock<Regex> = OnceLock::new();
     static MAIN_RE: OnceLock<Regex> = OnceLock::new();
@@ -1996,8 +1105,8 @@ fn html_fragment_to_markdown(fragment: &str, base_url: &str) -> String {
     let br_re = BR_RE.get_or_init(|| Regex::new(r"(?is)<br\s*/?>").unwrap());
     let block_end_re = BLOCK_END_RE
         .get_or_init(|| Regex::new(r"(?is)</(p|div|section|figure|figcaption|ul|ol|tr|table)>").unwrap());
-    let strong_re =
-        STRONG_RE.get_or_init(|| Regex::new(r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>").unwrap());
+    let strong_re = STRONG_RE
+        .get_or_init(|| Regex::new(r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>").unwrap());
     let em_re =
         EM_RE.get_or_init(|| Regex::new(r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>").unwrap());
     let code_inline_re =
@@ -2009,7 +1118,6 @@ fn html_fragment_to_markdown(fragment: &str, base_url: &str) -> String {
         s = re.replace_all(&s, "").into_owned();
     }
 
-    // Preserve `<pre>` code blocks before inline tag cleanup.
     s = pre_code
         .replace_all(&s, |caps: &regex::Captures| {
             let inner = strip_html_tags(&caps[1]);
@@ -2209,10 +1317,6 @@ fn parse_any_date_to_rfc3339(raw: &str) -> Option<String> {
     None
 }
 
-fn normalize_iso_or_now(raw: &str) -> String {
-    parse_any_date_to_rfc3339(raw).unwrap_or_else(now_rfc3339)
-}
-
 fn format_site_edition(latest: Option<&str>, count: usize, sig: &str) -> String {
     let date_part = latest
         .and_then(|s| s.get(..10))
@@ -2250,23 +1354,6 @@ fn slugify_ascii(input: &str, fallback: &str) -> String {
     }
 }
 
-fn slugify_unicode(input: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in input.chars() {
-        if ch.is_alphanumeric() {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_matches('-').chars().take(80).collect()
-}
-
 fn slug_from_url_or_title(url: &str, title: &str, idx: usize) -> String {
     if let Some(last) = url
         .split(['?', '#'])
@@ -2292,6 +1379,18 @@ fn unique_topic_slug(prefix: &str, raw: &str, idx: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovers_native_oru_alternate_link_from_html_head() {
+        let html = r#"<!doctype html><html lang="fa"><head>
+        <link rel="alternate" type="application/rss+xml" href="/rss.xml" />
+        <link rel="alternate" type="application/oru+json" href="/oru/oru-feed.json" />
+        </head><body></body></html>"#;
+        assert_eq!(
+            discover_native_oru_feed_url(html, "https://fa.seyalcraft.net/").as_deref(),
+            Some("https://fa.seyalcraft.net/oru/oru-feed.json")
+        );
+    }
 
     #[test]
     fn parses_rss2_and_atom_feeds_with_cdata_and_persian() {
@@ -2332,69 +1431,5 @@ mod tests {
         assert!(md.contains("![عکس](https://fa.seyalcraft.net/assets/pic.webp)"));
         assert!(!md.contains("Menu"));
         assert!(!md.contains("Copyright"));
-    }
-
-    #[test]
-    fn local_astro_project_probe_save_and_oru_compile_work() {
-        let tmp = tempfile::tempdir().unwrap();
-        let proj = tmp.path().join("my-astro");
-        std::fs::create_dir_all(proj.join("src/content/posts")).unwrap();
-        std::fs::create_dir_all(proj.join("src/content/threads")).unwrap();
-        std::fs::write(
-            proj.join("varen.config.json"),
-            r#"{"siteTitle":"سی‌نوشت","siteAuthor":"Seyal","siteLanguage":"fa","siteDirection":"rtl","siteUrl":"https://fa.seyalcraft.net/"}"#,
-        )
-        .unwrap();
-
-        // Save a new post & a new thread using the lightweight Admin Content Manager
-        let saved_post = save_astro_content_item(
-            &proj,
-            &SaveAstroContentRequest {
-                path: None,
-                collection: "posts".into(),
-                title: "اولین نوشته آزمایشی".into(),
-                slug: "first-test-post".into(),
-                description: "توضیح کوتاه".into(),
-                category: "فنی".into(),
-                tags: vec!["آسترو".into(), "اورو".into()],
-                draft: false,
-                date: Some("2026-12-15T12:00:00Z".into()),
-                body: "این متن اصلی نوشته است.".into(),
-                refresh_oru: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(saved_post.path, "src/content/posts/first-test-post.md");
-        assert_eq!(saved_post.category, "فنی");
-
-        let saved_thread = save_astro_content_item(
-            &proj,
-            &SaveAstroContentRequest {
-                path: None,
-                collection: "threads".into(),
-                title: String::new(),
-                slug: String::new(),
-                description: String::new(),
-                category: String::new(),
-                tags: vec!["یادداشت".into()],
-                draft: false,
-                date: Some("2026-12-15T12:10:00Z".into()),
-                body: "سلام از رشته‌ها!".into(),
-                refresh_oru: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(saved_thread.path, "src/content/threads/1.mdx");
-
-        let probe = probe_local_astro_project(&proj).unwrap();
-        assert_eq!(probe.title, "سی‌نوشت");
-        assert_eq!(probe.item_count, 2);
-
-        let oru_out = tmp.path().join("site.oru");
-        let files = build_local_astro_project_oru(&probe, &oru_out).unwrap();
-        assert!(files > 0);
-        let arc = oru_format::OruArchive::open(&oru_out).unwrap();
-        assert_eq!(arc.manifest().title, "سی‌نوشت");
-        assert_eq!(arc.manifest().default_locale, "fa");
     }
 }
