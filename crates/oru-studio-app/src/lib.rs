@@ -1473,6 +1473,10 @@ struct ShareBookQrRequest {
     /// Opt-in `true`: shares an authenticated LAN link that imports editable Astro source.
     #[serde(default)]
     include_source: bool,
+    /// Optional Read-Only transport choice: `"auto"` (default), `"lan"` (instant local Wi-Fi),
+    /// or `"remote"` (configured public internet URL).
+    #[serde(default)]
+    transport: Option<String>,
 }
 
 fn url_encode_query_val(s: &str) -> String {
@@ -1596,30 +1600,59 @@ async fn api_share_book_qr(
         }
     };
 
-    // If a public network subscription URL is configured, share it directly (works over the internet!)
-    if let Some(net_feed) = info.network_feed_url.clone() {
-        let share_url = oru_maker_core::subscribe_deep_link(&net_feed);
-        let qr_svg = sync::qr_svg(&share_url);
+    let has_remote_link = info.network_feed_url.is_some();
+    let requested_transport = req
+        .transport
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "auto".to_string());
+
+    if requested_transport == "remote" && !has_remote_link {
         return (
             StatusCode::OK,
             Json(json!({
-                "ok": true,
+                "ok": false,
                 "title": book.meta.title,
                 "edition": info.published_edition.unwrap_or(book.meta.edition),
                 "mode": "readonly",
-                "transport": "network",
+                "transport": "remote",
+                "has_remote_link": false,
+                "needs_remote_setup": true,
                 "can_include_source": has_astro_source,
                 "same_network_required": false,
-                "share_url": share_url,
-                "raw_url": net_feed,
-                "qr_svg": qr_svg,
-                "notice": "Public network Read-Only subscription link. Recipients can subscribe from anywhere and receive compiled read-only updates."
+                "notice": "No remote public link is configured yet. Open Publish & Sync Settings to add a Public Subscription Base URL for sharing over the internet."
             })),
         )
             .into_response();
     }
 
-    // No public network link configured -> prepare local read-only release + LAN Read-Only Share!
+    // Use the configured public network subscription URL when requested (`"remote"` or `"auto"`).
+    if requested_transport != "lan" {
+        if let Some(net_feed) = info.network_feed_url.clone() {
+            let share_url = oru_maker_core::subscribe_deep_link(&net_feed);
+            let qr_svg = sync::qr_svg(&share_url);
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "title": book.meta.title,
+                    "edition": info.published_edition.unwrap_or(book.meta.edition),
+                    "mode": "readonly",
+                    "transport": "network",
+                    "has_remote_link": true,
+                    "can_include_source": has_astro_source,
+                    "same_network_required": false,
+                    "share_url": share_url,
+                    "raw_url": net_feed,
+                    "qr_svg": qr_svg,
+                    "notice": "Remote public link is active — recipients can subscribe and receive Read-Only updates from anywhere over the internet."
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    // Instant Local Wi-Fi / LAN Read-Only Share -> auto-build compiled `.oru` if needed and start LAN listener!
     if !info.has_release || info.out_feed_path.is_none() {
         let pub_req = PublishRequest {
             mode: "instant".to_string(),
@@ -1671,12 +1704,13 @@ async fn api_share_book_qr(
                 "edition": info.published_edition.unwrap_or(book.meta.edition),
                 "mode": "readonly",
                 "transport": "lan",
+                "has_remote_link": has_remote_link,
                 "can_include_source": has_astro_source,
                 "same_network_required": true,
                 "share_url": share_url,
                 "raw_url": lan_feed,
                 "qr_svg": qr_svg,
-                "notice": "No public link is configured for this book — stay on the same Wi-Fi / LAN network so the other device can subscribe and receive the Read-Only book."
+                "notice": "Local Wi-Fi link is active — keep both devices on the same Wi-Fi network or hotspot to subscribe and receive this Read-Only book."
             })),
         )
             .into_response();
@@ -1690,10 +1724,11 @@ async fn api_share_book_qr(
             "edition": info.published_edition.unwrap_or(book.meta.edition),
             "mode": "readonly",
             "transport": "lan",
+            "has_remote_link": has_remote_link,
             "can_include_source": has_astro_source,
             "same_network_required": true,
             "lan_unavailable": true,
-            "notice": "No public link is configured and no Wi-Fi/LAN IP was detected. Connect both devices to the same Wi-Fi network or hotspot (or set a public URL in Publish settings) to share this book."
+            "notice": "No active Wi-Fi/LAN IP was detected on this device. Connect to a Wi-Fi network or hotspot for instant local sharing, or configure a Remote Link in Publish & Sync Settings."
         })),
     )
         .into_response()
@@ -1771,12 +1806,13 @@ async fn api_share_subscription_qr(
                 "edition": sub.installed_edition.or(sub.available_edition).unwrap_or_default(),
                 "mode": "readonly",
                 "transport": "lan",
+                "has_remote_link": false,
                 "can_include_source": false,
                 "same_network_required": true,
                 "share_url": share_url,
                 "raw_url": lan_feed,
                 "qr_svg": qr_svg,
-                "notice": "No public link is configured for this book — stay on the same Wi-Fi / LAN network to receive this Read-Only book."
+                "notice": "Local Wi-Fi link is active — keep both devices on the same Wi-Fi network or hotspot to receive this Read-Only book."
             })),
         )
             .into_response();
@@ -4907,6 +4943,20 @@ Rendered identically in Studio and compiled .oru!
             .to_ascii_lowercase()
             .contains("same"));
 
+        // 1b. Explicitly requesting `transport: "remote"` before setting a public URL guides to setup.
+        let qr_remote_unconfigured: serde_json::Value = client
+            .post(format!("{author_base}/api/share/book/qr-book/qr"))
+            .json(&json!({ "include_source": false, "transport": "remote" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(qr_remote_unconfigured["ok"], false);
+        assert_eq!(qr_remote_unconfigured["needs_remote_setup"], true);
+        assert_eq!(qr_remote_unconfigured["has_remote_link"], false);
+
         // 2. When a public HTTPS URL IS set -> QR encodes network subscription without LAN requirement!
         let mut meta = load_book(author_ws.path(), "qr-book").unwrap().meta;
         meta.publish.public_base_url = "https://books.example.org/qr-book".to_string();
@@ -4921,6 +4971,20 @@ Rendered identically in Studio and compiled .oru!
             .json()
             .await
             .unwrap();
+        assert_eq!(qr_net["has_remote_link"], true);
+
+        // 2b. Even when a public URL is configured, user can explicitly choose instant Local Wi-Fi (`transport: "lan"`).
+        let qr_lan_explicit: serde_json::Value = client
+            .post(format!("{author_base}/api/share/book/qr-book/qr"))
+            .json(&json!({ "include_source": false, "transport": "lan" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(qr_lan_explicit["transport"], "lan");
+        assert_eq!(qr_lan_explicit["has_remote_link"], true);
         assert_eq!(qr_net["ok"], true);
         assert_eq!(qr_net["mode"], "readonly");
         assert_eq!(qr_net["transport"], "network");

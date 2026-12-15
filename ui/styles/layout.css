@@ -127,6 +127,27 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.sidebar-new-topic-btn {
+  flex: 0 0 auto;
+  inline-size: 2rem;
+  block-size: 2rem;
+  padding: 0;
+  border-radius: 0.58rem;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--fg-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+.sidebar-new-topic-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--accent);
+}
+.sidebar-new-topic-btn:active { transform: translateY(1px); }
 .sidebar-search-row {
   display: flex;
   gap: 0.4rem;

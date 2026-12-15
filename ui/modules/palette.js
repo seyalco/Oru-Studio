@@ -6,6 +6,7 @@ import { getActiveEntry, state, TOPIC_COLORS } from './state.js';
 let callbacks = {};
 let selectedTopicColor = TOPIC_COLORS[0];
 let activeShareTarget = null; // { kind: 'authored', slug, title } | { kind: 'received', id, title }
+let activeShareTransport = 'auto'; // 'auto' | 'lan' | 'remote'
 let qrCamStream = null;
 let qrScanTimer = null;
 
@@ -317,6 +318,41 @@ export function openVaultModal() {
 
 // ── SHARE BOOK VIA QR & SCAN QR / PASTE LINK MODALS ─────────────────────────
 
+async function openRemoteLinkSettingsFromShare() {
+  const target = activeShareTarget;
+  document.getElementById('shareQrModal')?.close();
+  document.getElementById('vaultModal')?.close();
+  if (target?.kind === 'authored' && target.slug && state.book?.meta?.slug !== target.slug) {
+    await callbacks.loadBook?.(target.slug);
+  }
+  callbacks.switchMode?.('publish');
+  setTimeout(() => {
+    const form = document.getElementById('publishConfigForm');
+    const input = document.getElementById('pubBaseUrl');
+    form?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    input?.focus();
+    input?.select?.();
+  }, 80);
+}
+
+function syncShareTransportTabs(resolvedTransport, includeSource, isAuthored) {
+  const sw = document.getElementById('shareQrTransportSwitch');
+  const lanBtn = document.getElementById('shareQrTabLan');
+  const remBtn = document.getElementById('shareQrTabRemote');
+  if (!sw || !lanBtn || !remBtn) return;
+
+  sw.hidden = !isAuthored;
+  const isRemote = !includeSource && (resolvedTransport === 'network' || resolvedTransport === 'remote');
+  lanBtn.classList.toggle('active', !isRemote);
+  lanBtn.setAttribute('aria-selected', String(!isRemote));
+  remBtn.classList.toggle('active', isRemote);
+  remBtn.setAttribute('aria-selected', String(isRemote));
+  remBtn.disabled = includeSource;
+  remBtn.title = includeSource
+    ? 'Editable Astro source sharing is Local Wi-Fi only'
+    : 'Share over the internet via your configured Public Subscription URL';
+}
+
 async function loadShareQrPayload() {
   if (!activeShareTarget) return;
   const stage = document.getElementById('shareQrStage');
@@ -327,18 +363,28 @@ async function loadShareQrPayload() {
   const sub = document.getElementById('shareQrSub');
   const srcWrap = document.getElementById('shareQrSourceWrap');
   const srcChk = document.getElementById('shareQrIncludeSource');
+  const remoteHint = document.getElementById('shareQrRemoteHint');
+
+  const isAuthored = activeShareTarget.kind === 'authored';
+  const includeSource = isAuthored && Boolean(srcChk.checked);
+  if (includeSource) activeShareTransport = 'lan';
+
+  syncShareTransportTabs(activeShareTransport === 'remote' ? 'remote' : 'lan', includeSource, isAuthored);
 
   stage.innerHTML = '<div class="sub">Preparing QR code…</div>';
   notice.hidden = true;
   linkBox.hidden = true;
+  if (remoteHint) remoteHint.hidden = true;
 
   try {
     let data;
-    if (activeShareTarget.kind === 'authored') {
-      const includeSource = Boolean(srcChk.checked);
+    if (isAuthored) {
       data = await api(`/api/share/book/${encodeURIComponent(activeShareTarget.slug)}/qr`, {
         method: 'POST',
-        body: JSON.stringify({ include_source: includeSource }),
+        body: JSON.stringify({
+          include_source: includeSource,
+          transport: activeShareTransport,
+        }),
       });
     } else {
       data = await api(`/api/share/subscription/${encodeURIComponent(activeShareTarget.id)}/qr`, {
@@ -346,17 +392,46 @@ async function loadShareQrPayload() {
       });
     }
 
+    const resolved = data.transport === 'network' || data.transport === 'remote' ? 'remote' : 'lan';
+    activeShareTransport = resolved;
+    syncShareTransportTabs(resolved, includeSource, isAuthored);
+
     const modeBadge = data.mode === 'source'
-      ? '✍️ Editable Astro Source (LAN)'
-      : '🔒 Read-Only Subscription';
+      ? '✍️ Editable Astro Source (Local Wi-Fi)'
+      : resolved === 'remote'
+        ? '🌐 Read-Only Remote Link'
+        : '📡 Read-Only Local Wi-Fi';
     sub.textContent = `${modeBadge}${data.edition ? ` · v${data.edition}` : ''}`;
 
     srcWrap.hidden = !data.can_include_source;
     if (!data.can_include_source) srcChk.checked = false;
 
+    if (data.needs_remote_setup) {
+      notice.hidden = true;
+      stage.innerHTML = `
+        <div class="share-remote-setup">
+          <div style="font-size:1.8rem;">🌐</div>
+          <strong>Remote Link Not Configured Yet</strong>
+          <p>To let others subscribe from anywhere over the internet, set a <strong>Public Subscription Base URL</strong> in <em>Publish &amp; Sync Settings</em> (Cloudflare R2, GitHub Pages, Dropbox, VPS, etc.).</p>
+          <div class="share-remote-setup-actions">
+            <button type="button" class="primary-btn compact-btn" id="shareQrSetupRemoteBtn">⚙ Open Remote Link Settings</button>
+            <button type="button" class="ghost-btn compact-btn" id="shareQrUseLanNowBtn">📡 Use Instant Local Wi-Fi</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('shareQrSetupRemoteBtn')?.addEventListener('click', () => {
+        void openRemoteLinkSettingsFromShare();
+      });
+      document.getElementById('shareQrUseLanNowBtn')?.addEventListener('click', () => {
+        activeShareTransport = 'lan';
+        void loadShareQrPayload();
+      });
+      return;
+    }
+
     if (data.notice) {
       notice.hidden = false;
-      notice.className = `share-qr-notice ${data.same_network_required || data.mode === 'source' ? 'is-warn' : ''}`;
+      notice.className = `share-qr-notice ${data.mode === 'source' || data.lan_unavailable ? 'is-warn' : ''}`;
       notice.textContent = `${data.same_network_required ? '📡 ' : '🌐 '}${data.notice}`;
     }
 
@@ -364,11 +439,19 @@ async function loadShareQrPayload() {
       stage.innerHTML = data.qr_svg;
       linkBox.hidden = false;
       linkLabel.textContent = data.mode === 'source'
-        ? 'Editable Astro Source Link (LAN)'
-        : 'Read-Only Subscription Link';
+        ? 'Editable Astro Source Link (Local Wi-Fi)'
+        : resolved === 'remote'
+          ? 'Remote Public Subscription Link'
+          : 'Local Wi-Fi Subscription Link';
       linkCode.textContent = data.share_url || data.raw_url || '';
+      if (remoteHint) {
+        remoteHint.hidden = !(isAuthored && !includeSource && resolved === 'lan' && !data.has_remote_link);
+      }
     } else {
       stage.innerHTML = `<div class="muted" style="text-align:center;padding:0.8rem;">${escapeHtml(data.notice || 'QR code unavailable right now.')}</div>`;
+      if (remoteHint && isAuthored && !data.has_remote_link) {
+        remoteHint.hidden = false;
+      }
     }
   } catch (err) {
     stage.innerHTML = `<div class="sync-error">${escapeHtml(err.message)}</div>`;
@@ -377,6 +460,7 @@ async function loadShareQrPayload() {
 
 export function openShareQrModal(target) {
   activeShareTarget = target;
+  activeShareTransport = 'auto';
   document.getElementById('shareQrTitle').textContent = `📱 Share "${target.title}"`;
   const srcChk = document.getElementById('shareQrIncludeSource');
   // Strict Read-Only by default! User must explicitly opt-in to share Astro source.
@@ -522,7 +606,22 @@ function initShareAndScanQrModals() {
     document.getElementById('shareQrModal')?.close();
   });
   document.getElementById('shareQrIncludeSource')?.addEventListener('change', () => {
+    const checked = Boolean(document.getElementById('shareQrIncludeSource')?.checked);
+    activeShareTransport = checked ? 'lan' : 'auto';
     loadShareQrPayload();
+  });
+  document.getElementById('shareQrTabLan')?.addEventListener('click', () => {
+    activeShareTransport = 'lan';
+    loadShareQrPayload();
+  });
+  document.getElementById('shareQrTabRemote')?.addEventListener('click', () => {
+    const srcChk = document.getElementById('shareQrIncludeSource');
+    if (srcChk?.checked) return;
+    activeShareTransport = 'remote';
+    loadShareQrPayload();
+  });
+  document.getElementById('shareQrOpenSettingsBtn')?.addEventListener('click', () => {
+    void openRemoteLinkSettingsFromShare();
   });
   document.getElementById('copyShareQrLinkBtn')?.addEventListener('click', () => {
     navigator.clipboard?.writeText(document.getElementById('shareQrLinkCode')?.textContent || '');

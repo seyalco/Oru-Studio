@@ -48,7 +48,11 @@
                   </div>
                   <span id="bookMetaSub" class="sub">Personal Diary &amp; Wiki</span>
                 </div>
-                <button id="newTopicBtn" class="primary-btn compact-btn" type="button" title="New Topic (Ctrl+N)">+ Topic</button>
+                <button id="newTopicBtn" class="sidebar-new-topic-btn" type="button" title="New Topic (Ctrl+N)" aria-label="New Topic">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14"></path>
+                  </svg>
+                </button>
               </div>
 
               <div class="sidebar-search-row">
@@ -683,6 +687,11 @@
           <button id="closeShareQrBtn" class="tiny-btn" type="button">✕</button>
         </div>
 
+        <div id="shareQrTransportSwitch" class="share-transport-switch" role="tablist" aria-label="Share Link Type">
+          <button id="shareQrTabLan" class="share-transport-btn active" type="button" role="tab" data-transport="lan">📡 Local Wi-Fi (Instant)</button>
+          <button id="shareQrTabRemote" class="share-transport-btn" type="button" role="tab" data-transport="remote">🌐 Remote Link (Internet)</button>
+        </div>
+
         <div id="shareQrNotice" class="share-qr-notice" hidden></div>
 
         <div id="shareQrStage" class="share-qr-stage">
@@ -691,7 +700,7 @@
 
         <label id="shareQrSourceWrap" class="check-row share-source-optin" hidden>
           <input id="shareQrIncludeSource" type="checkbox" />
-          <span>Also include editable Astro source (LAN only — unchecked = Read-Only subscription)</span>
+          <span>Also include editable Astro source (Local Wi-Fi only — unchecked = Read-Only subscription)</span>
         </label>
 
         <div id="shareQrLinkBox" class="sub-link-box" hidden>
@@ -700,6 +709,11 @@
             <button id="copyShareQrLinkBtn" class="ghost-btn compact-btn" type="button">📋 Copy Link</button>
           </div>
           <code id="shareQrLinkCode" dir="ltr"></code>
+        </div>
+
+        <div id="shareQrRemoteHint" class="share-remote-hint" hidden>
+          <span class="sub">Want to share over the internet anytime?</span>
+          <button id="shareQrOpenSettingsBtn" class="ghost-btn compact-btn" type="button">⚙ Configure Remote Link</button>
         </div>
       </div>
     </dialog>
