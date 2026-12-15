@@ -24,11 +24,9 @@ import {
 import {
   getActiveEntry,
   isFolderCollapsed,
-  isParentCollapsed,
   SLASH_COMMANDS,
   state,
   toggleFolderCollapsed,
-  toggleParentCollapsed,
 } from './state.js';
 
 let callbacks = {};
@@ -213,6 +211,7 @@ export function renderFolderTabs() {
     btn.textContent = name === 'Pinned' ? '📌 Pinned' : name;
     btn.addEventListener('click', () => {
       state.activeFolder = name;
+      state.sidebarScopeSlug = null;
       renderFolderTabs();
       renderTopicsSidebar();
     });
@@ -233,12 +232,12 @@ function sortTopicList(items) {
 
 function buildTopicCard(e, opts = {}) {
   const {
-    depth = 0,
     childCount = 0,
-    isCollapsed = false,
+    descendantCount = 0,
     parentTitle = null,
-    bookSlug = '',
-    nestedMode = false,
+    canDrill = false,
+    isScopedParent = false,
+    showFolderPill = false,
   } = opts;
 
   const preview = typeof e.last_preview === 'string'
@@ -256,10 +255,13 @@ function buildTopicCard(e, opts = {}) {
   const msgCount = typeof e.message_count === 'number' ? e.message_count : (e.messages?.length || 0);
 
   const card = document.createElement('div');
-  card.className = `topic-card ${state.entrySlug === e.slug ? 'active' : ''} ${depth > 0 ? 'child-topic' : ''}`;
-  if (depth > 0) card.style.setProperty('--depth', String(depth));
+  card.className = `topic-card ${state.entrySlug === e.slug ? 'active' : ''} ${isScopedParent ? 'sidebar-scope-parent' : ''}`;
   const avatarBg = e.color ? `${e.color}26` : 'var(--surface-2)';
   const avatarBorder = e.color ? `${e.color}66` : 'var(--border)';
+
+  const subPillText = descendantCount > childCount
+    ? `↳ ${childCount} (${descendantCount})`
+    : `↳ ${childCount}`;
 
   card.innerHTML = `
     <div class="topic-avatar" style="background:${avatarBg};border-color:${avatarBorder};">${escapeHtml(e.icon || '📓')}</div>
@@ -270,41 +272,37 @@ function buildTopicCard(e, opts = {}) {
       </div>
       <div class="topic-preview" dir="auto">${escapeHtml(preview.replace(/\s+/g, ' ').slice(0, 72))}</div>
       <div class="topic-badges">
-        ${!nestedMode && parentTitle ? `<span class="topic-pill" title="Child of ${escapeHtml(parentTitle)}">↳ ${escapeHtml(parentTitle)}</span>` : ''}
-        ${!nestedMode && e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
-        ${nestedMode && childCount > 0 ? `<span class="topic-pill" title="${childCount} child topic(s)">↳ ${childCount}</span>` : ''}
+        ${isScopedParent ? '<span class="topic-pill">Parent Topic</span>' : ''}
+        ${parentTitle ? `<span class="topic-pill" title="Child of ${escapeHtml(parentTitle)}">↳ ${escapeHtml(parentTitle)}</span>` : ''}
+        ${showFolderPill && e.folder ? `<span class="topic-pill">${escapeHtml(e.folder)}</span>` : ''}
+        ${!isScopedParent && childCount > 0 ? `<span class="topic-pill" title="${childCount} direct sub-topic(s)${descendantCount > childCount ? `, ${descendantCount} total` : ''}">${subPillText}</span>` : ''}
         ${e.archived ? `<span class="topic-pill">Archived</span>` : ''}
         <span class="topic-count">${msgCount}</span>
       </div>
     </div>
     <div class="topic-right-actions">
       <button type="button" class="topic-menu-btn" title="Topic options">⋯</button>
-      ${
-        nestedMode && childCount > 0
-          ? `<button type="button" class="topic-collapse-btn ${isCollapsed ? 'collapsed' : ''}" title="${isCollapsed ? 'Expand child topics' : 'Collapse child topics'}" aria-expanded="${!isCollapsed}"><span class="collapse-chevron">▾</span></button>`
-          : ''
-      }
+      ${canDrill ? '<span class="topic-drill-chevron" aria-hidden="true">›</span>' : ''}
     </div>
   `;
 
-  const collapseBtn = card.querySelector('.topic-collapse-btn');
-  if (collapseBtn) {
-    collapseBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      toggleParentCollapsed(bookSlug, e.slug);
-      renderTopicsSidebar();
-    });
-  }
-
   card.addEventListener('click', (ev) => {
-    if (ev.target.closest('.topic-menu-btn') || ev.target.closest('.topic-collapse-btn')) return;
+    if (ev.target.closest('.topic-menu-btn')) return;
+    if (canDrill) {
+      // Telegram Forum Group UX: clicking a parent topic drills the sidebar into it
+      // (showing the parent + 1 level below) while opening its notes in the chat pane!
+      state.sidebarScopeSlug = e.slug;
+      callbacks.selectEntry(e.slug, { openMobileChat: false });
+      renderTopicsSidebar();
+      return;
+    }
     callbacks.selectEntry(e.slug, { openMobileChat: true });
   });
 
   const openMenu = (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    callbacks.showContextMenu(ev.clientX, ev.clientY, [
+    const menuItems = [
       {
         label: '↳ Add Child Topic',
         onClick: () =>
@@ -314,6 +312,17 @@ function buildTopicCard(e, opts = {}) {
             defaultLocale: e.locale || state.book?.meta?.default_locale || 'en',
           }),
       },
+    ];
+    if (childCount > 0 && state.sidebarScopeSlug !== e.slug) {
+      menuItems.push({
+        label: `📂 Open Sub-topics (${childCount})`,
+        onClick: () => {
+          state.sidebarScopeSlug = e.slug;
+          renderTopicsSidebar();
+        },
+      });
+    }
+    menuItems.push(
       { label: '✎ Edit Topic Settings', onClick: () => callbacks.openTopicModal(e) },
       {
         label: e.pinned ? '📌 Unpin Topic' : '📌 Pin to Top',
@@ -349,11 +358,13 @@ function buildTopicCard(e, opts = {}) {
           if (!ok) return;
           await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/entries/${encodeURIComponent(e.slug)}`, { method: 'DELETE' });
           if (state.entrySlug === e.slug) state.entrySlug = null;
+          if (state.sidebarScopeSlug === e.slug) state.sidebarScopeSlug = e.parent_slug || null;
           await callbacks.reloadCurrentBook();
           showToast('Topic deleted');
         },
-      },
-    ]);
+      }
+    );
+    callbacks.showContextMenu(ev.clientX, ev.clientY, menuItems);
   };
 
   card.querySelector('.topic-menu-btn').addEventListener('click', openMenu);
@@ -369,8 +380,178 @@ export function renderTopicsSidebar() {
   const allEntries = state.book.entries || [];
   const allBySlug = new Map(allEntries.map((e) => [e.slug, e]));
 
-  const baseVisible = allEntries.filter((e) => {
-    if (!state.showArchived && e.archived) return false;
+  // Drop stale scope if the scoped parent was deleted or doesn't exist in this book.
+  if (state.sidebarScopeSlug && !allBySlug.has(state.sidebarScopeSlug)) {
+    state.sidebarScopeSlug = null;
+  }
+
+  // Visible pool respecting Archived toggle (used for parent/child relationships)
+  const visibleAll = allEntries.filter((e) => state.showArchived || !e.archived);
+  const visibleAllBySlug = new Map(visibleAll.map((e) => [e.slug, e]));
+  const allChildrenMap = new Map();
+  for (const e of visibleAll) {
+    if (e.parent_slug && e.parent_slug !== e.slug && visibleAllBySlug.has(e.parent_slug)) {
+      if (!allChildrenMap.has(e.parent_slug)) allChildrenMap.set(e.parent_slug, []);
+      allChildrenMap.get(e.parent_slug).push(e);
+    }
+  }
+
+  const collectDescendants = (parentSlug) => {
+    const out = [];
+    const seen = new Set([parentSlug]);
+    const queue = [...(allChildrenMap.get(parentSlug) || [])];
+    while (queue.length) {
+      const cur = queue.shift();
+      if (seen.has(cur.slug)) continue;
+      seen.add(cur.slug);
+      out.push(cur);
+      for (const nxt of allChildrenMap.get(cur.slug) || []) {
+        if (!seen.has(nxt.slug)) queue.push(nxt);
+      }
+    }
+    return out;
+  };
+
+  const matchesQuery = (e) => {
+    if (!q) return true;
+    return (
+      (e.title || '').toLowerCase().includes(q) ||
+      (e.folder || '').toLowerCase().includes(q) ||
+      (e.tags || []).some((t) => t.toLowerCase().includes(q))
+    );
+  };
+
+  // ── CASE A: SCOPED INSIDE A PARENT TOPIC (TELEGRAM FORUM-GROUP DRILL-DOWN) ──
+  if (state.sidebarScopeSlug) {
+    const parent = allBySlug.get(state.sidebarScopeSlug);
+    list.innerHTML = '';
+    const frag = document.createDocumentFragment();
+
+    // Scoped Parent Header (Back button + Ancestor Breadcrumbs + Parent Topic Card + "+ Sub")
+    const scopeBar = document.createElement('div');
+    scopeBar.className = 'sidebar-scope-bar';
+
+    const navRow = document.createElement('div');
+    navRow.className = 'sidebar-scope-nav';
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'sidebar-scope-back';
+    const upParent = parent.parent_slug ? allBySlug.get(parent.parent_slug) : null;
+    backBtn.textContent = upParent ? `← ${upParent.title}` : '← All Topics';
+    backBtn.addEventListener('click', () => {
+      state.sidebarScopeSlug = upParent ? upParent.slug : null;
+      renderTopicsSidebar();
+    });
+    navRow.appendChild(backBtn);
+
+    const addSubBtn = document.createElement('button');
+    addSubBtn.type = 'button';
+    addSubBtn.className = 'ghost-btn compact-btn';
+    addSubBtn.textContent = '+ Sub';
+    addSubBtn.title = `Create Child Topic inside "${parent.title}"`;
+    addSubBtn.addEventListener('click', () =>
+      callbacks.openTopicModal(null, {
+        defaultParentSlug: parent.slug,
+        defaultFolder: parent.folder || '',
+        defaultLocale: parent.locale || state.book?.meta?.default_locale || 'en',
+      })
+    );
+    navRow.appendChild(addSubBtn);
+    scopeBar.appendChild(navRow);
+
+    // Ancestor breadcrumbs when nested 2+ levels deep
+    const ancestors = [];
+    const ancSeen = new Set([parent.slug]);
+    let curAnc = parent.parent_slug;
+    while (curAnc && allBySlug.has(curAnc) && !ancSeen.has(curAnc)) {
+      ancSeen.add(curAnc);
+      const node = allBySlug.get(curAnc);
+      ancestors.unshift(node);
+      curAnc = node.parent_slug;
+    }
+    if (ancestors.length) {
+      const crumbs = document.createElement('div');
+      crumbs.className = 'sidebar-scope-crumbs';
+      const rootBtn = document.createElement('button');
+      rootBtn.type = 'button';
+      rootBtn.textContent = 'All';
+      rootBtn.addEventListener('click', () => {
+        state.sidebarScopeSlug = null;
+        renderTopicsSidebar();
+      });
+      crumbs.appendChild(rootBtn);
+      for (const anc of ancestors) {
+        const sep = document.createElement('span');
+        sep.textContent = '›';
+        crumbs.appendChild(sep);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = anc.title;
+        b.addEventListener('click', () => {
+          state.sidebarScopeSlug = anc.slug;
+          renderTopicsSidebar();
+        });
+        crumbs.appendChild(b);
+      }
+      scopeBar.appendChild(crumbs);
+    }
+
+    // Parent topic card itself (clickable to read/write in the parent topic!)
+    scopeBar.appendChild(
+      buildTopicCard(parent, {
+        isScopedParent: true,
+        canDrill: false,
+      })
+    );
+    frag.appendChild(scopeBar);
+
+    const directChildren = allChildrenMap.get(parent.slug) || [];
+    const allDescendants = collectDescendants(parent.slug);
+    const showAllFlat = state.topicHierarchy === 'flat' || Boolean(q);
+    const items = sortTopicList((showAllFlat ? allDescendants : directChildren).filter(matchesQuery));
+
+    const secLabel = document.createElement('div');
+    secLabel.className = 'scope-section-label';
+    secLabel.innerHTML = showAllFlat
+      ? `<span>${q ? 'Matching Sub-topics' : 'All Sub-topics (Flat)'}</span><span>${items.length}</span>`
+      : `<span>Sub-topics (1 level)</span><span>${items.length}${allDescendants.length > directChildren.length ? ` · ${allDescendants.length} total` : ''}</span>`;
+    frag.appendChild(secLabel);
+
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.style.cssText = 'padding:1rem 0.6rem;text-align:center;font-size:0.8rem;';
+      empty.innerHTML = q
+        ? 'No matching sub-topics inside this parent.'
+        : 'No sub-topics here yet. Click <strong>+ Sub</strong> above to create one.';
+      frag.appendChild(empty);
+    } else {
+      for (const child of items) {
+        const grandChildren = allChildrenMap.get(child.slug) || [];
+        const grandDescendants = grandChildren.length ? collectDescendants(child.slug).length : 0;
+        const directParentTitle =
+          showAllFlat && child.parent_slug && child.parent_slug !== parent.slug
+            ? allBySlug.get(child.parent_slug)?.title || null
+            : null;
+        frag.appendChild(
+          buildTopicCard(child, {
+            childCount: grandChildren.length,
+            descendantCount: grandDescendants,
+            parentTitle: directParentTitle,
+            canDrill: !showAllFlat && grandChildren.length > 0,
+            showFolderPill: false,
+          })
+        );
+      }
+    }
+
+    list.appendChild(frag);
+    return;
+  }
+
+  // ── CASE B: ROOT LEVEL (ALL TOPICS OR SELECTED FOLDER TAB) ──────────────────
+  const baseVisible = visibleAll.filter((e) => {
     if (state.activeFolder === 'Pinned' && !e.pinned) return false;
     if (
       state.activeFolder !== 'All' &&
@@ -382,17 +563,8 @@ export function renderTopicsSidebar() {
     return true;
   });
 
-  const matchesQuery = (e) => {
-    if (!q) return true;
-    return (
-      (e.title || '').toLowerCase().includes(q) ||
-      (e.folder || '').toLowerCase().includes(q) ||
-      (e.tags || []).some((t) => t.toLowerCase().includes(q))
-    );
-  };
-
-  // In Flat mode: un-nest every topic & child topic and sort purely by Recent Activity or A→Z!
-  if (state.topicHierarchy === 'flat') {
+  // Flat mode OR active search query -> clean flat list across all topics & sub-topics!
+  if (state.topicHierarchy === 'flat' || q) {
     const flatItems = sortTopicList(baseVisible.filter(matchesQuery));
     list.innerHTML = '';
     if (!flatItems.length) {
@@ -402,13 +574,14 @@ export function renderTopicsSidebar() {
     const frag = document.createDocumentFragment();
     for (const e of flatItems) {
       const parentTitle = e.parent_slug ? allBySlug.get(e.parent_slug)?.title || null : null;
+      const kids = allChildrenMap.get(e.slug) || [];
       frag.appendChild(
         buildTopicCard(e, {
-          depth: 0,
-          childCount: 0,
+          childCount: kids.length,
+          descendantCount: kids.length ? collectDescendants(e.slug).length : 0,
           parentTitle,
-          bookSlug,
-          nestedMode: false,
+          canDrill: false,
+          showFolderPill: true,
         })
       );
     }
@@ -416,88 +589,33 @@ export function renderTopicsSidebar() {
     return;
   }
 
-  // Nested Tree Mode: collapsible categories (when on All tab) + collapsible parent→child subtrees!
-  const visibleSet = new Set(baseVisible.map((e) => e.slug));
-  let filteredEntries = baseVisible;
-  if (q) {
-    // Keep any topic matching `q` AND its visible ancestors so nested matches stay reachable!
-    const keep = new Set();
-    for (const e of baseVisible) {
-      if (matchesQuery(e)) {
-        keep.add(e.slug);
-        let cur = e.parent_slug;
-        const guard = new Set([e.slug]);
-        while (cur && visibleSet.has(cur) && !guard.has(cur)) {
-          guard.add(cur);
-          keep.add(cur);
-          cur = allBySlug.get(cur)?.parent_slug;
-        }
-      }
-    }
-    filteredEntries = baseVisible.filter((e) => keep.has(e.slug));
-  }
+  // Tree mode at Root Level: show ONLY top-level (root) topics (never flood the sidebar with deep sub-trees!).
+  // Clicking any parent topic opens it in the sidebar with 1 level of direct children (Telegram Forum Group UX).
+  const baseBySlug = new Map(baseVisible.map((e) => [e.slug, e]));
+  const roots = sortTopicList(
+    baseVisible.filter((e) => !e.parent_slug || e.parent_slug === e.slug || !baseBySlug.has(e.parent_slug))
+  );
 
   list.innerHTML = '';
-  if (!filteredEntries.length) {
+  if (!roots.length) {
     list.innerHTML = `<div class="muted" style="padding:1.2rem;text-align:center;">No topics in "${escapeHtml(state.activeFolder)}". Click <strong>+ Topic</strong> to start one.</div>`;
     return;
   }
 
-  const bySlug = new Map(filteredEntries.map((e) => [e.slug, e]));
-  const childrenByParent = new Map();
-  for (const e of filteredEntries) {
-    if (e.parent_slug && e.parent_slug !== e.slug && bySlug.has(e.parent_slug)) {
-      if (!childrenByParent.has(e.parent_slug)) childrenByParent.set(e.parent_slug, []);
-      childrenByParent.get(e.parent_slug).push(e);
-    }
-  }
-  for (const [p, kids] of childrenByParent.entries()) {
-    childrenByParent.set(p, sortTopicList(kids));
-  }
-
-  const roots = sortTopicList(
-    filteredEntries.filter((e) => !e.parent_slug || e.parent_slug === e.slug || !bySlug.has(e.parent_slug))
-  );
-
-  const countDescendants = (slug, seen = new Set()) => {
-    let total = 0;
-    for (const child of childrenByParent.get(slug) || []) {
-      if (seen.has(child.slug)) continue;
-      seen.add(child.slug);
-      total += 1 + countDescendants(child.slug, seen);
-    }
-    return total;
-  };
-
-  const appendSubtree = (frag, node, depth, visited) => {
-    if (visited.has(node.slug)) return;
-    visited.add(node.slug);
-    const directChildren = childrenByParent.get(node.slug) || [];
-    const childCount = directChildren.length;
-    const collapsed = !q && childCount > 0 && isParentCollapsed(bookSlug, node.slug);
-
-    frag.appendChild(
-      buildTopicCard(node, {
-        depth,
-        childCount,
-        isCollapsed: collapsed,
-        bookSlug,
-        nestedMode: true,
-      })
-    );
-    if (!collapsed) {
-      for (const child of directChildren) {
-        appendSubtree(frag, child, depth + 1, visited);
-      }
-    }
-  };
-
   const frag = document.createDocumentFragment();
-  const visited = new Set();
-
-  // Group roots into collapsible category headers when viewing "All" and categories exist.
   const folderNamesPresent = new Set(roots.map((r) => (r.folder || '').trim()).filter(Boolean));
   const shouldGroupByFolder = state.activeFolder === 'All' && folderNamesPresent.size > 0;
+
+  const renderRootCard = (r, showFolderPill) => {
+    const directKids = allChildrenMap.get(r.slug) || [];
+    const totalDesc = directKids.length ? collectDescendants(r.slug).length : 0;
+    return buildTopicCard(r, {
+      childCount: directKids.length,
+      descendantCount: totalDesc,
+      canDrill: directKids.length > 0,
+      showFolderPill,
+    });
+  };
 
   if (shouldGroupByFolder) {
     const metaFolders = state.book.meta.folders?.length ? state.book.meta.folders : [];
@@ -513,8 +631,7 @@ export function renderTopicsSidebar() {
       if (!groupRoots.length) continue;
       const isUncat = folderKey === '__uncategorized__';
       const label = isUncat ? 'Uncategorized' : folderKey;
-      const totalInGroup = groupRoots.reduce((sum, r) => sum + 1 + countDescendants(r.slug), 0);
-      const collapsed = !q && isFolderCollapsed(bookSlug, folderKey);
+      const collapsed = isFolderCollapsed(bookSlug, folderKey);
 
       const headerBtn = document.createElement('button');
       headerBtn.type = 'button';
@@ -524,7 +641,7 @@ export function renderTopicsSidebar() {
       headerBtn.innerHTML = `
         <span class="folder-group-label">${isUncat ? '📂' : '📁'} ${escapeHtml(label)}</span>
         <span class="folder-group-right">
-          <span class="folder-group-count">${totalInGroup}</span>
+          <span class="folder-group-count">${groupRoots.length}</span>
           <span class="collapse-chevron">▾</span>
         </span>
       `;
@@ -536,13 +653,13 @@ export function renderTopicsSidebar() {
 
       if (!collapsed) {
         for (const r of groupRoots) {
-          appendSubtree(frag, r, 0, visited);
+          frag.appendChild(renderRootCard(r, false));
         }
       }
     }
   } else {
     for (const r of roots) {
-      appendSubtree(frag, r, 0, visited);
+      frag.appendChild(renderRootCard(r, false));
     }
   }
 

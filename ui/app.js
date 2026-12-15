@@ -143,6 +143,7 @@ async function loadBook(slug, opts = {}) {
   if (switchingBook) {
     invalidateTopicCache();
     state.activeEntryData = null;
+    state.sidebarScopeSlug = null;
   }
   const [summary, backlinks] = await Promise.all([
     api(`/api/books/${encodeURIComponent(slug)}/summary`),
@@ -243,6 +244,7 @@ function paintTopicHeader(entry) {
         btn.textContent = `${anc.icon || '📓'} ${anc.title}`;
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          state.sidebarScopeSlug = anc.slug;
           selectEntry(anc.slug, { openMobileChat: true });
         });
         bc.appendChild(btn);
@@ -318,6 +320,11 @@ async function selectEntry(slug, opts = {}) {
 async function jumpToTopic(slug, msgId = null) {
   switchMode('notebook');
   state.activeFolder = 'All';
+  const target = (state.book?.entries || []).find((e) => e.slug === slug);
+  if (target) {
+    const hasKids = (state.book?.entries || []).some((e) => e.parent_slug === target.slug);
+    state.sidebarScopeSlug = target.parent_slug || (hasKids ? target.slug : null);
+  }
   renderFolderTabs();
   await selectEntry(slug, { openMobileChat: true, around: msgId || undefined });
   if (msgId) {
@@ -470,6 +477,12 @@ window.__oruHandleAndroidBack = () => {
   const layout = document.querySelector('#mode-notebook .messenger-layout');
   if (window.matchMedia('(max-width: 820px)').matches && layout?.classList.contains('mobile-chat-open')) {
     setMobileChatOpen(false);
+    return 'handled';
+  }
+  if (state.sidebarScopeSlug) {
+    const curParent = (state.book?.entries || []).find((e) => e.slug === state.sidebarScopeSlug);
+    state.sidebarScopeSlug = curParent?.parent_slug || null;
+    renderTopicsSidebar();
     return 'handled';
   }
   return 'exit';

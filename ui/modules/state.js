@@ -319,6 +319,7 @@ export const state = {
     return saved === 'alpha' ? 'alpha' : 'recent';
   })(),
   topicHierarchy: localStorage.getItem('oru-studio-topic-hierarchy') || 'nested', // 'nested' | 'flat'
+  sidebarScopeSlug: null, // Active parent topic drilled into in the sidebar (Telegram forum-group style)
   collapsedFolders: new Set(
     (() => {
       try {

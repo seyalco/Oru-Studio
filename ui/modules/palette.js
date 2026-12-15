@@ -155,11 +155,7 @@ export function initPaletteAndModals(cbs) {
       });
       document.getElementById('topicModal').close();
       if (parent_slug) {
-        const key = `${state.book.meta.slug}::${parent_slug}`;
-        state.collapsedParents.delete(key);
-        try {
-          localStorage.setItem('oru-studio-collapsed-parents', JSON.stringify([...state.collapsedParents]));
-        } catch {}
+        state.sidebarScopeSlug = parent_slug;
       }
       if (folder) {
         const fKey = `${state.book.meta.slug}::${folder}`;
