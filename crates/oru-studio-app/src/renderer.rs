@@ -496,7 +496,21 @@ fn render_page_shell(
     <script>
       (() => {{
         const TO_ROOT = "{to_root}";
-        const applyTheme = (t) => document.documentElement.setAttribute('data-theme', t);
+        const applyTheme = (t) => {{
+          if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+        }};
+        try {{
+          if (window.self !== window.top) document.documentElement.classList.add('oru-embedded');
+          const parentTheme = window.parent?.document?.documentElement?.getAttribute('data-theme');
+          if (parentTheme) applyTheme(parentTheme);
+          else {{
+            const savedTheme = localStorage.getItem('oru-studio-theme');
+            if (savedTheme) applyTheme(savedTheme);
+          }}
+        }} catch {{}}
+        window.addEventListener('message', (ev) => {{
+          if (ev.data && ev.data.type === 'oru:theme') applyTheme(ev.data.theme);
+        }});
         if (window.oru?.getTheme) {{
           window.oru.getTheme().then(applyTheme);
           window.oru.onThemeChange(applyTheme);
@@ -1653,43 +1667,59 @@ fn escape_attr(s: &str) -> String {
 fn book_stylesheet(accent: &str) -> String {
     format!(
         r#":root {{
-  --bg: #f8fafc;
+  --bg: #f8f6f1;
   --surface: #ffffff;
-  --surface-2: #f1f5f9;
-  --fg: #0f172a;
-  --muted: #475569;
+  --surface-2: #efece4;
+  --fg: #1b1f2a;
+  --muted: #5d6473;
   --accent: {accent};
-  --border: #e2e8f0;
+  --border: #e5e0d5;
+  color-scheme: light;
 }}
 @media (prefers-color-scheme: dark) {{
   :root:not([data-theme="light"]) {{
-    --bg: #0b1120;
-    --surface: #111827;
-    --surface-2: #1e293b;
-    --fg: #e2e8f0;
+    --bg: #0b0f19;
+    --surface: #131a2a;
+    --surface-2: #1b2438;
+    --fg: #eef2ff;
     --muted: #94a3b8;
-    --border: #1e293b;
+    --border: #24304a;
+    color-scheme: dark;
   }}
 }}
 :root[data-theme="dark"] {{
-  --bg: #0b1120;
-  --surface: #111827;
-  --surface-2: #1e293b;
-  --fg: #e2e8f0;
+  --bg: #0b0f19;
+  --surface: #131a2a;
+  --surface-2: #1b2438;
+  --fg: #eef2ff;
   --muted: #94a3b8;
-  --border: #1e293b;
+  --border: #24304a;
+  color-scheme: dark;
 }}
+:root[data-theme="light"] {{
+  --bg: #f8f6f1;
+  --surface: #ffffff;
+  --surface-2: #efece4;
+  --fg: #1b1f2a;
+  --muted: #5d6473;
+  --border: #e5e0d5;
+  color-scheme: light;
+}}
+:root.oru-embedded #oruThemeBtn {{ display: none; }}
+* {{ box-sizing: border-box; }}
 body {{
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font-family: var(--oru-font-sans, "Vazirmatn", "Inter", system-ui, sans-serif);
-  line-height: 1.85;
+  font-family: var(--oru-font-sans, "Vazirmatn", "Inter", system-ui, -apple-system, sans-serif);
+  font-size: 0.98rem;
+  line-height: 1.9;
+  -webkit-font-smoothing: antialiased;
 }}
 .book-main {{
-  max-inline-size: 50rem;
+  max-inline-size: 48rem;
   margin-inline: auto;
-  padding: 1.4rem 1.15rem 4rem;
+  padding: 1.5rem 1.35rem 4rem;
 }}
 .book-header {{
   display: flex;
@@ -1698,22 +1728,28 @@ body {{
   align-items: center;
   gap: 0.75rem;
   padding-block-end: 0.85rem;
-  margin-block-end: 1.5rem;
+  margin-block-end: 1.45rem;
   border-block-end: 1px solid var(--border);
 }}
-.book-actions {{ display: flex; gap: 0.75rem; align-items: center; }}
+.book-header strong {{ font-size: 1.05rem; letter-spacing: -0.01em; }}
+.book-actions {{ display: flex; gap: 0.65rem; align-items: center; }}
 .oru-theme-btn {{
-  background: transparent;
-  color: inherit;
+  background: var(--surface-2);
+  color: var(--fg);
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  padding: 0.3rem 0.75rem;
+  border-radius: 0.55rem;
+  padding: 0.28rem 0.7rem;
   font: inherit;
+  font-size: 0.82rem;
   cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
 }}
-a {{ color: var(--accent); }}
-.muted {{ color: var(--muted); font-size: 0.88rem; }}
-.entry-cards {{ display: grid; gap: 0.8rem; }}
+.oru-theme-btn:hover {{ border-color: var(--accent); color: var(--accent); }}
+a {{ color: var(--accent); text-underline-offset: 0.2em; }}
+h1, h2, h3 {{ line-height: 1.4; letter-spacing: -0.01em; }}
+hr {{ border: none; border-block-start: 1px solid var(--border); margin-block: 1.25rem; }}
+.muted {{ color: var(--muted); font-size: 0.86rem; }}
+.entry-cards {{ display: grid; gap: 0.72rem; }}
 .entry-card {{
   display: block;
   text-decoration: none;
@@ -1721,17 +1757,20 @@ a {{ color: var(--accent); }}
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 0.9rem;
-  padding: 1rem 1.2rem;
+  padding: 0.95rem 1.15rem;
+  transition: border-color 0.14s ease, transform 0.12s ease;
 }}
-.entry-card:hover {{ border-color: var(--accent); }}
+.entry-card:hover {{ border-color: var(--accent); transform: translateY(-1px); }}
 .entry-card-top {{ display: flex; justify-content: space-between; gap: 0.5rem; align-items: center; }}
-.timeline {{ display: flex; flex-direction: column; gap: 0.95rem; margin-block-start: 1.25rem; }}
+.timeline {{ display: flex; flex-direction: column; gap: 0.95rem; margin-block-start: 1.1rem; }}
 .msg-bubble {{
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 1rem;
-  padding: 1rem 1.2rem;
+  padding: 1.15rem 1.35rem;
 }}
+.msg-bubble > :first-child {{ margin-block-start: 0; }}
+.msg-bubble > :last-child {{ margin-block-end: 0; }}
 .msg-meta {{ font-size: 0.75rem; color: var(--muted); margin-block-start: 0.5rem; text-align: end; }}
 .voice-bubble {{
   background: var(--surface-2);

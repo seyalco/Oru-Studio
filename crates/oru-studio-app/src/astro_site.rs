@@ -24,6 +24,7 @@ use oru_format::{sha256_hex, Author, LocaleEntry, Permissions, ReadingMode, TocE
 use oru_maker_core::{pack_dist_directory, ManifestOverride, PackOptions};
 use regex::Regex;
 use reqwest::Client;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -43,6 +44,7 @@ pub struct DiscoveredFeed {
 #[derive(Debug, Clone)]
 pub struct RssSiteProbe {
     pub site_url: String,
+    pub primary_feed_url: Option<String>,
     pub title: String,
     pub author: String,
     pub description: String,
@@ -52,6 +54,25 @@ pub struct RssSiteProbe {
     pub latest_published: Option<String>,
     pub edition: String,
     pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RssFeedEntry {
+    pub title: String,
+    pub summary: String,
+    pub link: String,
+    pub published_at: String,
+    pub kind: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RssFeedSnapshot {
+    pub title: String,
+    pub site_url: String,
+    pub lang: String,
+    pub dir: String,
+    pub items: Vec<RssFeedEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +121,90 @@ pub fn discover_native_oru_feed_url(html: &str, base_url: &str) -> Option<String
         }
     }
     None
+}
+
+/// Finds the first `<link rel="alternate" type="application/rss+xml|atom+xml" href="...">` in HTML.
+pub fn discover_rss_feed_url(html: &str, base_url: &str) -> Option<String> {
+    extract_html_site_meta(html, base_url).feed_links.into_iter().next()
+}
+
+/// Fetches a lightweight chronological RSS/Atom notification snapshot for the Viewer's `Feed` tab.
+pub async fn fetch_rss_feed_snapshot(client: &Client, url: &str) -> Result<RssFeedSnapshot> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| StudioError::Publish(format!("Failed to reach {url}: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(StudioError::Publish(format!(
+            "Remote server returned HTTP {} for {url}",
+            resp.status()
+        )));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| StudioError::Publish(format!("Failed to read response from {url}: {e}")))?;
+
+    let probe = probe_http_rss_site(client, url, &content_type, &bytes).await?;
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    for feed in &probe.feeds {
+        let Some(parsed) = parse_rss_or_atom_xml(&feed.xml) else {
+            continue;
+        };
+        let kind = if feed.kind == "threads" { "thread" } else { "post" };
+        for item in parsed.items {
+            let link = resolve_url(&probe.site_url, &item.link);
+            if !link.is_empty() && !seen.insert(format!("{kind}::{link}")) {
+                continue;
+            }
+            let published_at = item
+                .pub_date
+                .as_deref()
+                .and_then(parse_any_date_to_rfc3339)
+                .unwrap_or_default();
+            let raw_summary = if !item.description.trim().is_empty() {
+                strip_html_tags(&item.description)
+            } else {
+                strip_html_tags(&item.content_html)
+            };
+            let summary = unescape_xml_entities(&raw_summary)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(260)
+                .collect::<String>();
+
+            items.push(RssFeedEntry {
+                title: item.title.trim().to_string(),
+                summary,
+                link,
+                published_at,
+                kind: kind.to_string(),
+                tags: item.categories,
+            });
+        }
+    }
+
+    items.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    let dir = if is_rtl_lang(&probe.lang) { "rtl" } else { "ltr" };
+
+    Ok(RssFeedSnapshot {
+        title: probe.title,
+        site_url: probe.site_url,
+        lang: probe.lang,
+        dir: dir.to_string(),
+        items,
+    })
 }
 
 /// Level 1 Discovery: probes an HTTP(S) URL as an RSS 2.0 / Atom feed or a static website with RSS/Atom feeds.
@@ -284,9 +389,11 @@ pub async fn probe_http_rss_site(
 
     let signature = sha256_hex(sig_buf.as_bytes());
     let edition = format_site_edition(latest.as_deref(), item_count, &signature);
+    let primary_feed_url = feeds.first().map(|f| f.url.clone());
 
     Ok(RssSiteProbe {
         site_url,
+        primary_feed_url,
         title,
         author,
         description,

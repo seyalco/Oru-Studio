@@ -843,31 +843,93 @@ html[dir='rtl'] .topic-card.active .topic-drill-chevron {
   white-space: nowrap;
   flex: 0 0 auto;
 }
-.viewer-bottom-bar {
+.viewer-toolbar-group {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.viewer-book-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  max-inline-size: 16rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.viewer-auto-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.48rem;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--fg-soft);
+  cursor: pointer;
+}
+.viewer-auto-chip input { margin: 0; }
+.viewer-feed-stage {
+  flex: 1;
+  width: 100%;
+  overflow-y: auto;
+  padding: 1.35rem 1.15rem 3rem;
+  background: var(--bg);
+}
+.viewer-feed-stage[hidden] { display: none; }
+.viewer-feed-inner {
+  max-inline-size: 46rem;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+.viewer-feed-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem 1rem;
-  padding: 0.55rem 1rem;
+  gap: 0.65rem;
+  padding-block-end: 0.75rem;
+  border-block-end: 1px solid var(--border);
+}
+.viewer-feed-head h2 { margin: 0; font-size: 1.15rem; }
+.viewer-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.viewer-feed-card {
   background: var(--surface);
-  border-block-start: 1px solid var(--border);
-  font-size: 0.82rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.05rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  transition: border-color 0.14s ease;
 }
-.viewer-bottom-bar.is-readonly {
-  background: var(--surface-2);
-  border-block-start-color: var(--accent-ring);
+.viewer-feed-card:hover { border-color: var(--accent-ring); }
+.viewer-feed-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
 }
-.viewer-bottom-bar.is-editable {
-  background: var(--surface);
-  border-block-start-color: rgba(16, 185, 129, 0.3);
+.viewer-feed-card-top strong { font-size: 0.94rem; line-height: 1.45; }
+.viewer-feed-summary {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.65;
+  color: var(--muted);
 }
-.viewer-bottom-info {
+.viewer-feed-card-foot {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.5rem;
-  min-width: 0;
+  margin-block-start: 0.15rem;
 }
 
 /* TOPIC INSPECTOR RIGHT DRAWER */

@@ -307,6 +307,7 @@ fn build_app_router(state: StudioState) -> Router {
             put(api_update_subscription_settings),
         )
         .route("/api/subscriptions/{id}", delete(api_delete_subscription))
+        .route("/api/subscriptions/{id}/feed", get(api_subscription_feed))
         .route(
             "/api/received-viewer/{id}/info",
             get(api_received_viewer_info),
@@ -2548,6 +2549,49 @@ async fn api_delete_subscription(
                 .remove(&format!("received:{id}"));
             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
         }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_subscription_feed(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Ok(sub) = get_subscription(&st.workspace_dir, &id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "subscription not found" })),
+        )
+            .into_response();
+    };
+    let feed_target = sub
+        .rss_feed_url
+        .clone()
+        .or_else(|| (sub.site_kind == "rss_site").then(|| sub.site_url.clone().unwrap_or_else(|| sub.source.clone())));
+    let Some(target_url) = feed_target else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "This book does not expose an RSS/Atom notification feed." })),
+        )
+            .into_response();
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(format!("OruStudio/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+    else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Could not build HTTP client" })),
+        )
+            .into_response();
+    };
+    match astro_site::fetch_rss_feed_snapshot(&client, &target_url).await {
+        Ok(snapshot) => (StatusCode::OK, Json(snapshot)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),

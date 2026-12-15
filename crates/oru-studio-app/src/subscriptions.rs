@@ -18,7 +18,8 @@
 //!    previously received `.oru` archive with zero redundant transfer.
 
 use crate::astro_site::{
-    build_http_rss_site_oru, discover_native_oru_feed_url, probe_http_rss_site, RssSiteProbe,
+    build_http_rss_site_oru, discover_native_oru_feed_url, discover_rss_feed_url,
+    probe_http_rss_site, RssSiteProbe,
 };
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
@@ -92,6 +93,9 @@ pub struct ReceivedSubscription {
     /// Original website URL when subscribed to an external website / RSS feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_url: Option<String>,
+    /// Optional RSS/Atom feed URL discovered for the `📰 Feed` notification view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_feed_url: Option<String>,
 }
 
 fn default_site_kind() -> String {
@@ -145,6 +149,8 @@ enum ResolvedSource {
         size_bytes: u64,
         changelog: Option<String>,
         published_at: String,
+        site_url: Option<String>,
+        rss_feed_url: Option<String>,
     },
     HttpSync {
         sync_url: String,
@@ -452,6 +458,7 @@ pub async fn add_subscription(
         added_at: now_rfc3339(),
         site_kind: default_site_kind(),
         site_url: None,
+        rss_feed_url: None,
     };
     apply_resolved_metadata(&mut sub, &resolved);
     reg.subscriptions.push(sub.clone());
@@ -842,9 +849,33 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             size_bytes,
             changelog,
             published_at,
+            site_url,
+            rss_feed_url,
             ..
+        } => {
+            sub.book_id = book_id.clone();
+            sub.title = title.clone();
+            if !author.is_empty() {
+                sub.author = author.clone();
+            }
+            if !description.is_empty() {
+                sub.description = description.clone();
+            }
+            if site_url.is_some() {
+                sub.site_url = site_url.clone();
+            }
+            if rss_feed_url.is_some() {
+                sub.rss_feed_url = rss_feed_url.clone();
+            }
+            sub.available_edition = Some(edition.clone());
+            sub.available_sha256 = Some(sha256.clone());
+            sub.available_size_bytes = Some(*size_bytes);
+            sub.available_changelog = changelog.clone();
+            sub.available_published_at = Some(published_at.clone());
+            sub.has_update = sub.installed_sha256.as_deref() != Some(sha256.as_str())
+                || sub.installed_edition.as_deref() != Some(edition.as_str());
         }
-        | ResolvedSource::LocalFeed {
+        ResolvedSource::LocalFeed {
             book_id,
             title,
             author,
@@ -939,6 +970,7 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
         ResolvedSource::HttpRssSite(p) => {
             sub.site_kind = "rss_site".to_string();
             sub.site_url = Some(p.site_url.clone());
+            sub.rss_feed_url = p.primary_feed_url.clone().or_else(|| Some(p.site_url.clone()));
             sub.title = p.title.clone();
             if !p.author.is_empty() {
                 sub.author = p.author.clone();
@@ -1084,6 +1116,8 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
             size_bytes: item.size_bytes,
             changelog: item.changelog.clone(),
             published_at: item.published_at.clone(),
+            site_url: None,
+            rss_feed_url: None,
         });
     }
 
@@ -1102,6 +1136,7 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
     // follow it directly so Oru-compatible Astro sites deliver their authentic native `.oru` edition!
     if content_type.contains("text/html") || bytes.starts_with(b"<!") || bytes.starts_with(b"<html") {
         let html = String::from_utf8_lossy(&bytes);
+        let companion_rss = discover_rss_feed_url(&html, &url);
         if let Some(native_feed_url) = discover_native_oru_feed_url(&html, &url) {
             if let Ok(feed_resp) = client.get(&native_feed_url).send().await {
                 if feed_resp.status().is_success() {
@@ -1130,6 +1165,8 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
                                         size_bytes: item.size_bytes,
                                         changelog: item.changelog.clone(),
                                         published_at: item.published_at.clone(),
+                                        site_url: Some(url.clone()),
+                                        rss_feed_url: companion_rss,
                                     });
                                 }
                             }

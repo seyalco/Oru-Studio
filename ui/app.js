@@ -59,9 +59,19 @@ function applyTheme(t) {
   localStorage.setItem('oru-studio-theme', state.theme);
   document.documentElement.setAttribute('data-theme', state.theme);
   const vf = document.getElementById('builtinViewerFrame');
+  try {
+    vf?.contentDocument?.documentElement?.setAttribute('data-theme', state.theme);
+  } catch {}
   if (vf?.contentWindow) {
     vf.contentWindow.postMessage({ type: 'oru:theme', theme: state.theme }, '*');
   }
+}
+
+function syncRailContext() {
+  const isReadOnlyContext = state.viewerTarget?.kind === 'received';
+  document.querySelectorAll('.rail-btn[data-author-only="1"]').forEach((btn) => {
+    btn.hidden = isReadOnlyContext;
+  });
 }
 
 /** Visible, dependency-free failure banner (the toast may not be wired yet). */
@@ -77,6 +87,10 @@ function reportFatal(message, err) {
 }
 
 function switchMode(mode, opts = {}) {
+  if (mode !== 'viewer' && mode !== 'received' && state.viewerTarget?.kind === 'received') {
+    state.viewerTarget = state.book ? { kind: 'authored', slug: state.book.meta.slug } : null;
+  }
+  syncRailContext();
   state.activeMode = mode;
   document.querySelectorAll('.rail-btn[data-mode]').forEach((b) =>
     b.classList.toggle('active', b.dataset.mode === mode)
@@ -89,7 +103,13 @@ function switchMode(mode, opts = {}) {
     state.mediaVisibleCount = 60;
     renderMediaVault();
   }
-  if (mode === 'viewer' && !opts.preserveViewerTarget) loadOrCompileViewer();
+  if (mode === 'viewer' && !opts.preserveViewerTarget) {
+    if (state.viewerTarget?.kind === 'received' && state.viewerTarget.id) {
+      openReceivedBookInViewer(state.viewerTarget.id);
+    } else {
+      loadOrCompileViewer();
+    }
+  }
   if (mode === 'received') refreshSubscriptions();
   if (mode === 'publish') {
     refreshLanStatus();
@@ -155,6 +175,10 @@ async function loadBook(slug, opts = {}) {
   state.book = summary;
   state.backlinks = backlinks || {};
   state.journalItems = null;
+  if (!opts.preserveReadOnlyContext) {
+    state.viewerTarget = { kind: 'authored', slug };
+    syncRailContext();
+  }
   populateForms();
   renderFolderTabs();
   renderTopicsSidebar();

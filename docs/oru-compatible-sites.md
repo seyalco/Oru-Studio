@@ -4,6 +4,15 @@ This document defines the open contract for subscribing to external static websi
 
 ---
 
+## Core Philosophy: Authentic Offline Astro Sites + Dual Viewing Modes
+
+The goal of the `.oru` format is **not** to turn every website into a Telegram clone or a generic RSS feed reader. Its core purpose is to let **any static Astro website** be distributed and read as an **offline interactive book** — preserving its own authentic design, typography, and custom components while giving readers control over which media types and file sizes are cached offline.
+
+- **Oru Studio's Messenger Wiki = Universal Default Authoring Template:** It gives non-technical users a joyful, zero-friction writing experience from minute one, while never preventing creators from building custom `.oru` books with their own bespoke Astro templates.
+- **Dual Reading Modes (`📖 Book` | `📰 Feed`):** Just like `🌳 Tree` and `☰ Flat` in the notebook sidebar, any subscribed website/book in the Viewer can switch between:
+  - **`📖 Book (.oru)`** — the complete offline `.oru` book (your authentic bespoke Astro website when Level 2 is published).
+  - **`📰 Feed (RSS)`** — a clean, chronological notification stream powered by the website's RSS/Atom feed so readers can catch the latest posts and threads at a glance.
+
 ## Architectural Boundary: Reader vs. Dedicated Admin Panel
 
 **Oru Studio is a local-first personal notebook/wiki studio and an offline `.oru` / RSS reader — it is NOT a generic CMS or admin panel for arbitrary external Astro themes.**

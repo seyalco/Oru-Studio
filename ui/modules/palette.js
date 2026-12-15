@@ -228,8 +228,9 @@ export function initPaletteAndModals(cbs) {
 export function openVaultModal() {
   const list = document.getElementById('vaultList');
   list.innerHTML = '';
+  const isViewingReceived = state.viewerTarget?.kind === 'received';
   for (const b of state.books || []) {
-    const active = state.book?.meta?.slug === b.slug;
+    const active = !isViewingReceived && state.book?.meta?.slug === b.slug;
     const row = document.createElement('div');
     row.className = 'vault-row';
 
@@ -248,6 +249,7 @@ export function openVaultModal() {
       document.getElementById('vaultModal').close();
       state.entrySlug = null;
       await callbacks.loadBook(b.slug);
+      callbacks.switchMode('notebook');
     });
 
     const qrBtn = document.createElement('button');
@@ -276,13 +278,15 @@ export function openVaultModal() {
         const row = document.createElement('div');
         row.className = 'vault-row';
 
+        const isActiveSub = isViewingReceived && state.viewerTarget?.id === s.id;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'insp-item';
+        if (isActiveSub) btn.style.borderColor = 'var(--accent)';
         btn.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
-            <strong>${escapeHtml(s.title)}</strong>
-            <span class="ro-pill">🔒 Read-Only .oru</span>
+            <strong>${isActiveSub ? '● ' : ''}${escapeHtml(s.title)}</strong>
+            <span class="ro-pill">🔒 Read-Only</span>
           </div>
           <span class="sub">${s.installed_edition ? `v${escapeHtml(s.installed_edition)}` : 'Not received'}${s.has_update ? ' · ✨ Update available' : ''} · ${escapeHtml(s.source_kind)}${s.auto_update ? ' · Auto-Update' : ' · Manual'}</span>
         `;
