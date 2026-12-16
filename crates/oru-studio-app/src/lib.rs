@@ -2808,7 +2808,14 @@ async fn serve_oru_archive_entry(
         }
     };
 
-    let Some(meta) = archive.lookup(&lookup_path).cloned() else {
+    let meta = if let Some(m) = archive.lookup(&lookup_path).cloned() {
+        m
+    } else if let Some(m) = archive
+        .lookup(&format!("{}/index.html", lookup_path.trim_end_matches('/')))
+        .cloned()
+    {
+        m
+    } else {
         return (StatusCode::NOT_FOUND, "entry not found inside .oru").into_response();
     };
 
