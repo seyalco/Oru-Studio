@@ -1,5 +1,5 @@
 use crate::{FormatError, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const ORU_FEED_VERSION: &str = "1.0";
 
@@ -10,7 +10,7 @@ pub struct OruFeed {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "deserialize_feed_authors", skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<FeedAuthor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -21,6 +21,44 @@ pub struct OruFeed {
     pub updated_at: String,
     #[serde(default)]
     pub items: Vec<FeedItem>,
+}
+
+/// Accepts both the canonical `[{ "name": "...", "url": "..." }]` author list and
+/// the older/simpler `["Name"]` string list emitted by some static-site publishers.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FeedAuthorCompat {
+    Object(FeedAuthor),
+    Name(String),
+}
+
+fn deserialize_feed_authors<'de, D>(deserializer: D) -> std::result::Result<Vec<FeedAuthor>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<Vec<FeedAuthorCompat>>::deserialize(deserializer)?;
+    Ok(raw
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| match a {
+            FeedAuthorCompat::Object(author) => {
+                let name = author.name.trim().to_string();
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(FeedAuthor { name, url: author.url })
+                }
+            }
+            FeedAuthorCompat::Name(name) => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(FeedAuthor { name, url: None })
+                }
+            }
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,5 +144,50 @@ impl FeedItem {
             )));
         }
         Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feed_authors_accept_strings_and_objects() {
+        let legacy = r#"{
+            "oru_feed_version": "1.0",
+            "feed_id": "en-seyalcraft-net",
+            "title": "Seyal Writes",
+            "authors": ["Seyal"],
+            "updated_at": "2026-12-16T06:37:26.857Z",
+            "items": [{
+                "id": "en-seyalcraft-net-774d4429",
+                "title": "Seyal Writes (2026-12-16)",
+                "edition": "2026-12-16-774d4429",
+                "published_at": "2026-12-16T06:37:26.857Z",
+                "download_url": "https://en.seyalcraft.net/oru/site.oru",
+                "size_bytes": 7416776,
+                "sha256": "3cfdaa9a760ea916b358d113d7e59b49b494759cf5b5475f80243c141db63e37",
+                "sync_manifest_url": "https://en.seyalcraft.net/oru/oru-sync.json",
+                "sync_manifest_sha256": "4cfa7034bd08d7960e108e23f711cf2eb55d8d33fdac488410b0e0d55ce3c88b"
+            }]
+        }"#;
+        let parsed: OruFeed = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.authors, vec![FeedAuthor { name: "Seyal".into(), url: None }]);
+        parsed.validate().unwrap();
+
+        let canonical = r#"{
+            "oru_feed_version": "1.0",
+            "feed_id": "demo",
+            "title": "Demo",
+            "authors": [{"name": "Seyal", "url": "https://en.seyalcraft.net/"}],
+            "updated_at": "2026-12-16T00:00:00Z",
+            "items": []
+        }"#;
+        let parsed: OruFeed = serde_json::from_str(canonical).unwrap();
+        assert_eq!(parsed.authors[0].url.as_deref(), Some("https://en.seyalcraft.net/"));
+        // Writers keep emitting the canonical object form.
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["authors"][0]["name"], "Seyal");
     }
 }

@@ -1354,7 +1354,7 @@ async fn receive_http_cas_delta(
     let sync_manifest: SyncManifest = serde_json::from_slice(&manifest_bytes)?;
     sync_manifest.validate()?;
     if let Some(exp_id) = expected_book_id {
-        if sync_manifest.book_id != exp_id {
+        if !book_ids_compatible(&sync_manifest.book_id, exp_id) {
             return Err(StudioError::Publish(format!(
                 "book_id mismatch: expected '{exp_id}', got '{}'",
                 sync_manifest.book_id
@@ -1508,7 +1508,7 @@ fn receive_local_cas_delta(
     let sync_manifest: SyncManifest = serde_json::from_slice(&manifest_bytes)?;
     sync_manifest.validate()?;
     if let Some(exp_id) = expected_book_id {
-        if sync_manifest.book_id != exp_id {
+        if !book_ids_compatible(&sync_manifest.book_id, exp_id) {
             return Err(StudioError::Publish(format!(
                 "book_id mismatch: expected '{exp_id}', got '{}'",
                 sync_manifest.book_id
@@ -1621,6 +1621,26 @@ fn receive_local_full_oru(
     })
 }
 
+/// Feed item IDs sometimes carry a release suffix (e.g. `book-id-774d4429`) while
+/// the archive/sync manifest keeps the stable `book-id`. Treat a `-`/`.`/`_`
+/// separated suffix as the same book identity; exact IDs still match first.
+fn book_ids_compatible(actual: &str, expected: &str) -> bool {
+    let a = actual.trim();
+    let e = expected.trim();
+    if a == e {
+        return true;
+    }
+    if a.is_empty() || e.is_empty() {
+        return false;
+    }
+    let suffix_of = |long: &str, short: &str| {
+        long.strip_prefix(short).is_some_and(|rest| {
+            rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('_')
+        })
+    };
+    suffix_of(e, a) || suffix_of(a, e)
+}
+
 fn verify_part_and_swap(
     part_path: &Path,
     dest_path: &Path,
@@ -1628,7 +1648,7 @@ fn verify_part_and_swap(
 ) -> Result<()> {
     let arc = OruArchive::open(part_path)?;
     if let Some(exp_id) = expected_book_id {
-        if arc.manifest().id != exp_id {
+        if !book_ids_compatible(&arc.manifest().id, exp_id) {
             return Err(StudioError::Publish(format!(
                 "Archive manifest.id '{}' does not match feed item '{exp_id}'",
                 arc.manifest().id
