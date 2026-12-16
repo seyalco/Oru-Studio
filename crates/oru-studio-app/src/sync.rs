@@ -99,7 +99,9 @@ pub fn qr_svg(data: &str) -> Option<String> {
         if *c == qrcode::Color::Dark {
             let x = i % width + QUIET;
             let y = i / width + QUIET;
-            body.push_str(&format!("<rect x=\"{x}\" y=\"{y}\"/>"));
+            body.push_str(&format!(
+                "<rect x=\"{x}\" y=\"{y}\" width=\"1\" height=\"1\"/>"
+            ));
         }
     }
     Some(format!(
@@ -389,5 +391,24 @@ mod tests {
             load_state(ws).files.get("sub/x.txt").map(String::as_str),
             Some(good.as_str())
         );
+    }
+}
+
+
+#[cfg(test)]
+mod qr_tests {
+    use super::*;
+
+    #[test]
+    fn qr_svg_emits_sized_dark_modules() {
+        let svg = qr_svg("oru://subscribe?url=https%3A%2F%2Fexample.org%2Foru-feed.json").unwrap();
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("viewBox="));
+        // Every dark module must have explicit 1x1 dimensions; otherwise SVG rects
+        // default to zero size and only the white background is visible.
+        let module_rects = svg.matches("<rect x=").count();
+        let sized_rects = svg.matches("width=\"1\" height=\"1\"/>").count();
+        assert!(module_rects > 50, "expected a real QR grid, got {module_rects} modules");
+        assert_eq!(module_rects, sized_rects);
     }
 }
