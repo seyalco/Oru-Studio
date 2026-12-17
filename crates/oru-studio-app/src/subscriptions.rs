@@ -17,6 +17,7 @@
 //!    available (over HTTP/LAN or local folder), unchanged files are reused directly from the
 //!    previously received `.oru` archive with zero redundant transfer.
 
+use crate::network;
 use crate::astro_site::{
     build_http_rss_site_oru, discover_favicon_url, discover_native_oru_feed_url,
     discover_rss_feed_url, is_rtl_language, probe_http_rss_site, RssSiteProbe,
@@ -294,12 +295,8 @@ fn save_registry(workspace_dir: &Path, reg: &SubscriptionRegistry) -> Result<()>
     Ok(())
 }
 
-fn build_http_client() -> Result<Client> {
-    Client::builder()
-        .user_agent(concat!("Oru-Studio/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| StudioError::Publish(format!("HTTP client error: {e}")))
+fn build_http_client(workspace_dir: &Path) -> Result<Client> {
+    network::build_http_client(workspace_dir, Duration::from_secs(60))
 }
 
 /// Unwraps `oru://subscribe?url=...` deep links and trims surrounding whitespace.
@@ -448,7 +445,7 @@ pub fn remove_subscription(workspace_dir: &Path, id: &str) -> Result<()> {
 
 /// Lightweight metadata-only preview of a subscription link before adding it.
 /// Reuses `resolve_source_metadata` (HEAD / feed metadata only) and never downloads the `.oru` archive.
-pub async fn preview_subscription(raw_source: &str) -> Result<SubscriptionPreview> {
+pub async fn preview_subscription(workspace_dir: &Path, raw_source: &str) -> Result<SubscriptionPreview> {
     let trimmed = raw_source.trim();
     if trimmed.is_empty() {
         return Err(StudioError::Publish(
@@ -485,7 +482,7 @@ pub async fn preview_subscription(raw_source: &str) -> Result<SubscriptionPrevie
     }
 
     let source_kind = classify_source_kind(&source).to_string();
-    let resolved = resolve_source_metadata(&source).await?;
+    let resolved = resolve_source_metadata(workspace_dir, &source).await?;
 
     let preview = match resolved {
         ResolvedSource::HttpFeed {
@@ -665,7 +662,7 @@ pub async fn add_subscription(
     let source_kind = classify_source_kind(&source).to_string();
 
     // Probe metadata before persisting so typos / broken paths give immediate feedback.
-    let resolved = resolve_source_metadata(&source).await?;
+    let resolved = resolve_source_metadata(workspace_dir, &source).await?;
 
     let mut reg = load_registry(workspace_dir);
     if let Some(existing) = reg.subscriptions.iter_mut().find(|s| s.id == id) {
@@ -728,7 +725,7 @@ pub async fn add_subscription(
 pub async fn check_subscription(workspace_dir: &Path, id: &str) -> Result<ReceivedSubscription> {
     let clean = sanitize_sub_id(id)?;
     let source = get_subscription(workspace_dir, &clean)?.source;
-    let probe = resolve_source_metadata(&source).await;
+    let probe = resolve_source_metadata(workspace_dir, &source).await;
 
     let mut reg = load_registry(workspace_dir);
     let sub = reg
@@ -776,7 +773,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
         std::fs::create_dir_all(parent)?;
     }
 
-    let resolved = resolve_source_metadata(&existing_sub.source).await?;
+    let resolved = resolve_source_metadata(workspace_dir, &existing_sub.source).await?;
     let existing_oru = dest_path.is_file().then_some(dest_path.as_path());
 
     // Already up-to-date fast-path check.
@@ -844,7 +841,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             sha256,
             ..
         } => {
-            let client = build_http_client()?;
+            let client = build_http_client(workspace_dir)?;
             if let Some(sync_url) = sync_manifest_url {
                 match receive_http_cas_delta(
                     &client,
@@ -884,7 +881,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             manifest,
             manifest_sha256,
         } => {
-            let client = build_http_client()?;
+            let client = build_http_client(workspace_dir)?;
             receive_http_cas_delta(
                 &client,
                 sync_url,
@@ -896,7 +893,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             .await?
         }
         ResolvedSource::HttpDirectOru { oru_url, .. } => {
-            let client = build_http_client()?;
+            let client = build_http_client(workspace_dir)?;
             receive_http_full_oru(&client, oru_url, None, None, &dest_path).await?
         }
         ResolvedSource::LocalFeed {
@@ -960,7 +957,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             &dest_path,
         )?,
         ResolvedSource::HttpRssSite(probe) => {
-            let client = build_http_client()?;
+            let client = build_http_client(workspace_dir)?;
             let (files, bytes) = build_http_rss_site_oru(&client, probe, &dest_path).await?;
             TransferStats {
                 strategy: "rss-reader-compile".to_string(),
@@ -1298,18 +1295,18 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
     }
 }
 
-async fn resolve_source_metadata(source: &str) -> Result<ResolvedSource> {
+async fn resolve_source_metadata(workspace_dir: &Path, source: &str) -> Result<ResolvedSource> {
     let lower = source.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        resolve_http_source(source).await
+        resolve_http_source(workspace_dir, source).await
     } else {
         resolve_local_source(Path::new(source))
     }
 }
 
-async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
+async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<ResolvedSource> {
     let url = normalize_public_download_url(raw_url);
-    let client = build_http_client()?;
+    let client = build_http_client(workspace_dir)?;
 
     // Direct `.oru` URL: use HEAD so checking metadata never downloads a large archive!
     let base_no_qs = url.split(['?', '#']).next().unwrap_or(&url).to_ascii_lowercase();

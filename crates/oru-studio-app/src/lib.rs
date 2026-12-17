@@ -5,6 +5,7 @@ mod astro_site;
 mod cache;
 mod desktop_window;
 mod lan;
+mod network;
 mod publish;
 mod renderer;
 mod subscriptions;
@@ -293,6 +294,14 @@ fn build_app_router(state: StudioState) -> Router {
         .route(
             "/api/subscriptions/preview",
             post(api_preview_subscription),
+        )
+        .route(
+            "/api/settings/network",
+            get(api_get_network_settings).put(api_put_network_settings),
+        )
+        .route(
+            "/api/settings/network/test",
+            post(api_test_network_settings),
         )
         .route(
             "/api/subscriptions/check-all",
@@ -2021,9 +2030,7 @@ async fn api_import_source_book(
             .into_response();
     }
 
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
+    let Ok(client) = network::build_http_client(&st.workspace_dir, Duration::from_secs(60))
     else {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "HTTP client error" }))).into_response();
     };
@@ -2467,10 +2474,43 @@ async fn api_list_subscriptions(State(st): State<StudioState>) -> impl IntoRespo
 }
 
 async fn api_preview_subscription(
+    State(st): State<StudioState>,
     Json(req): Json<PreviewSubscriptionRequest>,
 ) -> Response {
-    match preview_subscription(&req.source).await {
+    match preview_subscription(&st.workspace_dir, &req.source).await {
         Ok(preview) => (StatusCode::OK, Json(preview)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_get_network_settings(State(st): State<StudioState>) -> impl IntoResponse {
+    Json(network::load_network_settings(&st.workspace_dir))
+}
+
+async fn api_put_network_settings(
+    State(st): State<StudioState>,
+    Json(settings): Json<network::NetworkSettings>,
+) -> Response {
+    match network::save_network_settings(&st.workspace_dir, &settings) {
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_test_network_settings(
+    State(st): State<StudioState>,
+    Json(req): Json<network::NetworkTestRequest>,
+) -> Response {
+    match network::test_network_settings(&st.workspace_dir, &req).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -2596,10 +2636,7 @@ async fn api_subscription_feed(
         )
             .into_response();
     };
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .user_agent(format!("OruStudio/{}", env!("CARGO_PKG_VERSION")))
-        .build()
+    let Ok(client) = network::build_http_client(&st.workspace_dir, Duration::from_secs(20))
     else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -2171,3 +2171,114 @@ dialog.palette-dlg { padding: 0; inline-size: min(38rem, 94vw); overflow: hidden
   .tm-split { grid-template-columns: 1fr; }
   .tm-editor-col { border-inline-end: none; border-block-end: 1px solid var(--border); }
 }
+
+/* NETWORK / PROXY SETTINGS CARD */
+.sub-badge.proxy-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--accent);
+}
+.proxy-help {
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  padding: 0.5rem 0.7rem;
+  background: var(--surface-2);
+  font-size: 0.78rem;
+}
+.proxy-help summary {
+  cursor: pointer;
+  color: var(--fg-soft);
+  font-weight: 600;
+}
+.proxy-help code {
+  font-size: 0.74rem;
+}
+
+/* COMPACT VIEWER TOOLBAR + OVERFLOW MENU */
+.viewer-toolbar { position: relative; z-index: 20; }
+.viewer-toolbar-main {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.viewer-toolbar-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+.viewer-toolbar-group {
+  flex-wrap: nowrap;
+}
+.viewer-toc-select {
+  max-inline-size: 13rem;
+  text-overflow: ellipsis;
+}
+.viewer-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.viewer-more-btn {
+  min-inline-size: 2.15rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.viewer-more-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 0.4rem);
+  inset-inline-end: 0;
+  z-index: 80;
+  min-inline-size: 14rem;
+  padding: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-lg);
+}
+.viewer-more-menu[hidden] { display: none; }
+.viewer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  inline-size: 100%;
+  padding: 0.48rem 0.6rem;
+  border: 0;
+  border-radius: 0.48rem;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.viewer-menu-item:hover { background: var(--surface-3); }
+.viewer-menu-item[hidden] { display: none; }
+.viewer-menu-toggle {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.55rem;
+}
+.viewer-menu-toggle input { margin: 0; flex: 0 0 auto; }
+.viewer-menu-toggle span { font-size: 0.8rem; font-weight: 600; }
+.viewer-menu-divider {
+  block-size: 1px;
+  margin: 0.25rem 0.2rem;
+  background: var(--border);
+}
+.viewer-menu-divider[hidden] { display: none; }
+.viewer-menu-label {
+  padding: 0.25rem 0.6rem 0.1rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.viewer-menu-viewport {
+  margin: 0.15rem 0.35rem 0.35rem;
+  align-self: flex-start;
+}

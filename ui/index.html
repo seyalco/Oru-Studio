@@ -29,7 +29,7 @@
         <div class="rail-bottom">
           <button id="openPaletteBtn" class="rail-btn" type="button" title="Global Search &amp; Commands (Ctrl+K)">🔍</button>
           <button id="themeToggle" class="rail-btn" type="button" title="Toggle Dark / Warm Paper Theme">◐</button>
-          <button class="rail-btn" data-mode="settings" data-author-only="1" type="button" title="Book &amp; Studio Settings">⚙️</button>
+          <button class="rail-btn" data-mode="settings" type="button" title="Studio, Network &amp; Book Settings">⚙️</button>
         </div>
       </nav>
 
@@ -354,10 +354,10 @@
         <!-- VIEW 4: BUILT-IN .ORU BOOK READER & CHRONOLOGICAL RSS FEED -->
         <section id="mode-viewer" class="mode-view">
           <div class="viewer-toolbar">
-            <div class="row-gap viewer-toolbar-group">
-              <button id="viewerBackToSubsBtn" class="ghost-btn compact-btn" type="button" hidden title="Back to Subscriptions">← Library</button>
+            <div class="row-gap viewer-toolbar-group viewer-toolbar-main">
+              <button id="viewerBackToSubsBtn" class="ghost-btn compact-btn" type="button" hidden title="Back to Subscriptions">←</button>
               <strong id="viewerBookTitle" class="viewer-book-title" dir="auto"></strong>
-              <span id="viewerReadOnlyBadge" class="sub-badge" hidden title="Offline copy — updates arrive as new editions; subscribers cannot edit the original site.">☁️ Subscription</span>
+              <span id="viewerReadOnlyBadge" class="sub-badge" hidden title="Offline copy — updates arrive as new editions; subscribers cannot edit the original site.">📥 Offline copy</span>
               <span id="viewerStatusChip" class="status-chip status-synced" hidden></span>
               <span id="viewerEditableBadge" class="author-source-pill" hidden>✍️ Editable</span>
               <div id="viewerDisplaySwitch" class="hierarchy-switch" role="group" aria-label="Reading Mode" hidden>
@@ -365,23 +365,31 @@
                 <button id="viewerModeFeedBtn" type="button" class="hier-btn" data-vmode="feed" title="View latest chronological updates from RSS/Atom feed">📰 Feed</button>
               </div>
               <select id="viewerLocaleSelect" style="width:auto;" hidden></select>
-              <select id="viewerTocSelect" style="width:auto;" hidden></select>
+              <select id="viewerTocSelect" class="viewer-toc-select" style="width:auto;" hidden></select>
             </div>
-            <div class="row-gap viewer-toolbar-group">
+            <div class="row-gap viewer-toolbar-group viewer-toolbar-actions">
               <button id="viewerWriteNowBtn" class="primary-btn compact-btn" type="button" hidden>💬 Write</button>
               <button id="rebuildViewerBtn" class="ghost-btn compact-btn" type="button" title="Compile &amp; Reload .oru">↻ Reload</button>
               <button id="viewerQuickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release">🚀 Release</button>
-              <button id="viewerCheckUpdateBtn" class="ghost-btn compact-btn" type="button" hidden>🔄 Check for updates</button>
-              <label id="viewerAutoUpdateWrap" class="viewer-auto-chip" hidden title="Automatically download new editions when available">
-                <input id="viewerAutoUpdateCheck" type="checkbox" />
-                <span>Auto-update</span>
-              </label>
-              <button id="viewerShareSubBtn" class="ghost-btn compact-btn" type="button" hidden title="Share subscription via QR" aria-label="Share subscription">📱</button>
-              <a id="viewerLiveSiteLink" class="ghost-btn compact-btn" href="#" target="_blank" rel="noopener noreferrer" hidden title="Open Live Website">🌐 Live site</a>
-              <div id="viewerViewportSwitch" class="hierarchy-switch" role="group" aria-label="Viewport Size">
-                <button id="vpDesktopBtn" class="hier-btn active" type="button" title="Desktop viewport">🖥</button>
-                <button id="vpTabletBtn" class="hier-btn" type="button" title="Tablet viewport">▭</button>
-                <button id="vpMobileBtn" class="hier-btn" type="button" title="Mobile viewport">📱</button>
+              <button id="viewerCheckUpdateBtn" class="primary-btn compact-btn" type="button" hidden>🔄 Check for updates</button>
+              <div class="viewer-more-wrap">
+                <button id="viewerMoreBtn" class="ghost-btn compact-btn viewer-more-btn" type="button" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">⋯</button>
+                <div id="viewerMoreMenu" class="viewer-more-menu" role="menu" hidden>
+                  <button id="viewerMoreCheckBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>🔄 Check for updates</button>
+                  <label id="viewerAutoUpdateWrap" class="viewer-menu-item viewer-menu-toggle" hidden title="Automatically download new editions when available">
+                    <input id="viewerAutoUpdateCheck" type="checkbox" />
+                    <span>Auto-update</span>
+                  </label>
+                  <button id="viewerShareSubBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>📱 Share subscription…</button>
+                  <a id="viewerLiveSiteLink" class="viewer-menu-item" href="#" target="_blank" rel="noopener noreferrer" hidden>🌐 Open live site</a>
+                  <div id="viewerMenuDivider" class="viewer-menu-divider" hidden></div>
+                  <div class="viewer-menu-label">Preview size</div>
+                  <div id="viewerViewportSwitch" class="hierarchy-switch viewer-menu-viewport" role="group" aria-label="Viewport Size">
+                    <button id="vpDesktopBtn" class="hier-btn active" type="button" title="Desktop viewport">🖥</button>
+                    <button id="vpTabletBtn" class="hier-btn" type="button" title="Tablet viewport">▭</button>
+                    <button id="vpMobileBtn" class="hier-btn" type="button" title="Mobile viewport">📱</button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -616,6 +624,44 @@
                 </label>
               </div>
             </div>
+
+            <form id="networkSettingsForm" class="card stack">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                <div>
+                  <h2 style="margin:0;">🌐 Network &amp; Proxy</h2>
+                  <div class="sub">Route subscription previews, update checks, downloads, feeds and other internet requests through an HTTP or SOCKS proxy. Local Wi-Fi / LAN addresses bypass it automatically.</div>
+                </div>
+                <span id="networkProxyBadge" class="sub-badge">Direct</span>
+              </div>
+              <label class="check-row">
+                <input id="networkProxyEnabled" type="checkbox" />
+                <span>Use a proxy for internet requests</span>
+              </label>
+              <label>
+                <span>Proxy URL</span>
+                <input id="networkProxyUrl" type="text" dir="ltr" placeholder="http://127.0.0.1:7890 · socks5://127.0.0.1:1080 · socks5h://127.0.0.1:1080" autocomplete="off" spellcheck="false" />
+              </label>
+              <div class="row-gap" style="flex-wrap:wrap;align-items:center;">
+                <span class="sub">Quick fill:</span>
+                <button type="button" class="cat-pill" data-proxy-preset="http://127.0.0.1:7890">HTTP · 7890</button>
+                <button type="button" class="cat-pill" data-proxy-preset="socks5://127.0.0.1:1080">SOCKS5 · 1080</button>
+                <button type="button" class="cat-pill" data-proxy-preset="socks5h://127.0.0.1:1080">SOCKS5H · 1080</button>
+              </div>
+              <div class="row-gap" style="flex-wrap:wrap;align-items:center;">
+                <button class="primary-btn" type="submit">Save Proxy Settings</button>
+                <button id="networkProxyTestBtn" class="ghost-btn" type="button">Test Connection</button>
+                <span id="networkProxyStatus" class="sub"></span>
+              </div>
+              <details class="proxy-help">
+                <summary>Supported proxy types &amp; examples</summary>
+                <div class="sub" style="margin-block-start:0.4rem;line-height:1.55;">
+                  <code>http://host:port</code> · <code>https://host:port</code> · <code>socks4://host:port</code> ·
+                  <code>socks4a://host:port</code> · <code>socks5://host:port</code> (local DNS) ·
+                  <code>socks5h://host:port</code> (proxy DNS). Credentials can be embedded as
+                  <code>http://user:pass@host:port</code>. Saved per workspace in <code>.oru-network.json</code>.
+                </div>
+              </details>
+            </form>
 
             <form id="bookSettingsForm" class="card stack">
               <h2>📚 Book Metadata, Folders &amp; External Embeds</h2>

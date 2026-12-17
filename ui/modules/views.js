@@ -29,6 +29,101 @@ import { state } from './state.js';
 
 let callbacks = {};
 
+function updateNetworkProxyBadge(enabled, proxyUrl) {
+  const badge = document.getElementById('networkProxyBadge');
+  if (!badge) return;
+  if (!enabled) {
+    badge.textContent = 'Direct';
+    badge.className = 'sub-badge';
+    badge.title = 'No proxy configured — requests use the normal network path.';
+    return;
+  }
+  const scheme = String(proxyUrl || '').toLowerCase().split('://')[0] || 'proxy';
+  const label = scheme.startsWith('socks') ? 'SOCKS Proxy' : 'HTTP Proxy';
+  badge.textContent = label;
+  badge.className = 'sub-badge proxy-active';
+  badge.title = proxyUrl || '';
+}
+
+async function loadNetworkSettingsIntoForm() {
+  try {
+    const cfg = await api('/api/settings/network');
+    const en = document.getElementById('networkProxyEnabled');
+    const url = document.getElementById('networkProxyUrl');
+    if (en) en.checked = Boolean(cfg.enabled);
+    if (url) url.value = cfg.proxy_url || '';
+    updateNetworkProxyBadge(Boolean(cfg.enabled), cfg.proxy_url || '');
+  } catch {
+    // Settings card still works with defaults if the endpoint is temporarily unavailable.
+  }
+}
+
+function initNetworkSettingsControls() {
+  const form = document.getElementById('networkSettingsForm');
+  if (!form) return;
+  const en = document.getElementById('networkProxyEnabled');
+  const url = document.getElementById('networkProxyUrl');
+  const status = document.getElementById('networkProxyStatus');
+  const testBtn = document.getElementById('networkProxyTestBtn');
+  const setStatus = (text) => { if (status) status.textContent = text || ''; };
+
+  en?.addEventListener('change', () => {
+    updateNetworkProxyBadge(en.checked, url?.value || '');
+    setStatus(en.checked ? 'Enter the proxy address, then save.' : 'Direct connection will be used after saving.');
+  });
+  url?.addEventListener('input', () => {
+    if (en?.checked) updateNetworkProxyBadge(true, url.value);
+  });
+  form.querySelectorAll('[data-proxy-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (url) url.value = btn.dataset.proxyPreset || '';
+      if (en) en.checked = true;
+      updateNetworkProxyBadge(true, url?.value || '');
+      setStatus('Preset filled — save to apply.');
+      url?.focus();
+    });
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    setStatus('Saving…');
+    try {
+      const saved = await api('/api/settings/network', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: Boolean(en?.checked), proxy_url: (url?.value || '').trim() }),
+      });
+      if (en) en.checked = Boolean(saved.enabled);
+      if (url) url.value = saved.proxy_url || '';
+      updateNetworkProxyBadge(Boolean(saved.enabled), saved.proxy_url || '');
+      setStatus(saved.enabled ? '✓ Saved — internet requests now use this proxy.' : '✓ Saved — direct connection.');
+      showToast(saved.enabled ? 'Proxy settings saved' : 'Proxy disabled — using direct connection');
+    } catch (err) {
+      setStatus(`⚠️ ${err.message}`);
+      showToast(err.message);
+    } finally {
+      if (submit) submit.disabled = false;
+    }
+  });
+  testBtn?.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    setStatus('Testing connection…');
+    try {
+      const res = await api('/api/settings/network/test', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: Boolean(en?.checked), proxy_url: (url?.value || '').trim() }),
+      });
+      const via = res.used_proxy ? ` via ${res.used_proxy}` : ' (direct)';
+      setStatus(res.ok ? `✓ ${res.message} ${res.latency_ms} ms${via}` : `⚠️ ${res.message}${via}`);
+    } catch (err) {
+      setStatus(`⚠️ ${err.message}`);
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
+  void loadNetworkSettingsIntoForm();
+}
+
 export function initSecondaryViews(cbs) {
   callbacks = cbs;
 
@@ -91,32 +186,57 @@ export function initSecondaryViews(cbs) {
     callbacks.switchMode('notebook');
     setTimeout(() => document.getElementById('composerInput')?.focus(), 60);
   });
-  document.getElementById('viewerCheckUpdateBtn')?.addEventListener('click', async () => {
+  const closeViewerMoreMenu = () => {
+    const menu = document.getElementById('viewerMoreMenu');
+    const btn = document.getElementById('viewerMoreBtn');
+    if (menu) menu.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  };
+  const openViewerMoreMenu = () => {
+    const menu = document.getElementById('viewerMoreMenu');
+    const btn = document.getElementById('viewerMoreBtn');
+    if (menu) menu.hidden = false;
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  };
+  const toggleViewerMoreMenu = (ev) => {
+    ev?.stopPropagation?.();
+    const menu = document.getElementById('viewerMoreMenu');
+    if (!menu) return;
+    if (menu.hidden) openViewerMoreMenu(); else closeViewerMoreMenu();
+  };
+  const runViewerDownloadOrUpdate = async () => {
     if (state.viewerTarget?.kind !== 'received') return;
     const subId = state.viewerTarget.id;
-    const btn = document.getElementById('viewerCheckUpdateBtn');
     const sub = activeViewerSub;
-    if (btn) btn.disabled = true;
-    try {
-      if (sub?.has_update) {
-        await receiveSubscriptionById(subId, { reopenInViewer: true });
-      } else {
-        const checked = await checkSubscriptionById(subId, { silentUpToDate: false });
-        if (checked) {
-          setViewerToolbarMode(true, checked);
-          if (checked.has_update) {
-            await receiveSubscriptionById(subId, { reopenInViewer: true });
-          }
-        }
-      }
-    } finally {
-      if (btn) btn.disabled = false;
+    closeViewerMoreMenu();
+    if (sub?.has_update || !sub?.installed_edition) {
+      await receiveSubscriptionById(subId, { reopenInViewer: true });
+    } else {
+      const checked = await checkSubscriptionById(subId, { silentUpToDate: false });
+      if (checked?.has_update) await receiveSubscriptionById(subId, { reopenInViewer: true });
     }
+  };
+  const runViewerCheckOnly = async () => {
+    if (state.viewerTarget?.kind !== 'received') return;
+    closeViewerMoreMenu();
+    await checkSubscriptionById(state.viewerTarget.id, { silentUpToDate: false });
+  };
+  document.getElementById('viewerMoreBtn')?.addEventListener('click', toggleViewerMoreMenu);
+  document.addEventListener('click', (ev) => {
+    if (ev.target.closest('.viewer-more-wrap')) return;
+    closeViewerMoreMenu();
   });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeViewerMoreMenu();
+  });
+  document.getElementById('viewerCheckUpdateBtn')?.addEventListener('click', runViewerDownloadOrUpdate);
+  document.getElementById('viewerMoreCheckBtn')?.addEventListener('click', runViewerCheckOnly);
   document.getElementById('viewerShareSubBtn')?.addEventListener('click', () => {
+    closeViewerMoreMenu();
     if (state.viewerTarget?.kind !== 'received' || !activeViewerSub) return;
     openShareQrModal({ kind: 'received', id: activeViewerSub.id, title: activeViewerSub.title });
   });
+  document.getElementById('viewerLiveSiteLink')?.addEventListener('click', closeViewerMoreMenu);
   document.getElementById('viewerAutoUpdateCheck')?.addEventListener('change', async (ev) => {
     if (state.viewerTarget?.kind !== 'received') return;
     const subId = state.viewerTarget.id;
@@ -149,9 +269,9 @@ export function initSecondaryViews(cbs) {
       document.getElementById(id)?.classList.toggle('active', id === activeId);
     });
   };
-  document.getElementById('vpDesktopBtn').addEventListener('click', () => setViewport(null, 'vpDesktopBtn'));
-  document.getElementById('vpTabletBtn').addEventListener('click', () => setViewport('tablet-preview', 'vpTabletBtn'));
-  document.getElementById('vpMobileBtn').addEventListener('click', () => setViewport('mobile-preview', 'vpMobileBtn'));
+  document.getElementById('vpDesktopBtn').addEventListener('click', () => { setViewport(null, 'vpDesktopBtn'); closeViewerMoreMenu(); });
+  document.getElementById('vpTabletBtn').addEventListener('click', () => { setViewport('tablet-preview', 'vpTabletBtn'); closeViewerMoreMenu(); });
+  document.getElementById('vpMobileBtn').addEventListener('click', () => { setViewport('mobile-preview', 'vpMobileBtn'); closeViewerMoreMenu(); });
 
   // Always push Studio's active Dark / Warm Paper theme into the embedded .oru book on every navigation!
   document.getElementById('builtinViewerFrame')?.addEventListener('load', () => {
@@ -356,6 +476,7 @@ export function initSecondaryViews(cbs) {
 
   // Settings controls
   document.getElementById('uiLangSelect').addEventListener('change', (e) => callbacks.applyLang(e.target.value));
+  initNetworkSettingsControls();
   const scSel = document.getElementById('sendShortcutSelect');
   scSel.value = state.sendShortcut;
   scSel.addEventListener('change', (e) => {
@@ -1168,9 +1289,12 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   const liveLink = document.getElementById('viewerLiveSiteLink');
   const rebuildBtn = document.getElementById('rebuildViewerBtn');
   const quickPubBtn = document.getElementById('viewerQuickPublishBtn');
+  const moreCheckBtn = document.getElementById('viewerMoreCheckBtn');
+  const menuDivider = document.getElementById('viewerMenuDivider');
 
   const hasSource = !isReadOnly && state.book?.has_astro_source !== false;
   const hasFeed = Boolean(isReadOnly && sub && (sub.rss_feed_url || sub.site_kind === 'rss_site'));
+  const isSyncing = Boolean(sub && subSyncState.has(sub.id));
 
   if (backBtn) backBtn.hidden = !isReadOnly;
   if (titleEl) {
@@ -1179,9 +1303,11 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
       : (state.book?.meta?.title || 'Book Preview');
   }
   if (roBadge) {
-    roBadge.hidden = !isReadOnly && hasSource;
+    // In subscription view the status chip below already communicates state;
+    // keep the old "Subscription/Offline copy" pill only for authored copies.
+    roBadge.hidden = isReadOnly || hasSource;
     roBadge.className = 'sub-badge';
-    roBadge.textContent = '☁️ Subscription';
+    roBadge.textContent = '📥 Offline copy';
     roBadge.title = 'Offline copy — updates arrive as new editions; subscribers cannot edit the original site.';
   }
   if (statusChip) {
@@ -1201,20 +1327,25 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   if (rebuildBtn) rebuildBtn.hidden = isReadOnly;
   if (quickPubBtn) quickPubBtn.hidden = !hasSource;
   if (shareBtn) shareBtn.hidden = !(isReadOnly && sub);
+  if (moreCheckBtn) moreCheckBtn.hidden = !isReadOnly;
+  if (menuDivider) menuDivider.hidden = !isReadOnly;
 
   if (updBtn) {
-    updBtn.hidden = !isReadOnly;
-    const isSyncing = Boolean(sub && subSyncState.has(sub.id));
+    const canDownload = Boolean(isReadOnly && sub && !isSyncing && (sub.has_update || !sub.installed_edition || sub.last_error));
+    updBtn.hidden = !canDownload;
     updBtn.disabled = isSyncing;
-    updBtn.className = `${sub?.has_update ? 'primary-btn' : 'ghost-btn'} compact-btn`;
-    updBtn.textContent = isSyncing
-      ? '⏳ Syncing…'
-      : sub?.has_update && sub?.available_edition
-        ? `⬇ Receive update (v${sub.available_edition})`
-        : '🔄 Check for updates';
-    updBtn.title = sub?.has_update && sub?.available_edition
-      ? `Download offline edition v${sub.available_edition}`
-      : 'Check for newer offline editions';
+    const primaryAction = Boolean(sub?.has_update || !sub?.installed_edition);
+    updBtn.className = `${primaryAction ? 'primary-btn' : 'ghost-btn'} compact-btn`;
+    if (!sub?.installed_edition) {
+      updBtn.textContent = '⬇ Download';
+      updBtn.title = 'Download the offline edition';
+    } else if (sub?.has_update && sub?.available_edition) {
+      updBtn.textContent = '⬇ Update';
+      updBtn.title = `Download offline edition v${sub.available_edition}`;
+    } else {
+      updBtn.textContent = '↻ Retry';
+      updBtn.title = 'Retry syncing this subscription';
+    }
   }
   if (autoWrap && autoChk) {
     autoWrap.hidden = !(isReadOnly && sub);
@@ -1224,6 +1355,11 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
     liveLink.hidden = !(isReadOnly && sub?.site_url);
     if (sub?.site_url) liveLink.href = sub.site_url;
   }
+
+  const moreMenu = document.getElementById('viewerMoreMenu');
+  const moreBtn = document.getElementById('viewerMoreBtn');
+  if (moreMenu) moreMenu.hidden = true;
+  if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
 
   if (!hasFeed && activeViewerDisplayMode === 'feed') {
     void setViewerDisplayMode('book', { persist: false });
