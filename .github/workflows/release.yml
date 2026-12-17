@@ -79,7 +79,7 @@ jobs:
 
   macos-bundle:
     name: macOS App Bundle (.zip)
-    runs-on: macos-14
+    runs-on: macos-latest
     # Keep this job optional so a macOS runner outage never blocks the release;
     # the publish job still attaches macOS when the runner is available.
     continue-on-error: true
