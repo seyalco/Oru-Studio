@@ -18,6 +18,12 @@ import {
   showConfirmDialog,
   showToast,
 } from './api.js';
+import {
+  buildIdentityAvatarHtml,
+  openShareQrModal,
+  renderSubscriptionPreview,
+  wireAvatarFallbacks,
+} from './palette.js';
 import { renderStagedTimeBanner, sendNowMessage, openScheduleModal } from './stream.js';
 import { state } from './state.js';
 
@@ -87,13 +93,29 @@ export function initSecondaryViews(cbs) {
   });
   document.getElementById('viewerCheckUpdateBtn')?.addEventListener('click', async () => {
     if (state.viewerTarget?.kind !== 'received') return;
+    const subId = state.viewerTarget.id;
     const btn = document.getElementById('viewerCheckUpdateBtn');
+    const sub = activeViewerSub;
     if (btn) btn.disabled = true;
     try {
-      await receiveSubscriptionById(state.viewerTarget.id, { reopenInViewer: true });
+      if (sub?.has_update) {
+        await receiveSubscriptionById(subId, { reopenInViewer: true });
+      } else {
+        const checked = await checkSubscriptionById(subId, { silentUpToDate: false });
+        if (checked) {
+          setViewerToolbarMode(true, checked);
+          if (checked.has_update) {
+            await receiveSubscriptionById(subId, { reopenInViewer: true });
+          }
+        }
+      }
     } finally {
       if (btn) btn.disabled = false;
     }
+  });
+  document.getElementById('viewerShareSubBtn')?.addEventListener('click', () => {
+    if (state.viewerTarget?.kind !== 'received' || !activeViewerSub) return;
+    openShareQrModal({ kind: 'received', id: activeViewerSub.id, title: activeViewerSub.title });
   });
   document.getElementById('viewerAutoUpdateCheck')?.addEventListener('change', async (ev) => {
     if (state.viewerTarget?.kind !== 'received') return;
@@ -106,7 +128,7 @@ export function initSecondaryViews(cbs) {
       });
       await refreshSubscriptions({ silent: true });
       setViewerToolbarMode(true, updated);
-      showToast(checked ? `Auto-Update enabled for "${updated.title}"` : `Manual Receive mode for "${updated.title}"`);
+      showToast(checked ? `Auto-update enabled for ${updated.title}` : `Manual updates set for ${updated.title}`);
     } catch (err) {
       ev.currentTarget.checked = !checked;
       showToast(err.message);
@@ -736,10 +758,46 @@ export async function renderMediaVault(opts = {}) {
 
 let activeViewerDisplayMode = 'book'; // 'book' | 'feed'
 let activeViewerSub = null;
+const subSyncState = new Map(); // id -> { phase: 'checking' | 'downloading', label: string }
+const justUpdatedIds = new Set();
+let feedViewState = {
+  subId: null,
+  snap: null,
+  query: '',
+  filter: 'all', // 'all' | 'post' | 'thread'
+  visibleCount: 40,
+};
+let feedScrollObserver = null;
 
-async function setViewerDisplayMode(mode) {
+function savedViewerTabFor(subId) {
+  try {
+    const v = localStorage.getItem(`oru-viewer-tab:${subId}`);
+    return v === 'feed' || v === 'book' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistViewerTabFor(subId, mode) {
+  if (!subId) return;
+  try {
+    localStorage.setItem(`oru-viewer-tab:${subId}`, mode);
+  } catch {}
+}
+
+function replayCrossfade(el) {
+  if (!el) return;
+  el.style.animation = 'none';
+  void el.offsetWidth;
+  el.style.animation = '';
+}
+
+async function setViewerDisplayMode(mode, { persist = true } = {}) {
   const wantFeed = mode === 'feed';
   activeViewerDisplayMode = wantFeed ? 'feed' : 'book';
+  if (persist && state.viewerTarget?.kind === 'received' && state.viewerTarget.id) {
+    persistViewerTabFor(state.viewerTarget.id, activeViewerDisplayMode);
+  }
 
   const frame = document.getElementById('builtinViewerFrame');
   const feedStage = document.getElementById('viewerFeedStage');
@@ -751,8 +809,20 @@ async function setViewerDisplayMode(mode) {
     b.classList.toggle('active', b.dataset.vmode === activeViewerDisplayMode);
   });
 
-  if (frame) frame.hidden = wantFeed;
-  if (feedStage) feedStage.hidden = !wantFeed;
+  if (frame) {
+    frame.hidden = wantFeed;
+    if (!wantFeed) {
+      replayCrossfade(frame);
+      try { frame.contentWindow?.scrollTo?.(0, 0); } catch {}
+    }
+  }
+  if (feedStage) {
+    feedStage.hidden = !wantFeed;
+    if (wantFeed) {
+      feedStage.scrollTop = 0;
+      replayCrossfade(feedStage);
+    }
+  }
   if (vpSwitch) vpSwitch.hidden = wantFeed;
   if (wantFeed) {
     if (tocSel) tocSel.hidden = true;
@@ -766,64 +836,320 @@ async function setViewerDisplayMode(mode) {
   }
 }
 
-async function renderViewerRssFeed() {
+function feedDateGroupLabel(iso) {
+  if (!iso) return 'Earlier';
+  const dayKey = localDayKey(iso);
+  if (!dayKey) return 'Earlier';
+  const todayKey = localDayKey(new Date());
+  const yestKey = localDayKey(new Date(Date.now() - 86400e3));
+  if (dayKey === todayKey) return 'Today';
+  if (dayKey === yestKey) return 'Yesterday';
+  const d = new Date(`${dayKey}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return dayKey;
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function renderFeedSkeleton(stage) {
+  stage.innerHTML = `
+    <div class="viewer-feed-inner">
+      <div class="feed-hero">
+        <div class="feed-hero-identity">
+          <div class="sub-avatar lg" style="background:var(--surface-3);">📰</div>
+          <div style="flex:1;display:flex;flex-direction:column;gap:0.5rem;">
+            <div class="skel-line lg"></div>
+            <div class="skel-line md"></div>
+            <div class="skel-line sm"></div>
+          </div>
+        </div>
+      </div>
+      ${[0, 1, 2, 3].map(() => `
+        <div class="feed-skeleton-card">
+          <div class="skel-line lg"></div>
+          <div class="skel-line md"></div>
+          <div class="skel-line sm"></div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function friendlyFeedErrorMessage(raw) {
+  const msg = String(raw || '').trim();
+  if (!msg) return 'Could not load the latest feed right now.';
+  if (/dns|resolve|connect|network|timed out|timeout|unreachable/i.test(msg)) {
+    return 'Could not reach the site right now. Check your connection and try again.';
+  }
+  if (/http\s+404/i.test(msg)) return 'This site’s feed address was not found (HTTP 404).';
+  if (/http\s+5\d\d/i.test(msg)) return 'The site is temporarily unavailable. Try again in a moment.';
+  if (/not a valid rss|xml|parse/i.test(msg)) return 'The feed could not be read cleanly. Try refreshing later.';
+  return msg.slice(0, 180);
+}
+
+function renderFeedItemsList() {
+  const listEl = document.getElementById('viewerFeedList');
+  if (!listEl || !feedViewState.snap) return;
+  if (feedScrollObserver) {
+    feedScrollObserver.disconnect();
+    feedScrollObserver = null;
+  }
+
+  const allItems = feedViewState.snap.items || [];
+  const q = feedViewState.query.trim().toLowerCase();
+  const filtered = allItems.filter((it) => {
+    if (feedViewState.filter === 'post' && it.kind === 'thread') return false;
+    if (feedViewState.filter === 'thread' && it.kind !== 'thread') return false;
+    if (!q) return true;
+    const hay = `${it.title || ''} ${it.summary || ''} ${(it.tags || []).join(' ')}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!allItems.length) {
+    listEl.innerHTML = `
+      <div class="feed-empty-state">
+        <div style="font-size:2rem;">📭</div>
+        <strong>No posts yet</strong>
+        <span class="sub">New posts will appear here after sync.</span>
+      </div>`;
+    return;
+  }
+
+  if (!filtered.length) {
+    listEl.innerHTML = `
+      <div class="feed-empty-state">
+        <div style="font-size:1.75rem;">🔍</div>
+        <strong>No matching items</strong>
+        <span class="sub">Try a different search term or switch back to All.</span>
+        <button type="button" class="ghost-btn compact-btn" id="feedClearFilterBtn">Clear filters</button>
+      </div>`;
+    document.getElementById('feedClearFilterBtn')?.addEventListener('click', () => {
+      feedViewState.query = '';
+      feedViewState.filter = 'all';
+      feedViewState.visibleCount = 40;
+      const inp = document.getElementById('viewerFeedSearch');
+      if (inp) inp.value = '';
+      document.querySelectorAll('#viewerFeedFilters .cat-pill').forEach((p) => {
+        p.classList.toggle('active', p.dataset.ffilter === 'all');
+      });
+      renderFeedItemsList();
+    });
+    return;
+  }
+
+  const slice = filtered.slice(0, feedViewState.visibleCount);
+  const groups = [];
+  const byLabel = new Map();
+  for (const it of slice) {
+    const label = feedDateGroupLabel(it.published_at);
+    if (!byLabel.has(label)) {
+      const g = { label, items: [] };
+      byLabel.set(label, g);
+      groups.push(g);
+    }
+    byLabel.get(label).items.push(it);
+  }
+
+  listEl.innerHTML = groups
+    .map((g) => `
+      <section class="feed-date-group">
+        <div class="feed-date-header"><span>${escapeHtml(g.label)}</span></div>
+        ${g.items
+          .map((it) => {
+            const kindIcon = it.kind === 'thread' ? '🧵' : '📝';
+            const timeLabel = it.published_at ? formatLocalTime(it.published_at) : '';
+            const relLabel = it.published_at ? formatRelativeTime(it.published_at) : '';
+            const timeTitle = it.published_at ? formatLocalDateTime(it.published_at) : '';
+            const tagsHtml = (it.tags || [])
+              .slice(0, 6)
+              .map((t) => `<span class="topic-pill">#${escapeHtml(t)}</span>`)
+              .join('');
+            const titleEl = it.link
+              ? `<a class="viewer-feed-card-title" href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer" dir="auto"><span aria-hidden="true">${kindIcon}</span><span>${escapeHtml(it.title || 'Update')}</span></a>`
+              : `<strong class="viewer-feed-card-title" dir="auto"><span aria-hidden="true">${kindIcon}</span><span>${escapeHtml(it.title || 'Update')}</span></strong>`;
+            return `
+              <article class="viewer-feed-card">
+                <div class="viewer-feed-card-top">
+                  ${titleEl}
+                  ${timeLabel ? `<time class="viewer-feed-time" title="${escapeHtml(timeTitle)}">${escapeHtml(relLabel || timeLabel)}</time>` : ''}
+                </div>
+                ${it.summary ? `<p class="viewer-feed-summary" dir="auto">${escapeHtml(it.summary)}</p>` : ''}
+                <div class="viewer-feed-card-foot">
+                  <div class="feed-tags">${tagsHtml}</div>
+                  ${it.link ? `<a class="ghost-btn compact-btn" href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer">🌐 Open original</a>` : ''}
+                </div>
+              </article>`;
+          })
+          .join('')}
+      </section>`)
+    .join('');
+
+  if (filtered.length > slice.length) {
+    const remaining = filtered.length - slice.length;
+    const moreWrap = document.createElement('div');
+    moreWrap.className = 'feed-load-more';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'ghost-btn compact-btn';
+    moreBtn.textContent = `Load more (${remaining} remaining)`;
+    const loadMore = () => {
+      feedViewState.visibleCount += 40;
+      renderFeedItemsList();
+    };
+    moreBtn.addEventListener('click', loadMore);
+    moreWrap.appendChild(moreBtn);
+    listEl.appendChild(moreWrap);
+
+    if (typeof IntersectionObserver === 'function') {
+      feedScrollObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            loadMore();
+          }
+        },
+        { root: document.getElementById('viewerFeedStage'), rootMargin: '200px' }
+      );
+      feedScrollObserver.observe(moreWrap);
+    }
+  }
+}
+
+async function renderViewerRssFeed({ forceRefresh = false } = {}) {
   const stage = document.getElementById('viewerFeedStage');
   if (!stage || state.viewerTarget?.kind !== 'received') return;
   const subId = state.viewerTarget.id;
-  stage.innerHTML = '<div class="viewer-feed-inner"><div class="sub">Loading latest RSS/Atom updates…</div></div>';
+
+  const isSameSub = feedViewState.subId === subId && feedViewState.snap && !forceRefresh;
+  if (!isSameSub) {
+    renderFeedSkeleton(stage);
+  }
+
   try {
-    const snap = await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed`);
+    const snap = isSameSub
+      ? feedViewState.snap
+      : await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed`);
+    if (state.viewerTarget?.kind !== 'received' || state.viewerTarget.id !== subId) return;
+
+    feedViewState = {
+      subId,
+      snap,
+      query: isSameSub ? feedViewState.query : '',
+      filter: isSameSub ? feedViewState.filter : 'all',
+      visibleCount: 40,
+    };
+
     const dir = snap.dir === 'rtl' ? 'rtl' : 'ltr';
     const items = snap.items || [];
     const sub = activeViewerSub;
     const isRssOnly = sub?.site_kind === 'rss_site';
+    const articlesCount = items.filter((i) => i.kind !== 'thread').length;
+    const threadsCount = items.filter((i) => i.kind === 'thread').length;
+    const heroTitle = snap.title || sub?.title || 'Feed';
+    const heroAuthor = snap.author || sub?.author || '';
+    const heroDesc = snap.description || sub?.description || '';
+    const heroSiteUrl = snap.site_url || sub?.site_url || '';
+    const heroFavicon = snap.favicon_url || sub?.favicon_url || null;
+    const heroLang = snap.lang || sub?.language || '';
+    const updatedRel = snap.updated_at ? formatRelativeTime(snap.updated_at) : '';
 
     stage.innerHTML = `
       <div class="viewer-feed-inner" dir="${dir}">
-        <div class="viewer-feed-head">
-          <div>
-            <h2>${escapeHtml(snap.title || sub?.title || 'Feed')}</h2>
-            <div class="sub">${items.length} recent update${items.length === 1 ? '' : 's'}${isRssOnly ? ' · Live RSS stream (switch to 📖 Book for offline archive)' : ' · Companion RSS notification stream'}</div>
+        <header class="feed-hero">
+          <div class="feed-hero-top">
+            <div class="feed-hero-identity">
+              ${buildIdentityAvatarHtml({
+                title: heroTitle,
+                faviconUrl: heroFavicon,
+                siteKind: sub?.site_kind || 'rss_site',
+                size: 'lg',
+              })}
+              <div class="feed-hero-title-wrap">
+                <div class="sub-title-row">
+                  <h2 dir="auto">${escapeHtml(heroTitle)}</h2>
+                  <span class="${isRssOnly ? 'rss-site-pill' : 'sub-badge'}">${isRssOnly ? '📰 RSS feed' : '📖 Oru edition'}</span>
+                  ${heroLang ? `<span class="lang-chip">${escapeHtml(heroLang.toUpperCase())} · ${dir.toUpperCase()}</span>` : ''}
+                </div>
+                ${heroDesc ? `<p class="feed-hero-desc" dir="auto">${escapeHtml(heroDesc)}</p>` : ''}
+                <div class="feed-hero-meta">
+                  ${heroAuthor ? `<span>✍️ ${escapeHtml(heroAuthor)}</span><span>·</span>` : ''}
+                  <span>${items.length} item${items.length === 1 ? '' : 's'}</span>
+                  ${updatedRel ? `<span>·</span><span>Updated ${escapeHtml(updatedRel)}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="row-gap" style="flex-wrap:wrap;">
+              <button type="button" class="ghost-btn compact-btn" id="viewerFeedRefreshBtn">↻ Refresh</button>
+              <button type="button" class="ghost-btn compact-btn" id="viewerFeedToBookBtn">📖 Open book</button>
+              ${heroSiteUrl ? `<a class="ghost-btn compact-btn" href="${escapeHtml(heroSiteUrl)}" target="_blank" rel="noopener noreferrer">🌐 Open live site</a>` : ''}
+            </div>
           </div>
-          <div class="row-gap">
-            <button type="button" class="ghost-btn compact-btn" id="viewerFeedRefreshBtn">↻ Refresh</button>
-            <button type="button" class="ghost-btn compact-btn" id="viewerFeedToBookBtn">📖 Open Book View</button>
+        </header>
+
+        <div class="feed-toolbar">
+          <div class="feed-search-wrap">
+            <input id="viewerFeedSearch" type="search" placeholder="Search posts &amp; threads…" value="${escapeHtml(feedViewState.query)}" aria-label="Search within feed" />
+          </div>
+          <div class="feed-filter-chips" id="viewerFeedFilters" role="group" aria-label="Filter feed items">
+            <button type="button" class="cat-pill ${feedViewState.filter === 'all' ? 'active' : ''}" data-ffilter="all">All (${items.length})</button>
+            <button type="button" class="cat-pill ${feedViewState.filter === 'post' ? 'active' : ''}" data-ffilter="post">📝 Articles (${articlesCount})</button>
+            <button type="button" class="cat-pill ${feedViewState.filter === 'thread' ? 'active' : ''}" data-ffilter="thread">🧵 Threads (${threadsCount})</button>
           </div>
         </div>
-        <div class="viewer-feed-list">
-          ${items.length
-            ? items
-                .map((it) => {
-                  const dateText = it.published_at ? escapeHtml(formatLocalDateTime(it.published_at)) : '';
-                  const kindIcon = it.kind === 'thread' ? '🧵' : '📝';
-                  const tagsHtml = (it.tags || [])
-                    .slice(0, 5)
-                    .map((t) => `<span class="topic-pill">#${escapeHtml(t)}</span>`)
-                    .join('');
-                  return `
-                    <article class="viewer-feed-card">
-                      <div class="viewer-feed-card-top">
-                        <strong>${kindIcon} ${escapeHtml(it.title || 'Update')}</strong>
-                        <span class="sub">${dateText}</span>
-                      </div>
-                      ${it.summary ? `<p class="viewer-feed-summary">${escapeHtml(it.summary)}</p>` : ''}
-                      <div class="viewer-feed-card-foot">
-                        <div class="row-gap" style="flex-wrap:wrap;">${tagsHtml}</div>
-                        ${it.link ? `<a class="ghost-btn compact-btn" href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer">🌐 Read on Site</a>` : ''}
-                      </div>
-                    </article>
-                  `;
-                })
-                .join('')
-            : '<div class="muted" style="padding:1.2rem;text-align:center;">No feed entries available.</div>'}
-        </div>
+
+        <div id="viewerFeedList" class="viewer-feed-list"></div>
       </div>
     `;
-    document.getElementById('viewerFeedRefreshBtn')?.addEventListener('click', () => void renderViewerRssFeed());
+
+    wireAvatarFallbacks(stage);
+    renderFeedItemsList();
+
+    document.getElementById('viewerFeedRefreshBtn')?.addEventListener('click', () => void renderViewerRssFeed({ forceRefresh: true }));
     document.getElementById('viewerFeedToBookBtn')?.addEventListener('click', () => void setViewerDisplayMode('book'));
+    document.getElementById('viewerFeedSearch')?.addEventListener('input', (ev) => {
+      feedViewState.query = ev.currentTarget.value || '';
+      feedViewState.visibleCount = 40;
+      renderFeedItemsList();
+    });
+    document.querySelectorAll('#viewerFeedFilters .cat-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        feedViewState.filter = btn.dataset.ffilter || 'all';
+        feedViewState.visibleCount = 40;
+        document.querySelectorAll('#viewerFeedFilters .cat-pill').forEach((x) => {
+          x.classList.toggle('active', x === btn);
+        });
+        renderFeedItemsList();
+      });
+    });
   } catch (err) {
-    stage.innerHTML = `<div class="viewer-feed-inner"><div class="sync-error">${escapeHtml(err.message)}</div></div>`;
+    stage.innerHTML = `
+      <div class="viewer-feed-inner">
+        <div class="feed-error-state">
+          <div style="font-size:1.85rem;">⚠️</div>
+          <strong>Could not load feed</strong>
+          <span class="sub">${escapeHtml(friendlyFeedErrorMessage(err.message))}</span>
+          <div class="row-gap">
+            <button type="button" class="primary-btn compact-btn" id="viewerFeedRetryBtn">↻ Retry</button>
+            <button type="button" class="ghost-btn compact-btn" id="viewerFeedFallbackBookBtn">📖 Open Offline Book</button>
+          </div>
+        </div>
+      </div>`;
+    document.getElementById('viewerFeedRetryBtn')?.addEventListener('click', () => void renderViewerRssFeed({ forceRefresh: true }));
+    document.getElementById('viewerFeedFallbackBookBtn')?.addEventListener('click', () => void setViewerDisplayMode('book'));
   }
+}
+
+function buildStatusChipInfo(sub, syncInfo) {
+  if (syncInfo) {
+    return { cls: 'status-syncing', label: 'Syncing…' };
+  }
+  if (sub?.last_error) {
+    return { cls: 'status-error', label: 'Needs attention' };
+  }
+  if (!sub?.installed_edition) {
+    return { cls: 'status-pending', label: 'Ready to download' };
+  }
+  if (sub?.has_update) {
+    return { cls: 'status-update', label: 'Update available' };
+  }
+  return { cls: 'status-synced', label: 'Synced' };
 }
 
 function setViewerToolbarMode(isReadOnly, sub = null) {
@@ -831,12 +1157,14 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   const backBtn = document.getElementById('viewerBackToSubsBtn');
   const titleEl = document.getElementById('viewerBookTitle');
   const roBadge = document.getElementById('viewerReadOnlyBadge');
+  const statusChip = document.getElementById('viewerStatusChip');
   const edBadge = document.getElementById('viewerEditableBadge');
   const modeSwitch = document.getElementById('viewerDisplaySwitch');
   const writeBtn = document.getElementById('viewerWriteNowBtn');
   const updBtn = document.getElementById('viewerCheckUpdateBtn');
   const autoWrap = document.getElementById('viewerAutoUpdateWrap');
   const autoChk = document.getElementById('viewerAutoUpdateCheck');
+  const shareBtn = document.getElementById('viewerShareSubBtn');
   const liveLink = document.getElementById('viewerLiveSiteLink');
   const rebuildBtn = document.getElementById('rebuildViewerBtn');
   const quickPubBtn = document.getElementById('viewerQuickPublishBtn');
@@ -847,12 +1175,24 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   if (backBtn) backBtn.hidden = !isReadOnly;
   if (titleEl) {
     titleEl.textContent = isReadOnly
-      ? (sub?.title || 'Subscribed Book')
+      ? (sub?.title || 'Subscription')
       : (state.book?.meta?.title || 'Book Preview');
   }
   if (roBadge) {
     roBadge.hidden = !isReadOnly && hasSource;
-    roBadge.textContent = sub?.site_kind === 'rss_site' ? '🔒 Read-Only · RSS' : '🔒 Read-Only';
+    roBadge.className = 'sub-badge';
+    roBadge.textContent = '☁️ Subscription';
+    roBadge.title = 'Offline copy — updates arrive as new editions; subscribers cannot edit the original site.';
+  }
+  if (statusChip) {
+    if (isReadOnly && sub) {
+      const st = buildStatusChipInfo(sub, subSyncState.get(sub.id));
+      statusChip.hidden = false;
+      statusChip.className = `status-chip ${st.cls}`;
+      statusChip.innerHTML = `<i class="status-dot"></i>${escapeHtml(st.label)}`;
+    } else {
+      statusChip.hidden = true;
+    }
   }
   if (edBadge) edBadge.hidden = !hasSource;
   if (modeSwitch) modeSwitch.hidden = !hasFeed;
@@ -860,16 +1200,21 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   if (writeBtn) writeBtn.hidden = !hasSource;
   if (rebuildBtn) rebuildBtn.hidden = isReadOnly;
   if (quickPubBtn) quickPubBtn.hidden = !hasSource;
+  if (shareBtn) shareBtn.hidden = !(isReadOnly && sub);
 
   if (updBtn) {
     updBtn.hidden = !isReadOnly;
+    const isSyncing = Boolean(sub && subSyncState.has(sub.id));
+    updBtn.disabled = isSyncing;
     updBtn.className = `${sub?.has_update ? 'primary-btn' : 'ghost-btn'} compact-btn`;
-    updBtn.textContent = sub?.has_update && sub?.available_edition
-      ? `⬇ Update`
-      : '↻ Check';
+    updBtn.textContent = isSyncing
+      ? '⏳ Syncing…'
+      : sub?.has_update && sub?.available_edition
+        ? `⬇ Receive update (v${sub.available_edition})`
+        : '🔄 Check for updates';
     updBtn.title = sub?.has_update && sub?.available_edition
-      ? `Download v${sub.available_edition}`
-      : 'Check & Receive latest update';
+      ? `Download offline edition v${sub.available_edition}`
+      : 'Check for newer offline editions';
   }
   if (autoWrap && autoChk) {
     autoWrap.hidden = !(isReadOnly && sub);
@@ -881,7 +1226,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   }
 
   if (!hasFeed && activeViewerDisplayMode === 'feed') {
-    void setViewerDisplayMode('book');
+    void setViewerDisplayMode('book', { persist: false });
   }
 }
 
@@ -944,16 +1289,21 @@ export async function loadOrCompileViewer() {
   await compileAndLoadViewer();
 }
 
-export async function openReceivedBookInViewer(subId, initialMode = 'book') {
+export async function openReceivedBookInViewer(subId, initialMode = null) {
   state.viewerTarget = { kind: 'received', id: subId };
-  activeViewerDisplayMode = initialMode === 'feed' ? 'feed' : 'book';
+  const preferred = initialMode || savedViewerTabFor(subId) || 'book';
+  activeViewerDisplayMode = preferred === 'feed' ? 'feed' : 'book';
   callbacks.switchMode('viewer', { preserveViewerTarget: true });
   try {
     const info = await api(`/api/received-viewer/${encodeURIComponent(subId)}/info`);
     const sub = info.subscription || null;
+    const hasFeed = Boolean(sub && (sub.rss_feed_url || sub.site_kind === 'rss_site'));
+    if (activeViewerDisplayMode === 'feed' && !hasFeed) {
+      activeViewerDisplayMode = 'book';
+    }
     setViewerToolbarMode(true, sub);
     applyViewerMetadata(info);
-    await setViewerDisplayMode(activeViewerDisplayMode);
+    await setViewerDisplayMode(activeViewerDisplayMode, { persist: Boolean(initialMode) });
   } catch (err) {
     showToast(`Could not open book: ${err.message}`);
   }
@@ -1012,11 +1362,11 @@ export function populateForms() {
   const srcBadge = document.getElementById('bookSourceBadge');
   if (srcBadge) {
     const hasAstro = state.book.has_astro_source !== false;
-    srcBadge.className = hasAstro ? 'author-source-pill' : 'ro-pill';
-    srcBadge.textContent = hasAstro ? '✍️ Astro' : '🔒 Read-Only';
+    srcBadge.className = hasAstro ? 'author-source-pill' : 'sub-badge';
+    srcBadge.textContent = hasAstro ? '✍️ Astro' : '📥 Offline copy';
     srcBadge.title = hasAstro
       ? 'Editable Astro source present on this device (write & publish enabled)'
-      : 'Read-only compiled .oru (no Astro source)';
+      : 'Compiled offline edition (read-only — no Astro source on this device)';
   }
 
   document.getElementById('setTitle').value = m.title;
@@ -1163,15 +1513,57 @@ function renderLanStatus(st) {
   }
 }
 
-// ── RECEIVED BOOKS & SUBSCRIPTIONS (STRICT READ-ONLY) ────────────────────────
+// ── SUBSCRIPTIONS & OFFLINE LIBRARY ──────────────────────────────────────────
+
+let inlinePreviewSeq = 0;
+let inlinePreviewTimer = null;
+
+async function fetchInlineSubPreview(rawUrl) {
+  const box = document.getElementById('subInlinePreview');
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    renderSubscriptionPreview(box, null);
+    return;
+  }
+  const seq = ++inlinePreviewSeq;
+  renderSubscriptionPreview(box, { loading: true });
+  try {
+    const data = await api('/api/subscriptions/preview', {
+      method: 'POST',
+      body: JSON.stringify({ source: trimmed }),
+    });
+    if (seq !== inlinePreviewSeq) return;
+    renderSubscriptionPreview(box, { data });
+  } catch (err) {
+    if (seq !== inlinePreviewSeq) return;
+    renderSubscriptionPreview(box, { error: err.message });
+  }
+}
 
 function initSubscriptionsView() {
   const form = document.getElementById('addSubscriptionForm');
+  const input = document.getElementById('subSourceInput');
+  const previewBtn = document.getElementById('subPreviewBtn');
   const addAndReceiveBtn = document.getElementById('subAddAndReceiveBtn');
   const checkAllBtn = document.getElementById('checkAllSubsBtn');
 
+  previewBtn?.addEventListener('click', () => void fetchInlineSubPreview(input?.value || ''));
+  input?.addEventListener('paste', () => {
+    setTimeout(() => void fetchInlineSubPreview(input.value), 30);
+  });
+  input?.addEventListener('input', () => {
+    if (inlinePreviewTimer) clearTimeout(inlinePreviewTimer);
+    const val = input.value.trim();
+    if (!val) {
+      renderSubscriptionPreview(document.getElementById('subInlinePreview'), null);
+      return;
+    }
+    if (/^(https?:\/\/|oru:\/\/|\/)/i.test(val) && val.length >= 10) {
+      inlinePreviewTimer = setTimeout(() => void fetchInlineSubPreview(val), 520);
+    }
+  });
+
   async function submitSubscription(receiveNow) {
-    const input = document.getElementById('subSourceInput');
     const autoChk = document.getElementById('subAutoUpdateCheck');
     const statusEl = document.getElementById('subFormStatus');
     const source = (input.value || '').trim();
@@ -1179,7 +1571,8 @@ function initSubscriptionsView() {
       input.focus();
       return;
     }
-    statusEl.textContent = receiveNow ? 'Checking & receiving read-only .oru…' : 'Checking release metadata…';
+    statusEl.textContent = receiveNow ? 'Subscribing & downloading offline copy…' : 'Checking metadata…';
+    if (addAndReceiveBtn) addAndReceiveBtn.disabled = true;
     try {
       const sub = await api('/api/subscriptions', {
         method: 'POST',
@@ -1191,14 +1584,25 @@ function initSubscriptionsView() {
       });
       input.value = '';
       autoChk.checked = false;
+      renderSubscriptionPreview(document.getElementById('subInlinePreview'), null);
+      if (receiveNow) {
+        justUpdatedIds.add(sub.id);
+        setTimeout(() => { justUpdatedIds.delete(sub.id); }, 1800);
+      }
       statusEl.textContent = receiveNow
-        ? `✓ Received "${sub.title}" v${sub.installed_edition || ''}`
-        : `✓ Subscribed to "${sub.title}" — click Receive when ready`;
+        ? `✅ ${sub.title} downloaded (v${sub.installed_edition || 'latest'})`
+        : `✅ Subscribed to ${sub.title}`;
       await refreshSubscriptions();
-      showToast(receiveNow ? `Received "${sub.title}"` : `Subscribed to "${sub.title}"`);
+      showToast(
+        receiveNow
+          ? `✅ ${sub.title} downloaded (v${sub.installed_edition || 'latest'})`
+          : `✅ Subscribed to ${sub.title}`
+      );
     } catch (err) {
-      statusEl.textContent = `Error: ${err.message}`;
+      statusEl.textContent = `Could not add: ${err.message}`;
       showToast(err.message);
+    } finally {
+      if (addAndReceiveBtn) addAndReceiveBtn.disabled = false;
     }
   }
 
@@ -1215,6 +1619,10 @@ export async function refreshSubscriptions({ silent = false } = {}) {
     state.subscriptions = await api('/api/subscriptions');
     updateReceivedRailBadge();
     renderSubscriptions();
+    if (state.viewerTarget?.kind === 'received' && state.viewerTarget.id) {
+      const match = (state.subscriptions || []).find((s) => s.id === state.viewerTarget.id);
+      if (match) setViewerToolbarMode(true, match);
+    }
   } catch (err) {
     if (!silent) showToast(`Could not load subscriptions: ${err.message}`);
   }
@@ -1222,31 +1630,92 @@ export async function refreshSubscriptions({ silent = false } = {}) {
 
 export async function checkAllSubscriptionsNow() {
   const btn = document.getElementById('checkAllSubsBtn');
-  if (btn) btn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Checking…';
+  }
+  for (const s of state.subscriptions || []) {
+    subSyncState.set(s.id, { phase: 'checking', label: 'Checking for updates…' });
+  }
+  renderSubscriptions();
   try {
     state.subscriptions = await api('/api/subscriptions/check-all', { method: 'POST' });
+    for (const s of state.subscriptions || []) subSyncState.delete(s.id);
     updateReceivedRailBadge();
     renderSubscriptions();
     const updates = state.subscriptions.filter((s) => s.has_update).length;
-    showToast(updates ? `${updates} book update(s) available — click Receive Update` : 'All subscribed books are up to date');
+    showToast(updates ? `✨ ${updates} update${updates === 1 ? '' : 's'} available` : '✅ All subscriptions are up to date');
   } catch (err) {
+    subSyncState.clear();
+    renderSubscriptions();
     showToast(`Check failed: ${err.message}`);
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔄 Check all updates';
+    }
+  }
+}
+
+async function checkSubscriptionById(id, { silentUpToDate = false } = {}) {
+  subSyncState.set(id, { phase: 'checking', label: 'Checking for updates…' });
+  renderSubscriptions();
+  if (state.viewerTarget?.kind === 'received' && state.viewerTarget.id === id && activeViewerSub) {
+    setViewerToolbarMode(true, activeViewerSub);
+  }
+  try {
+    const updated = await api(`/api/subscriptions/${encodeURIComponent(id)}/check`, { method: 'POST' });
+    subSyncState.delete(id);
+    await refreshSubscriptions({ silent: true });
+    if (updated.has_update) {
+      showToast(`✨ Update available for ${updated.title} (v${updated.available_edition || 'new'})`);
+    } else if (!silentUpToDate) {
+      showToast(`✅ ${updated.title} is up to date`);
+    }
+    return updated;
+  } catch (err) {
+    subSyncState.delete(id);
+    await refreshSubscriptions({ silent: true });
+    showToast(`Could not check updates: ${err.message}`);
+    return null;
   }
 }
 
 async function receiveSubscriptionById(id, { reopenInViewer = false } = {}) {
-  showToast('Receiving read-only update…');
+  const subBefore = (state.subscriptions || []).find((s) => s.id === id) || activeViewerSub;
+  const estSize = subBefore?.available_size_bytes
+    ? ` (${formatBytes(subBefore.available_size_bytes)})`
+    : '';
+  subSyncState.set(id, {
+    phase: 'downloading',
+    label: `Downloading offline edition${estSize}…`,
+  });
+  renderSubscriptions();
+  if (state.viewerTarget?.kind === 'received' && state.viewerTarget.id === id && subBefore) {
+    setViewerToolbarMode(true, subBefore);
+  }
   try {
     const rep = await api(`/api/subscriptions/${encodeURIComponent(id)}/receive`, { method: 'POST' });
+    subSyncState.delete(id);
+    justUpdatedIds.add(id);
+    setTimeout(() => {
+      justUpdatedIds.delete(id);
+      document.querySelector(`.sub-card[data-sub-id="${CSS.escape(id)}"]`)?.classList.remove('just-updated');
+    }, 1800);
     await refreshSubscriptions({ silent: true });
-    showToast(rep.message || 'Received latest release');
+    const title = rep.subscription?.title || subBefore?.title || 'Subscription';
+    const ed = rep.subscription?.installed_edition;
+    const xferNote = rep.downloaded_files > 0
+      ? ` · ${rep.downloaded_files} file${rep.downloaded_files === 1 ? '' : 's'} (${formatBytes(rep.downloaded_bytes)})`
+      : '';
+    showToast(ed ? `✅ ${title} updated to v${ed}${xferNote}` : `✅ ${rep.message || 'Synced latest edition'}`);
     if (reopenInViewer) {
       await openReceivedBookInViewer(id);
     }
   } catch (err) {
-    showToast(`Receive failed: ${err.message}`);
+    subSyncState.delete(id);
+    await refreshSubscriptions({ silent: true });
+    showToast(`Update failed: ${err.message}`);
   }
 }
 
@@ -1257,10 +1726,10 @@ function updateReceivedRailBadge() {
   dot.hidden = !hasAnyUpdate;
 }
 
-function sourceBadgeLabel(kind) {
-  if (kind === 'lan') return '📡 LAN';
-  if (kind === 'local') return '📁 Local';
-  return '🌐 Network';
+function sourceTransportLabel(kind) {
+  if (kind === 'lan') return '📡 Local Wi-Fi';
+  if (kind === 'local') return '📁 Local folder';
+  return '🌐 Internet';
 }
 
 function renderSubscriptions() {
@@ -1272,95 +1741,166 @@ function renderSubscriptions() {
   const updatesCount = subs.filter((s) => s.has_update).length;
   if (countLabel) {
     countLabel.textContent = subs.length
-      ? `${subs.length} subscribed book${subs.length === 1 ? '' : 's'} · ${updatesCount} update${updatesCount === 1 ? '' : 's'} waiting · Explicit manual update by default`
-      : 'No subscribed books yet. Paste any Network, LAN, or Local release link above.';
+      ? `${subs.length} subscription${subs.length === 1 ? '' : 's'} · ${updatesCount ? `${updatesCount} update${updatesCount === 1 ? '' : 's'} available` : 'All synced'}`
+      : 'No subscriptions yet — paste any website or Oru link above to preview and follow.';
   }
 
   list.innerHTML = '';
   if (!subs.length) {
-    list.innerHTML =
-      '<div class="muted" style="padding:0.5rem 0;">Books you receive here are strictly <strong>read-only compiled .oru exports</strong> — you will never overwrite the author’s source, and updates only download when you click <strong>Receive / Update</strong> (unless you turn on Auto-Update for a specific book).</div>';
+    list.innerHTML = `
+      <div class="feed-empty-state">
+        <div style="font-size:2rem;">📚</div>
+        <strong>Your offline library is empty</strong>
+        <span class="sub" style="max-inline-size:28rem;">Paste a website URL, Oru link, or scan a QR code to keep live offline editions that stay in sync whenever new updates arrive.</span>
+      </div>`;
     return;
   }
 
   for (const sub of subs) {
     const isInstalled = Boolean(sub.installed_edition);
-    const card = document.createElement('div');
-    card.className = `sub-card ${sub.has_update ? 'has-update' : ''}`;
-
-    const versionLine = isInstalled
-      ? `Installed: v${escapeHtml(sub.installed_edition)} (${formatBytes(sub.installed_size_bytes)})`
-      : 'Not downloaded yet — click Receive to download';
-
-    const updatePill = sub.has_update
-      ? `<span class="update-pill">✨ ${isInstalled ? `Update v${escapeHtml(sub.available_edition || 'new')} available` : `Ready to receive${sub.available_edition ? ` v${escapeHtml(sub.available_edition)}` : ''}`}</span>`
-      : '<span class="sub">✅ Up to date</span>';
-
-    const rssPill = sub.site_kind === 'rss_site'
-      ? '<span class="rss-site-pill">📰 RSS Reader</span>'
+    const syncInfo = subSyncState.get(sub.id) || null;
+    const isSyncing = Boolean(syncInfo);
+    const status = buildStatusChipInfo(sub, syncInfo);
+    const editionLabel = sub.installed_edition || sub.available_edition || '';
+    const langChip = sub.language
+      ? `<span class="lang-chip">${escapeHtml(sub.language.toUpperCase())}${sub.dir ? ` · ${escapeHtml(sub.dir.toUpperCase())}` : ''}</span>`
       : '';
+    const editionChip = editionLabel
+      ? `<span class="edition-chip" title="Edition v${escapeHtml(editionLabel)}">v${escapeHtml(editionLabel)}</span>`
+      : '';
+
+    const syncedAt = sub.installed_at || sub.last_checked_at;
+    const secondaryParts = [];
+    if (sub.author) secondaryParts.push(`By ${sub.author}`);
+    if (isInstalled) {
+      secondaryParts.push(
+        syncedAt
+          ? `Offline copy · last synced ${formatRelativeTime(syncedAt)}`
+          : 'Offline copy'
+      );
+    } else {
+      secondaryParts.push('Not downloaded yet · ready to sync');
+    }
+
+    const sizeText = isInstalled && sub.installed_size_bytes
+      ? formatBytes(sub.installed_size_bytes)
+      : sub.available_size_bytes
+        ? `~${formatBytes(sub.available_size_bytes)}`
+        : '';
+    const kindLabel = sub.site_kind === 'rss_site' ? '📰 RSS feed' : '📖 Oru edition';
+    const hasFeed = Boolean(sub.rss_feed_url || sub.site_kind === 'rss_site');
+
+    const card = document.createElement('article');
+    card.dataset.subId = sub.id;
+    card.className = [
+      'sub-card',
+      sub.has_update && !isSyncing ? 'has-update' : '',
+      isSyncing ? 'is-syncing' : '',
+      justUpdatedIds.has(sub.id) ? 'just-updated' : '',
+    ].filter(Boolean).join(' ');
+
+    const receiveBtnLabel = isSyncing
+      ? (syncInfo.phase === 'checking' ? '⏳ Checking…' : '⏳ Updating…')
+      : !isInstalled
+        ? `⬇ Download${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}`
+        : `⬇ Receive update${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}`;
 
     card.innerHTML = `
       <div class="sub-card-head">
-        <div>
-          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-            <strong>${escapeHtml(sub.title || 'Subscribed Book')}</strong>
-            <span class="ro-pill">🔒 Read-Only</span>
-            ${rssPill}
-            <span class="source-pill">${sourceBadgeLabel(sub.source_kind)}</span>
-            ${updatePill}
-          </div>
-          <div class="sub" style="margin-block-start:0.2rem;">
-            ${sub.author ? `By ${escapeHtml(sub.author)} · ` : ''}${versionLine}
+        <div class="sub-card-identity">
+          ${buildIdentityAvatarHtml({
+            title: sub.title,
+            faviconUrl: sub.favicon_url,
+            siteKind: sub.site_kind,
+            hasUpdate: sub.has_update && !isSyncing,
+          })}
+          <div class="sub-card-heading">
+            <div class="sub-title-row">
+              <strong dir="auto">${escapeHtml(sub.title || 'Subscription')}</strong>
+              <span class="sub-badge" title="Offline copy — updates arrive as new editions; subscribers cannot edit the original site.">☁️ Subscription</span>
+              ${langChip}
+              ${editionChip}
+              <span class="status-chip ${status.cls}"><i class="status-dot"></i>${escapeHtml(status.label)}</span>
+            </div>
+            <div class="sub-secondary-line">${escapeHtml(secondaryParts.join(' · '))}</div>
           </div>
         </div>
-        <button type="button" class="tiny-btn danger sub-del-btn" title="Unsubscribe &amp; remove local .oru">🗑</button>
+        <button type="button" class="tiny-btn danger sub-del-btn" title="Unsubscribe &amp; remove local copy" aria-label="Unsubscribe from ${escapeHtml(sub.title || 'subscription')}">🗑</button>
       </div>
-      ${sub.available_changelog ? `<div class="sub">${escapeHtml(sub.available_changelog)}</div>` : ''}
-      ${sub.last_sync_summary ? `<div class="sub">${escapeHtml(sub.last_sync_summary)}</div>` : ''}
-      ${sub.last_error ? `<div class="sync-error">${escapeHtml(sub.last_error)}</div>` : ''}
-      <div class="sub-card-source" dir="ltr">${escapeHtml(sub.source)}</div>
-      <div class="sub-card-actions">
-        <div class="row-gap" style="flex-wrap:wrap;">
-          ${isInstalled ? '<button type="button" class="primary-btn compact-btn sub-read-btn">📖 Read Offline</button>' : ''}
-          <button type="button" class="${sub.has_update || !isInstalled ? 'primary-btn' : 'ghost-btn'} compact-btn sub-receive-btn">
-            ${!isInstalled ? '⬇ Receive Book' : sub.has_update ? `⬇ Receive Update${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}` : '⬇ Re-check & Update'}
-          </button>
-          <button type="button" class="ghost-btn compact-btn sub-check-btn">🔍 Check</button>
-          ${sub.site_url ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.site_url)}" target="_blank" rel="noopener noreferrer">🌐 Live Site</a>` : ''}
+
+      ${isSyncing ? `
+        <div class="sub-progress-wrap" role="status" aria-live="polite">
+          <div class="sub" style="color:var(--fg);font-weight:600;">${escapeHtml(syncInfo.label)}</div>
+          <div class="sub-progress-track"><i class="sub-progress-fill is-indeterminate"></i></div>
         </div>
-        <label class="check-row" style="font-size:0.78rem;">
+      ` : ''}
+
+      ${sub.last_error && !isSyncing ? `
+        <div class="sub-error-row" role="alert">
+          <span>⚠️ ${escapeHtml(sub.last_error)}</span>
+          <button type="button" class="ghost-btn compact-btn sub-retry-btn">↻ Retry</button>
+        </div>
+      ` : ''}
+
+      <div class="sub-meta-row">
+        <span class="sub-meta-item">🕒 ${syncedAt ? `Last synced ${escapeHtml(formatRelativeTime(syncedAt))}` : 'Never synced'}</span>
+        <span class="sub-meta-item">${kindLabel}</span>
+        <span class="sub-meta-item">${sourceTransportLabel(sub.source_kind)}</span>
+        ${sizeText ? `<span class="sub-meta-item">💾 ${escapeHtml(sizeText)}</span>` : ''}
+        <label class="check-row" style="font-size:0.75rem;margin-inline-start:auto;">
           <input type="checkbox" class="sub-auto-toggle" ${sub.auto_update ? 'checked' : ''} />
-          <span>Auto-Update</span>
+          <span>Auto-update: <strong>${sub.auto_update ? 'On' : 'Off'}</strong></span>
         </label>
       </div>
+
+      <div class="sub-card-actions">
+        <div class="row-gap" style="flex-wrap:wrap;">
+          ${isInstalled ? `<button type="button" class="${sub.has_update ? 'ghost-btn' : 'primary-btn'} compact-btn sub-read-btn">📖 Open book</button>` : ''}
+          ${(sub.has_update || !isInstalled)
+            ? `<button type="button" class="primary-btn compact-btn sub-receive-btn" ${isSyncing ? 'disabled' : ''}>${receiveBtnLabel}</button>`
+            : `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''}>${isSyncing ? '⏳ Checking…' : '🔄 Check for updates'}</button>`}
+          ${isInstalled && sub.has_update
+            ? `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''} title="Re-check feed metadata">🔄 Re-check</button>`
+            : ''}
+          ${isInstalled && hasFeed
+            ? `<button type="button" class="ghost-btn compact-btn sub-feed-btn">📰 Feed</button>`
+            : ''}
+          ${sub.site_url
+            ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.site_url)}" target="_blank" rel="noopener noreferrer">🌐 Live site</a>`
+            : ''}
+          <button type="button" class="ghost-btn compact-btn sub-share-btn" title="Share subscription via QR" aria-label="Share ${escapeHtml(sub.title || 'subscription')} via QR">📱 Share</button>
+        </div>
+      </div>
+
+      <details class="sub-details">
+        <summary>Details &amp; release notes</summary>
+        <div class="sub-details-body">
+          ${sub.description ? `<div dir="auto">${escapeHtml(sub.description)}</div>` : ''}
+          ${sub.available_changelog ? `<div><strong>What’s new:</strong> <span dir="auto">${escapeHtml(sub.available_changelog)}</span></div>` : ''}
+          ${sub.last_sync_summary ? `<div class="sub-details-note" title="Incremental sync reuses unchanged files automatically">${escapeHtml(sub.last_sync_summary)}</div>` : ''}
+          <div class="sub-card-source" dir="ltr">${escapeHtml(sub.source)}</div>
+          <div class="sub-details-note">Updates arrive as new offline editions; the original site is never modified.</div>
+        </div>
+      </details>
     `;
 
-    card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id));
-    card.querySelector('.sub-receive-btn')?.addEventListener('click', async (ev) => {
-      const btn = ev.currentTarget;
-      btn.disabled = true;
-      try {
-        await receiveSubscriptionById(sub.id);
-      } finally {
-        btn.disabled = false;
-      }
+    wireAvatarFallbacks(card);
+    card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id, 'book'));
+    card.querySelector('.sub-feed-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id, 'feed'));
+    card.querySelector('.sub-share-btn')?.addEventListener('click', () => {
+      openShareQrModal({ kind: 'received', id: sub.id, title: sub.title });
     });
-    card.querySelector('.sub-check-btn')?.addEventListener('click', async (ev) => {
-      const btn = ev.currentTarget;
-      btn.disabled = true;
-      try {
-        const updated = await api(`/api/subscriptions/${encodeURIComponent(sub.id)}/check`, { method: 'POST' });
-        await refreshSubscriptions({ silent: true });
-        showToast(
-          updated.has_update
-            ? `Update available for "${updated.title}" (v${updated.available_edition || 'new'})`
-            : `"${updated.title}" is up to date`
-        );
-      } catch (err) {
-        showToast(`Check failed: ${err.message}`);
-      } finally {
-        btn.disabled = false;
+    card.querySelector('.sub-receive-btn')?.addEventListener('click', () => {
+      void receiveSubscriptionById(sub.id);
+    });
+    card.querySelector('.sub-check-btn')?.addEventListener('click', () => {
+      void checkSubscriptionById(sub.id);
+    });
+    card.querySelector('.sub-retry-btn')?.addEventListener('click', () => {
+      if (!isInstalled || sub.has_update) {
+        void receiveSubscriptionById(sub.id);
+      } else {
+        void checkSubscriptionById(sub.id);
       }
     });
     card.querySelector('.sub-auto-toggle')?.addEventListener('change', async (ev) => {
@@ -1373,8 +1913,8 @@ function renderSubscriptions() {
         await refreshSubscriptions({ silent: true });
         showToast(
           checked
-            ? `Auto-Update enabled for "${sub.title}"`
-            : `Switched "${sub.title}" back to manual Receive`
+            ? `Auto-update enabled for ${sub.title}`
+            : `Manual updates set for ${sub.title}`
         );
       } catch (err) {
         ev.currentTarget.checked = !checked;
@@ -1383,15 +1923,15 @@ function renderSubscriptions() {
     });
     card.querySelector('.sub-del-btn')?.addEventListener('click', async () => {
       const ok = await showConfirmDialog(
-        'Unsubscribe from Book?',
-        `Remove "${sub.title}" and delete its local read-only .oru file? You can re-subscribe anytime.`,
+        'Unsubscribe?',
+        `Remove "${sub.title}" and delete its local offline copy? You can subscribe again anytime.`,
         'Unsubscribe',
         true
       );
       if (!ok) return;
       await api(`/api/subscriptions/${encodeURIComponent(sub.id)}`, { method: 'DELETE' });
       await refreshSubscriptions({ silent: true });
-      showToast(`Unsubscribed from "${sub.title}"`);
+      showToast(`Unsubscribed from ${sub.title}`);
     });
 
     list.appendChild(card);

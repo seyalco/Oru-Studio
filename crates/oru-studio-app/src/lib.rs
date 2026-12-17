@@ -36,9 +36,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subscriptions::{
     add_subscription, check_all_subscriptions, check_subscription, get_subscription,
-    list_subscriptions, receive_subscription, received_oru_path, remove_subscription,
-    run_auto_updates, update_subscription_settings, AddSubscriptionRequest,
-    UpdateSubscriptionSettingsRequest,
+    list_subscriptions, preview_subscription, receive_subscription, received_oru_path,
+    remove_subscription, run_auto_updates, update_subscription_settings, AddSubscriptionRequest,
+    PreviewSubscriptionRequest, UpdateSubscriptionSettingsRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock, Semaphore};
@@ -289,6 +289,10 @@ fn build_app_router(state: StudioState) -> Router {
         .route(
             "/api/subscriptions",
             get(api_list_subscriptions).post(api_add_subscription),
+        )
+        .route(
+            "/api/subscriptions/preview",
+            post(api_preview_subscription),
         )
         .route(
             "/api/subscriptions/check-all",
@@ -1647,7 +1651,7 @@ async fn api_share_book_qr(
                     "share_url": share_url,
                     "raw_url": net_feed,
                     "qr_svg": qr_svg,
-                    "notice": "Remote public link is active — recipients can subscribe and receive Read-Only updates from anywhere over the internet."
+                    "notice": "Internet link is active — anyone with this link can subscribe and receive offline updates from anywhere."
                 })),
             )
                 .into_response();
@@ -1712,7 +1716,7 @@ async fn api_share_book_qr(
                 "share_url": share_url,
                 "raw_url": lan_feed,
                 "qr_svg": qr_svg,
-                "notice": "Local Wi-Fi link is active — keep both devices on the same Wi-Fi network or hotspot to subscribe and receive this Read-Only book."
+                "notice": "Keep both devices on the same network to receive updates."
             })),
         )
             .into_response();
@@ -1766,7 +1770,7 @@ async fn api_share_subscription_qr(
                 "share_url": share_url,
                 "raw_url": sub.source,
                 "qr_svg": qr_svg,
-                "notice": "Sharing the Read-Only public subscription link. Recipients can subscribe from anywhere."
+                "notice": "Anyone with this link can subscribe and receive offline editions from anywhere."
             })),
         )
             .into_response();
@@ -1814,7 +1818,7 @@ async fn api_share_subscription_qr(
                 "share_url": share_url,
                 "raw_url": lan_feed,
                 "qr_svg": qr_svg,
-                "notice": "Local Wi-Fi link is active — keep both devices on the same Wi-Fi network or hotspot to receive this Read-Only book."
+                "notice": "Keep both devices on the same network to receive updates."
             })),
         )
             .into_response();
@@ -2462,6 +2466,19 @@ async fn api_list_subscriptions(State(st): State<StudioState>) -> impl IntoRespo
     Json(list_subscriptions(&st.workspace_dir))
 }
 
+async fn api_preview_subscription(
+    Json(req): Json<PreviewSubscriptionRequest>,
+) -> Response {
+    match preview_subscription(&req.source).await {
+        Ok(preview) => (StatusCode::OK, Json(preview)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn api_add_subscription(
     State(st): State<StudioState>,
     Json(req): Json<AddSubscriptionRequest>,
@@ -2591,7 +2608,33 @@ async fn api_subscription_feed(
             .into_response();
     };
     match astro_site::fetch_rss_feed_snapshot(&client, &target_url).await {
-        Ok(snapshot) => (StatusCode::OK, Json(snapshot)).into_response(),
+        Ok(mut snapshot) => {
+            if snapshot.author.trim().is_empty() && !sub.author.trim().is_empty() {
+                snapshot.author = sub.author.clone();
+            }
+            if snapshot.description.trim().is_empty() && !sub.description.trim().is_empty() {
+                snapshot.description = sub.description.clone();
+            }
+            if snapshot.favicon_url.is_none() {
+                snapshot.favicon_url = sub.favicon_url.clone();
+            }
+            if snapshot.title.trim().is_empty() && !sub.title.trim().is_empty() {
+                snapshot.title = sub.title.clone();
+            }
+            if sub.site_kind == "oru" {
+                if let Some(ref lang) = sub.language {
+                    if !lang.trim().is_empty() {
+                        snapshot.lang = lang.clone();
+                    }
+                }
+                if let Some(ref dir) = sub.dir {
+                    if dir == "ltr" || dir == "rtl" {
+                        snapshot.dir = dir.clone();
+                    }
+                }
+            }
+            (StatusCode::OK, Json(snapshot)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -5302,5 +5345,164 @@ Rendered identically in Studio and compiled .oru!
         assert_eq!(native_sub["site_kind"], "oru");
         assert_eq!(native_sub["title"], "Native Astro Edition");
         assert!(native_sub["installed_edition"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn subscription_preview_metadata_and_compat_deserialization() {
+        // 1. Legacy subscriptions.json entries lacking additive fields still deserialize cleanly.
+        let legacy_json = json!({
+            "id": "sub-legacy001",
+            "source": "https://example.org/oru-feed.json",
+            "source_kind": "network",
+            "title": "Legacy Book",
+            "oru_filename": "sub-legacy001.oru",
+            "added_at": "2026-12-01T00:00:00Z"
+        });
+        let parsed: subscriptions::ReceivedSubscription =
+            serde_json::from_value(legacy_json).expect("legacy subscription must deserialize");
+        assert_eq!(parsed.site_kind, "oru");
+        assert!(parsed.language.is_none());
+        assert!(parsed.dir.is_none());
+        assert!(parsed.favicon_url.is_none());
+
+        // 2. Spin up Studio app + mock RSS site & native Oru site.
+        let ws = TempDir::new().unwrap();
+        let state = StudioState::new(ws.path().to_path_buf(), 0);
+        let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app_addr = app_listener.local_addr().unwrap();
+        state.set_loopback_port(app_addr.port());
+        let router = build_app_router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(app_listener, router).await;
+        });
+        let base = format!("http://{app_addr}");
+        let client = reqwest::Client::new();
+
+        // Publish a native book to preview
+        let book = create_book(
+            ws.path(),
+            "Preview Native Book",
+            Some("preview-native"),
+            Some("Seyal"),
+            Some("fa"),
+        )
+        .unwrap();
+        seed_entry(ws.path(), &book.meta.slug, "intro");
+        push(
+            ws.path(),
+            &book.meta.slug,
+            "intro",
+            "سلام دنیا",
+            Some("2026-12-16T08:00:00Z"),
+        );
+        let pub_req = PublishRequest {
+            mode: "instant".into(),
+            single_html: false,
+            sync_remote: false,
+            bump_edition: Some(false),
+            changelog: Some("Initial Persian preview".into()),
+            include_upcoming: false,
+        };
+        export_and_publish(ws.path(), &book.meta.slug, &pub_req, app_addr.port(), None).unwrap();
+
+        let feed_url = format!("{base}/published/preview-native/oru-feed.json");
+        let native_site = Router::new().route(
+            "/",
+            get(move || {
+                let fh = feed_url.clone();
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        format!(
+                            r#"<!doctype html><html lang="fa" dir="rtl"><head>
+                            <title>Preview Native Book</title>
+                            <link rel="icon" href="/brand/icon.png" />
+                            <link rel="alternate" type="application/oru+json" href="{fh}" />
+                            </head><body>Hi</body></html>"#
+                        ),
+                    )
+                }
+            }),
+        );
+        let nl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let na = nl.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(nl, native_site).await;
+        });
+
+        let preview: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/preview"))
+            .json(&json!({ "source": format!("http://{na}/") }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preview["site_kind"], "oru");
+        assert_eq!(preview["title"], "Preview Native Book");
+        assert_eq!(preview["author"], "Seyal");
+        assert_eq!(preview["favicon_url"], format!("http://{na}/brand/icon.png"));
+        assert!(preview["size_bytes"].as_u64().unwrap_or(0) > 0);
+        // Preview must NOT add any subscription!
+        assert!(list_subscriptions(ws.path()).is_empty());
+
+        // 3. RSS-only site preview
+        let rss_site = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        r#"<!doctype html><html lang="en"><head>
+                        <title>Calm Blog</title>
+                        <meta name="description" content="Essays on offline tools" />
+                        <link rel="icon" href="/favicon.svg" />
+                        <link rel="alternate" type="application/rss+xml" href="/rss.xml" />
+                        </head><body></body></html>"#,
+                    )
+                }),
+            )
+            .route(
+                "/rss.xml",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+                        r#"<?xml version="1.0"?><rss version="2.0"><channel>
+                        <title>Calm Blog</title><description>Essays</description><language>en</language>
+                        <item><title>First Essay</title><link>/p/1</link><pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate><description>Hello</description></item>
+                        </channel></rss>"#,
+                    )
+                }),
+            );
+        let rl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ra = rl.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(rl, rss_site).await;
+        });
+
+        let rss_preview: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/preview"))
+            .json(&json!({ "source": format!("http://{ra}/") }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rss_preview["site_kind"], "rss_site");
+        assert_eq!(rss_preview["title"], "Calm Blog");
+        assert_eq!(rss_preview["language"], "en");
+        assert_eq!(rss_preview["dir"], "ltr");
+        assert_eq!(rss_preview["favicon_url"], format!("http://{ra}/favicon.svg"));
+
+        // 4. Empty source returns 400 with clean error
+        let bad_resp = client
+            .post(format!("{base}/api/subscriptions/preview"))
+            .json(&json!({ "source": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
     }
 }

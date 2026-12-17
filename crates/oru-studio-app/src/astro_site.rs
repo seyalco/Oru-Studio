@@ -49,6 +49,7 @@ pub struct RssSiteProbe {
     pub author: String,
     pub description: String,
     pub lang: String,
+    pub favicon_url: Option<String>,
     pub feeds: Vec<DiscoveredFeed>,
     pub item_count: usize,
     pub latest_published: Option<String>,
@@ -70,8 +71,16 @@ pub struct RssFeedEntry {
 pub struct RssFeedSnapshot {
     pub title: String,
     pub site_url: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
     pub lang: String,
     pub dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
     pub items: Vec<RssFeedEntry>,
 }
 
@@ -126,6 +135,15 @@ pub fn discover_native_oru_feed_url(html: &str, base_url: &str) -> Option<String
 /// Finds the first `<link rel="alternate" type="application/rss+xml|atom+xml" href="...">` in HTML.
 pub fn discover_rss_feed_url(html: &str, base_url: &str) -> Option<String> {
     extract_html_site_meta(html, base_url).feed_links.into_iter().next()
+}
+
+/// Finds a site favicon or touch icon URL advertised in HTML `<head>`.
+pub fn discover_favicon_url(html: &str, base_url: &str) -> Option<String> {
+    extract_html_site_meta(html, base_url).favicon_url
+}
+
+pub fn is_rtl_language(lang: &str) -> bool {
+    is_rtl_lang(lang)
 }
 
 /// Fetches a lightweight chronological RSS/Atom notification snapshot for the Viewer's `Feed` tab.
@@ -201,8 +219,12 @@ pub async fn fetch_rss_feed_snapshot(client: &Client, url: &str) -> Result<RssFe
     Ok(RssFeedSnapshot {
         title: probe.title,
         site_url: probe.site_url,
+        author: probe.author,
+        description: probe.description,
         lang: probe.lang,
         dir: dir.to_string(),
+        updated_at: probe.latest_published,
+        favicon_url: probe.favicon_url,
         items,
     })
 }
@@ -229,6 +251,7 @@ pub async fn probe_http_rss_site(
     let mut author = String::new();
     let mut description = String::new();
     let mut lang = String::new();
+    let mut favicon_url: Option<String> = None;
 
     if looks_xml {
         let parsed = parse_rss_or_atom_xml(&body_text).ok_or_else(|| {
@@ -262,6 +285,7 @@ pub async fn probe_http_rss_site(
         title = html_meta.title;
         description = html_meta.description;
         lang = html_meta.lang;
+        favicon_url = html_meta.favicon_url;
         if let Some(origin) = extract_origin(url) {
             site_url = format!("{origin}/");
         }
@@ -398,6 +422,7 @@ pub async fn probe_http_rss_site(
         author,
         description,
         lang,
+        favicon_url,
         feeds,
         item_count,
         latest_published: latest,
@@ -893,6 +918,7 @@ struct HtmlSiteMeta {
     title: String,
     description: String,
     lang: String,
+    favicon_url: Option<String>,
     feed_links: Vec<String>,
 }
 
@@ -942,6 +968,7 @@ fn extract_html_site_meta(html: &str, base_url: &str) -> HtmlSiteMeta {
     }
 
     let mut feed_links = Vec::new();
+    let mut favicon_url: Option<String> = None;
     for cap in link_tag_re.captures_iter(html) {
         if let Some(attrs) = cap.get(1) {
             let a = attrs.as_str();
@@ -956,6 +983,18 @@ fn extract_html_site_meta(html: &str, base_url: &str) -> HtmlSiteMeta {
                         feed_links.push(resolved);
                     }
                 }
+            } else if favicon_url.is_none()
+                && (rel == "icon"
+                    || rel == "shortcut icon"
+                    || rel == "apple-touch-icon"
+                    || rel.split_whitespace().any(|tok| tok == "icon"))
+            {
+                if let Some(href) = extract_attr(a, "href") {
+                    let resolved = resolve_url(base_url, &href);
+                    if resolved.starts_with("http://") || resolved.starts_with("https://") {
+                        favicon_url = Some(resolved);
+                    }
+                }
             }
         }
     }
@@ -964,6 +1003,7 @@ fn extract_html_site_meta(html: &str, base_url: &str) -> HtmlSiteMeta {
         title,
         description,
         lang,
+        favicon_url,
         feed_links,
     }
 }

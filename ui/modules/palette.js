@@ -283,12 +283,22 @@ export function openVaultModal() {
         btn.type = 'button';
         btn.className = 'insp-item';
         if (isActiveSub) btn.style.borderColor = 'var(--accent)';
+        const statusChip = s.last_error
+          ? '<span class="status-chip status-error"><i class="status-dot"></i>Needs attention</span>'
+          : s.has_update
+            ? '<span class="status-chip status-update"><i class="status-dot"></i>Update available</span>'
+            : s.installed_edition
+              ? '<span class="status-chip status-synced"><i class="status-dot"></i>Synced</span>'
+              : '<span class="status-chip status-pending"><i class="status-dot"></i>Ready</span>';
         btn.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
-            <strong>${isActiveSub ? '● ' : ''}${escapeHtml(s.title)}</strong>
-            <span class="ro-pill">🔒 Read-Only</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+            <strong dir="auto">${isActiveSub ? '● ' : ''}${escapeHtml(s.title)}</strong>
+            <div style="display:inline-flex;align-items:center;gap:0.3rem;">
+              <span class="sub-badge" title="Offline copy — updates arrive as new editions; the original site is never modified.">☁️ Subscription</span>
+              ${statusChip}
+            </div>
           </div>
-          <span class="sub">${s.installed_edition ? `v${escapeHtml(s.installed_edition)}` : 'Not received'}${s.has_update ? ' · ✨ Update available' : ''} · ${escapeHtml(s.source_kind)}${s.auto_update ? ' · Auto-Update' : ' · Manual'}</span>
+          <span class="sub">${s.installed_edition ? `Offline copy · v${escapeHtml(s.installed_edition)}` : 'Not downloaded yet'}${s.auto_update ? ' · Auto-update on' : ' · Manual updates'}</span>
         `;
         btn.addEventListener('click', () => {
           document.getElementById('vaultModal').close();
@@ -302,7 +312,8 @@ export function openVaultModal() {
         const qrBtn = document.createElement('button');
         qrBtn.type = 'button';
         qrBtn.className = 'vault-qr-btn';
-        qrBtn.title = `Share Read-Only "${s.title}" via QR Code`;
+        qrBtn.title = `Share subscription "${s.title}" via QR Code`;
+        qrBtn.setAttribute('aria-label', `Share subscription ${s.title}`);
         qrBtn.textContent = '📱 QR';
         qrBtn.addEventListener('click', () => {
           document.getElementById('vaultModal').close();
@@ -401,11 +412,11 @@ async function loadShareQrPayload() {
     syncShareTransportTabs(resolved, includeSource, isAuthored);
 
     const modeBadge = data.mode === 'source'
-      ? '✍️ Editable Astro Source (Local Wi-Fi)'
+      ? '✍️ Editable Astro source (Local Wi-Fi)'
       : resolved === 'remote'
-        ? '🌐 Read-Only Remote Link'
-        : '📡 Read-Only Local Wi-Fi';
-    sub.textContent = `${modeBadge}${data.edition ? ` · v${data.edition}` : ''}`;
+        ? '🌐 Internet Link'
+        : '📡 Local Wi-Fi';
+    sub.textContent = `${activeShareTarget.title} · ${modeBadge}${data.edition ? ` · v${data.edition}` : ''}`;
 
     srcWrap.hidden = !data.can_include_source;
     if (!data.can_include_source) srcChk.checked = false;
@@ -415,10 +426,10 @@ async function loadShareQrPayload() {
       stage.innerHTML = `
         <div class="share-remote-setup">
           <div style="font-size:1.8rem;">🌐</div>
-          <strong>Remote Link Not Configured Yet</strong>
+          <strong>Internet Link Not Configured Yet</strong>
           <p>To let others subscribe from anywhere over the internet, set a <strong>Public Subscription Base URL</strong> in <em>Publish &amp; Sync Settings</em> (Cloudflare R2, GitHub Pages, Dropbox, VPS, etc.).</p>
           <div class="share-remote-setup-actions">
-            <button type="button" class="primary-btn compact-btn" id="shareQrSetupRemoteBtn">⚙ Open Remote Link Settings</button>
+            <button type="button" class="primary-btn compact-btn" id="shareQrSetupRemoteBtn">⚙ Configure Internet Link</button>
             <button type="button" class="ghost-btn compact-btn" id="shareQrUseLanNowBtn">📡 Use Instant Local Wi-Fi</button>
           </div>
         </div>
@@ -436,7 +447,10 @@ async function loadShareQrPayload() {
     if (data.notice) {
       notice.hidden = false;
       notice.className = `share-qr-notice ${data.mode === 'source' || data.lan_unavailable ? 'is-warn' : ''}`;
-      notice.textContent = `${data.same_network_required ? '📡 ' : '🌐 '}${data.notice}`;
+      const noticeText = data.same_network_required && data.mode !== 'source' && !data.lan_unavailable
+        ? 'Keep both devices on the same network to receive updates.'
+        : data.notice;
+      notice.textContent = `${data.same_network_required ? '📡 ' : '🌐 '}${noticeText}`;
     }
 
     if (data.ok && data.qr_svg) {
@@ -445,7 +459,7 @@ async function loadShareQrPayload() {
       linkLabel.textContent = data.mode === 'source'
         ? 'Editable Astro Source Link (Local Wi-Fi)'
         : resolved === 'remote'
-          ? 'Remote Public Subscription Link'
+          ? 'Internet Subscription Link'
           : 'Local Wi-Fi Subscription Link';
       linkCode.textContent = data.share_url || data.raw_url || '';
       if (remoteHint) {
@@ -465,13 +479,159 @@ async function loadShareQrPayload() {
 export function openShareQrModal(target) {
   activeShareTarget = target;
   activeShareTransport = 'auto';
-  document.getElementById('shareQrTitle').textContent = `📱 Share "${target.title}"`;
+  document.getElementById('shareQrTitle').textContent = '📱 Share subscription';
+  document.getElementById('shareQrSub').textContent = target.title || '';
   const srcChk = document.getElementById('shareQrIncludeSource');
-  // Strict Read-Only by default! User must explicitly opt-in to share Astro source.
+  // Subscription sharing by default; user explicitly opts in to share editable Astro source.
   if (srcChk) srcChk.checked = false;
   document.getElementById('shareQrSourceWrap').hidden = target.kind !== 'authored';
   document.getElementById('shareQrModal').showModal();
   loadShareQrPayload();
+}
+
+const AVATAR_PALETTE = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316'];
+
+export function pickAvatarColor(seed) {
+  const s = String(seed || 'O');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+}
+
+export function buildIdentityAvatarHtml({ title, faviconUrl, siteKind, size = '', hasUpdate = false }) {
+  const cleanTitle = String(title || '').trim();
+  const initial = cleanTitle ? Array.from(cleanTitle)[0].toUpperCase() : (siteKind === 'rss_site' ? '📰' : '📖');
+  const bg = pickAvatarColor(cleanTitle || siteKind);
+  const spark = hasUpdate ? '<span class="sub-avatar-spark" title="Update available">✨</span>' : '';
+  const sizeCls = size === 'lg' ? ' lg' : '';
+  if (faviconUrl) {
+    return `<div class="sub-avatar${sizeCls}" style="background:${bg};" data-fallback="${escapeHtml(initial)}"><img src="${escapeHtml(faviconUrl)}" alt="" loading="lazy" decoding="async" />${spark}</div>`;
+  }
+  return `<div class="sub-avatar${sizeCls}" style="background:${bg};"><span>${escapeHtml(initial)}</span>${spark}</div>`;
+}
+
+export function wireAvatarFallbacks(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('.sub-avatar img').forEach((img) => {
+    img.addEventListener('error', () => {
+      const wrap = img.closest('.sub-avatar');
+      const fallback = wrap?.dataset.fallback || '📖';
+      img.remove();
+      if (wrap && !wrap.querySelector('span:not(.sub-avatar-spark)')) {
+        const sp = document.createElement('span');
+        sp.textContent = fallback;
+        wrap.prepend(sp);
+      }
+    }, { once: true });
+  });
+}
+
+function formatPreviewBytes(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+function formatPreviewDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+export function renderSubscriptionPreview(boxEl, stateObj) {
+  if (!boxEl) return;
+  if (!stateObj) {
+    boxEl.hidden = true;
+    boxEl.className = 'sub-preview-card';
+    boxEl.innerHTML = '';
+    return;
+  }
+  boxEl.hidden = false;
+  if (stateObj.loading) {
+    boxEl.className = 'sub-preview-card';
+    boxEl.innerHTML = `
+      <div class="sub-preview-head">
+        <div class="sub-avatar" style="background:var(--surface-3);">🔍</div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:0.4rem;">
+          <div class="skel-line lg"></div>
+          <div class="skel-line sm"></div>
+        </div>
+      </div>
+      <div class="sub">Checking site metadata…</div>`;
+    return;
+  }
+  if (stateObj.error) {
+    boxEl.className = 'sub-preview-card is-error';
+    boxEl.innerHTML = `
+      <div style="display:flex;align-items:center;gap:0.45rem;">
+        <strong>⚠️ Could not preview link</strong>
+      </div>
+      <div class="sub" style="color:var(--fg-soft);">${escapeHtml(stateObj.error)}</div>`;
+    return;
+  }
+  const p = stateObj.data;
+  boxEl.className = 'sub-preview-card';
+  const kindPill = p.site_kind === 'source_import'
+    ? '<span class="author-source-pill">✍️ Editable Astro Source</span>'
+    : p.site_kind === 'rss_site'
+      ? '<span class="rss-site-pill">📰 RSS feed</span>'
+      : '<span class="sub-badge">📖 Oru edition</span>';
+  const langChip = p.language
+    ? `<span class="lang-chip">${escapeHtml(p.language.toUpperCase())}${p.dir ? ` · ${escapeHtml(p.dir.toUpperCase())}` : ''}</span>`
+    : '';
+  const editionChip = p.edition ? `<span class="edition-chip">v${escapeHtml(p.edition)}</span>` : '';
+  const dateText = formatPreviewDate(p.published_at);
+  const sizeText = formatPreviewBytes(p.size_bytes);
+  const metaParts = [
+    p.author ? `By ${p.author}` : '',
+    dateText ? `Updated ${dateText}` : '',
+    sizeText,
+    p.changelog || '',
+  ].filter(Boolean);
+
+  boxEl.innerHTML = `
+    <div class="sub-preview-head">
+      ${buildIdentityAvatarHtml({ title: p.title, faviconUrl: p.favicon_url, siteKind: p.site_kind })}
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:0.25rem;">
+        <div class="sub-title-row">
+          <strong dir="auto">${escapeHtml(p.title || 'Untitled')}</strong>
+          ${kindPill}
+          ${langChip}
+          ${editionChip}
+        </div>
+        ${metaParts.length ? `<div class="sub-preview-meta">${metaParts.map((m) => `<span>${escapeHtml(m)}</span>`).join('<span>·</span>')}</div>` : ''}
+      </div>
+    </div>
+    ${p.description ? `<p class="sub-preview-desc" dir="auto">${escapeHtml(p.description)}</p>` : ''}
+  `;
+  wireAvatarFallbacks(boxEl);
+}
+
+let scanPreviewSeq = 0;
+let scanPreviewTimer = null;
+
+async function fetchScanPreview(rawUrl) {
+  const box = document.getElementById('scanQrPreview');
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    renderSubscriptionPreview(box, null);
+    return;
+  }
+  const seq = ++scanPreviewSeq;
+  renderSubscriptionPreview(box, { loading: true });
+  try {
+    const data = await api('/api/subscriptions/preview', {
+      method: 'POST',
+      body: JSON.stringify({ source: trimmed }),
+    });
+    if (seq !== scanPreviewSeq) return;
+    renderSubscriptionPreview(box, { data });
+  } catch (err) {
+    if (seq !== scanPreviewSeq) return;
+    renderSubscriptionPreview(box, { error: err.message });
+  }
 }
 
 function stopQrCamera() {
@@ -548,8 +708,12 @@ export function openScanQrModal(prefill = '') {
   input.value = prefill;
   document.getElementById('scanQrAutoUpdate').checked = false;
   statusEl.textContent = '';
+  renderSubscriptionPreview(document.getElementById('scanQrPreview'), null);
   dlg.showModal();
   input.focus();
+  if (prefill.trim()) {
+    void fetchScanPreview(prefill.trim());
+  }
 }
 
 export async function handleBookDeepLink(rawLink, opts = {}) {
@@ -578,8 +742,8 @@ export async function handleBookDeepLink(rawLink, opts = {}) {
       return;
     }
 
-    // Read-Only subscription link (`oru://subscribe?url=...`, HTTP/HTTPS, LAN, or local path)
-    setStatus(opts.receiveNow ? 'Subscribing & receiving read-only .oru…' : 'Adding Read-Only subscription…');
+    // Subscription link (`oru://subscribe?url=...`, HTTP/HTTPS, LAN, or local path)
+    setStatus(opts.receiveNow ? 'Subscribing & downloading offline copy…' : 'Adding subscription…');
     const sub = await api('/api/subscriptions', {
       method: 'POST',
       body: JSON.stringify({
@@ -596,8 +760,8 @@ export async function handleBookDeepLink(rawLink, opts = {}) {
     callbacks.switchMode('received');
     showToast(
       opts.receiveNow
-        ? `✅ Received Read-Only book "${sub.title}"`
-        : `✅ Added "${sub.title}" to Subscriptions — click Receive to download`
+        ? `✅ ${sub.title} downloaded (v${sub.installed_edition || 'latest'})`
+        : `✅ Subscribed to ${sub.title}`
     );
   } catch (err) {
     setStatus(`Error: ${err.message}`);
@@ -633,13 +797,37 @@ function initShareAndScanQrModals() {
   });
 
   const scanDlg = document.getElementById('scanQrModal');
-  document.getElementById('closeScanQrBtn')?.addEventListener('click', () => {
+  const scanInput = document.getElementById('scanQrLinkInput');
+  const closeScan = () => {
     stopQrCamera();
+    if (scanPreviewTimer) clearTimeout(scanPreviewTimer);
     scanDlg?.close();
+  };
+  document.getElementById('closeScanQrBtn')?.addEventListener('click', closeScan);
+  document.getElementById('scanQrCancelBtn')?.addEventListener('click', closeScan);
+  scanDlg?.addEventListener('close', () => {
+    stopQrCamera();
+    if (scanPreviewTimer) clearTimeout(scanPreviewTimer);
   });
-  scanDlg?.addEventListener('close', stopQrCamera);
   document.getElementById('scanQrStartCamBtn')?.addEventListener('click', startQrCamera);
   document.getElementById('scanQrStopCamBtn')?.addEventListener('click', stopQrCamera);
+  document.getElementById('scanQrPreviewBtn')?.addEventListener('click', () => {
+    void fetchScanPreview(scanInput?.value || '');
+  });
+  scanInput?.addEventListener('paste', () => {
+    setTimeout(() => void fetchScanPreview(scanInput.value), 30);
+  });
+  scanInput?.addEventListener('input', () => {
+    if (scanPreviewTimer) clearTimeout(scanPreviewTimer);
+    const val = scanInput.value.trim();
+    if (!val) {
+      renderSubscriptionPreview(document.getElementById('scanQrPreview'), null);
+      return;
+    }
+    if (/^(https?:\/\/|oru:\/\/|\/)/i.test(val) && val.length >= 10) {
+      scanPreviewTimer = setTimeout(() => void fetchScanPreview(val), 480);
+    }
+  });
   document.getElementById('scanQrPasteBtn')?.addEventListener('click', async () => {
     const statusEl = document.getElementById('scanQrStatus');
     try {
@@ -648,11 +836,13 @@ function initShareAndScanQrModals() {
         statusEl.textContent = 'Clipboard is empty.';
         return;
       }
-      document.getElementById('scanQrLinkInput').value = txt;
-      statusEl.textContent = 'Pasted link from clipboard.';
+      scanInput.value = txt;
+      statusEl.textContent = 'Pasted link — loading preview…';
+      await fetchScanPreview(txt);
+      statusEl.textContent = '';
     } catch {
       statusEl.textContent = 'Clipboard read blocked — press Ctrl+V (or long-press Paste) inside the input box.';
-      document.getElementById('scanQrLinkInput')?.focus();
+      scanInput?.focus();
     }
   });
   document.getElementById('scanQrForm')?.addEventListener('submit', async (e) => {
@@ -839,9 +1029,9 @@ async function renderPaletteResults() {
     { icon: '🗂️', title: 'Open Media & Voice Vault', sub: 'Browse all voice memos, photos & files', run: () => callbacks.switchMode('media') },
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '🚀', title: 'Publish New Read-Only Release', sub: 'Build & release a new version for local/network subscribers', run: () => callbacks.openQuickPublishModal() },
-    { icon: '📥', title: 'Received Books & Subscriptions', sub: 'Subscribe, explicitly receive updates, or read Read-Only books', run: () => callbacks.switchMode('received') },
-    { icon: '📷', title: 'Scan QR / Paste Book Link', sub: 'Scan a book QR code or paste an oru:// link from clipboard', run: () => openScanQrModal() },
-    { icon: '🔍', title: 'Check All Subscriptions for Updates', sub: 'Check feeds for newer releases without auto-downloading', run: () => { callbacks.switchMode('received'); callbacks.checkAllSubscriptionsNow(); } },
+    { icon: '📥', title: 'Subscriptions & Offline Library', sub: 'Follow websites & books, check for updates, or read offline copies', run: () => callbacks.switchMode('received') },
+    { icon: '📷', title: 'Scan QR / Paste Link', sub: 'Preview and subscribe to any website, QR code, or oru:// link', run: () => openScanQrModal() },
+    { icon: '🔄', title: 'Check All Subscriptions for Updates', sub: 'Check feeds for newer offline editions', run: () => { callbacks.switchMode('received'); callbacks.checkAllSubscriptionsNow(); } },
     { icon: '☁️', title: 'Publish & Delta Sync Settings', sub: 'Export .oru + incremental sync + LAN Read-Only Share', run: () => callbacks.switchMode('publish') },
     { icon: '⏳', title: 'View Upcoming Scheduled Notes', sub: 'Open the Journal upcoming queue', run: () => callbacks.viewUpcomingQueue() },
     { icon: '🕒', title: 'Schedule / Backdate Current Note', sub: 'Pick a past or future date for the composer', run: () => callbacks.openScheduleModal() },

@@ -22,7 +22,7 @@
           <button class="rail-btn" data-mode="journal" data-author-only="1" type="button" title="Daily Journal &amp; Calendar">📅</button>
           <button class="rail-btn" data-mode="media" data-author-only="1" type="button" title="Media &amp; Voice Vault">🗂️</button>
           <button class="rail-btn" data-mode="viewer" type="button" title="Read .oru Book &amp; Feed">📖</button>
-          <button id="railReceivedBtn" class="rail-btn" data-mode="received" type="button" title="Received Books &amp; Subscriptions (Read-Only)">📥<span id="receivedUpdateDot" class="rail-badge-dot" hidden></span></button>
+          <button id="railReceivedBtn" class="rail-btn" data-mode="received" type="button" title="Subscriptions &amp; Offline Library">📥<span id="receivedUpdateDot" class="rail-badge-dot" hidden></span></button>
           <button class="rail-btn" data-mode="publish" data-author-only="1" type="button" title="Publish Releases, Delta Sync &amp; Mobile LAN">☁️</button>
         </div>
 
@@ -357,7 +357,8 @@
             <div class="row-gap viewer-toolbar-group">
               <button id="viewerBackToSubsBtn" class="ghost-btn compact-btn" type="button" hidden title="Back to Subscriptions">← Library</button>
               <strong id="viewerBookTitle" class="viewer-book-title" dir="auto"></strong>
-              <span id="viewerReadOnlyBadge" class="ro-pill" hidden>🔒 Read-Only</span>
+              <span id="viewerReadOnlyBadge" class="sub-badge" hidden title="Offline copy — updates arrive as new editions; subscribers cannot edit the original site.">☁️ Subscription</span>
+              <span id="viewerStatusChip" class="status-chip status-synced" hidden></span>
               <span id="viewerEditableBadge" class="author-source-pill" hidden>✍️ Editable</span>
               <div id="viewerDisplaySwitch" class="hierarchy-switch" role="group" aria-label="Reading Mode" hidden>
                 <button id="viewerModeBookBtn" type="button" class="hier-btn active" data-vmode="book" title="Read the compiled offline .oru book">📖 Book</button>
@@ -370,12 +371,13 @@
               <button id="viewerWriteNowBtn" class="primary-btn compact-btn" type="button" hidden>💬 Write</button>
               <button id="rebuildViewerBtn" class="ghost-btn compact-btn" type="button" title="Compile &amp; Reload .oru">↻ Reload</button>
               <button id="viewerQuickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release">🚀 Release</button>
-              <button id="viewerCheckUpdateBtn" class="primary-btn compact-btn" type="button" hidden>⬇ Update</button>
-              <label id="viewerAutoUpdateWrap" class="viewer-auto-chip" hidden title="Automatically download future releases">
+              <button id="viewerCheckUpdateBtn" class="ghost-btn compact-btn" type="button" hidden>🔄 Check for updates</button>
+              <label id="viewerAutoUpdateWrap" class="viewer-auto-chip" hidden title="Automatically download new editions when available">
                 <input id="viewerAutoUpdateCheck" type="checkbox" />
-                <span>Auto</span>
+                <span>Auto-update</span>
               </label>
-              <a id="viewerLiveSiteLink" class="ghost-btn compact-btn" href="#" target="_blank" rel="noopener noreferrer" hidden title="Open Live Website">🌐 Live</a>
+              <button id="viewerShareSubBtn" class="ghost-btn compact-btn" type="button" hidden title="Share subscription via QR" aria-label="Share subscription">📱</button>
+              <a id="viewerLiveSiteLink" class="ghost-btn compact-btn" href="#" target="_blank" rel="noopener noreferrer" hidden title="Open Live Website">🌐 Live site</a>
               <div id="viewerViewportSwitch" class="hierarchy-switch" role="group" aria-label="Viewport Size">
                 <button id="vpDesktopBtn" class="hier-btn active" type="button" title="Desktop viewport">🖥</button>
                 <button id="vpTabletBtn" class="hier-btn" type="button" title="Tablet viewport">▭</button>
@@ -389,37 +391,42 @@
           </div>
         </section>
 
-        <!-- VIEW 4B: RECEIVED BOOKS & SUBSCRIPTIONS (STRICT READ-ONLY) -->
+        <!-- VIEW 4B: SUBSCRIPTIONS & OFFLINE LIBRARY -->
         <section id="mode-received" class="mode-view scroll-mode">
           <div class="center-panel">
             <form id="addSubscriptionForm" class="card stack">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
-                  <h2 style="margin:0;">📥 Subscribe to Oru Books &amp; RSS Websites</h2>
-                  <div class="sub">Subscribe to any <strong>Oru release link</strong> (<code>oru-feed.json</code> / <code>.oru</code>), any <strong>Oru-compatible website</strong> (<code>application/oru+json</code>), or any standard <strong>RSS / Atom website</strong> (e.g. <code>https://fa.seyalcraft.net</code>) for strictly read-only offline reading.</div>
+                  <h2 style="margin:0;">📥 Subscribe to Books &amp; Websites</h2>
+                  <div class="sub">Follow any <strong>Oru edition</strong> (<code>oru-feed.json</code> / <code>.oru</code>), <strong>Oru-compatible website</strong>, or <strong>RSS / Atom site</strong> (e.g. <code>https://en.seyalcraft.net</code>) as a live offline copy that receives updates.</div>
                 </div>
-                <span class="ro-pill">🔒 Read-Only Reader</span>
+                <span class="sub-badge" title="Subscribers receive live offline copies that stay in sync; the original site cannot be edited here.">☁️ Offline Library</span>
               </div>
 
-              <label>
-                <span>Oru Release Link, Website / RSS URL, or Local Release Folder</span>
-                <input
-                  id="subSourceInput"
-                  type="text"
-                  dir="ltr"
-                  required
-                  placeholder="https://.../oru-feed.json · https://fa.seyalcraft.net · https://.../rss.xml · /path/to/release-folder"
-                />
-              </label>
+              <div class="sub-input-row">
+                <label style="flex:1;min-width:0;">
+                  <span>Website URL, Oru link, or local folder</span>
+                  <input
+                    id="subSourceInput"
+                    type="text"
+                    dir="ltr"
+                    required
+                    placeholder="https://en.seyalcraft.net · https://.../oru-feed.json · https://.../rss.xml"
+                  />
+                </label>
+                <button id="subPreviewBtn" class="ghost-btn compact-btn" type="button" title="Inspect site title, edition &amp; feed type before adding">🔍 Preview</button>
+              </div>
+
+              <div id="subInlinePreview" class="sub-preview-card" hidden></div>
 
               <label class="check-row">
                 <input id="subAutoUpdateCheck" type="checkbox" />
-                <span>Enable automatic background updates for this book (unchecked = manual <strong>Receive Update</strong> button only)</span>
+                <span>Auto-update in the background (unchecked = check &amp; download manually)</span>
               </label>
 
               <div class="row-gap" style="flex-wrap:wrap;">
-                <button id="subAddAndReceiveBtn" class="primary-btn" type="button">⬇ Subscribe &amp; Receive Now</button>
-                <button id="subAddOnlyBtn" class="ghost-btn" type="submit">➕ Add Subscription (Check Only)</button>
+                <button id="subAddAndReceiveBtn" class="primary-btn" type="button">⬇ Subscribe &amp; Download</button>
+                <button id="subAddOnlyBtn" class="ghost-btn" type="submit">➕ Add subscription</button>
                 <span id="subFormStatus" class="sub"></span>
               </div>
             </form>
@@ -427,12 +434,12 @@
             <div class="card stack">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
                 <div>
-                  <h3 style="margin:0;">📚 Received Library</h3>
-                  <div id="subsCountLabel" class="sub">Updates are manual by default — click Receive/Update when you want the newest edition, or toggle Auto-Update per book.</div>
+                  <h3 style="margin:0;">📚 Offline Library</h3>
+                  <div id="subsCountLabel" class="sub">Live offline copies — check for updates anytime or enable Auto-update per subscription.</div>
                 </div>
                 <div class="row-gap">
                   <button id="openScanQrFromSubsBtn" class="ghost-btn compact-btn" type="button">📷 Scan QR / Paste Link</button>
-                  <button id="checkAllSubsBtn" class="ghost-btn compact-btn" type="button">🔍 Check All Updates</button>
+                  <button id="checkAllSubsBtn" class="ghost-btn compact-btn" type="button">🔄 Check all updates</button>
                 </div>
               </div>
               <div id="subscriptionsList" class="subs-list"></div>
@@ -669,7 +676,7 @@
         <div class="sub">✍️ My Authored Books (Editable Source)</div>
         <div id="vaultList" class="stack"></div>
         <div id="vaultReceivedSection" class="stack" hidden>
-          <div class="sub" style="margin-block-start:0.35rem;">📥 Received Subscriptions (Read-Only Export)</div>
+          <div class="sub" style="margin-block-start:0.35rem;">☁️ Subscriptions (Offline copies)</div>
           <div id="vaultReceivedList" class="stack"></div>
         </div>
         <div class="row-gap" style="flex-wrap:wrap;">
@@ -680,20 +687,20 @@
       </div>
     </dialog>
 
-    <!-- 1c. SHARE BOOK VIA QR MODAL (READ-ONLY BY DEFAULT, OPT-IN ASTRO SOURCE) -->
+    <!-- 1c. SHARE SUBSCRIPTION VIA QR MODAL -->
     <dialog id="shareQrModal" class="modal-dlg">
       <div class="stack">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
           <div>
-            <h3 id="shareQrTitle" style="margin:0;">📱 Share Book via QR</h3>
+            <h3 id="shareQrTitle" style="margin:0;">📱 Share subscription</h3>
             <div id="shareQrSub" class="sub"></div>
           </div>
-          <button id="closeShareQrBtn" class="tiny-btn" type="button">✕</button>
+          <button id="closeShareQrBtn" class="tiny-btn" type="button" aria-label="Close share dialog">✕</button>
         </div>
 
         <div id="shareQrTransportSwitch" class="share-transport-switch" role="tablist" aria-label="Share Link Type">
           <button id="shareQrTabLan" class="share-transport-btn active" type="button" role="tab" data-transport="lan">📡 Local Wi-Fi (Instant)</button>
-          <button id="shareQrTabRemote" class="share-transport-btn" type="button" role="tab" data-transport="remote">🌐 Remote Link (Internet)</button>
+          <button id="shareQrTabRemote" class="share-transport-btn" type="button" role="tab" data-transport="remote">🌐 Internet Link</button>
         </div>
 
         <div id="shareQrNotice" class="share-qr-notice" hidden></div>
@@ -702,9 +709,9 @@
           <div class="sub">Generating QR code…</div>
         </div>
 
-        <label id="shareQrSourceWrap" class="check-row share-source-optin" hidden>
+        <label id="shareQrSourceWrap" class="check-row share-source-optin" hidden title="Local Wi-Fi only — unchecked shares a live subscription without editable source files">
           <input id="shareQrIncludeSource" type="checkbox" />
-          <span>Also include editable Astro source (Local Wi-Fi only — unchecked = Read-Only subscription)</span>
+          <span>Also include editable Astro source (advanced)</span>
         </label>
 
         <div id="shareQrLinkBox" class="sub-link-box" hidden>
@@ -717,7 +724,7 @@
 
         <div id="shareQrRemoteHint" class="share-remote-hint" hidden>
           <span class="sub">Want to share over the internet anytime?</span>
-          <button id="shareQrOpenSettingsBtn" class="ghost-btn compact-btn" type="button">⚙ Configure Remote Link</button>
+          <button id="shareQrOpenSettingsBtn" class="ghost-btn compact-btn" type="button">⚙ Configure Internet Link</button>
         </div>
       </div>
     </dialog>
@@ -726,11 +733,11 @@
     <dialog id="scanQrModal" class="modal-dlg">
       <form id="scanQrForm" class="stack">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
-          <h3 style="margin:0;">📷 Scan QR or Paste Book Link</h3>
-          <button id="closeScanQrBtn" class="tiny-btn" type="button">✕</button>
+          <h3 style="margin:0;">📷 Scan QR / Paste Link</h3>
+          <button id="closeScanQrBtn" class="tiny-btn" type="button" aria-label="Close scan dialog">✕</button>
         </div>
         <p class="muted" style="margin:0;">
-          Scan a book QR code from another Oru Studio device, or paste an <code>oru://subscribe?...</code>, <code>oru://import-source?...</code>, HTTPS, LAN, or local link.
+          Scan a QR code from another Oru Studio device, or paste any website URL, <code>oru://subscribe?…</code>, <code>oru://import-source?…</code>, or local path to preview before adding.
         </p>
 
         <div id="scanQrCamBox" class="scan-qr-cam-box" hidden>
@@ -739,26 +746,30 @@
         </div>
 
         <div class="row-gap" style="flex-wrap:wrap;">
-          <button id="scanQrStartCamBtn" class="ghost-btn compact-btn" type="button">📷 Start Camera Scanner</button>
+          <button id="scanQrStartCamBtn" class="ghost-btn compact-btn" type="button">📷 Start Camera</button>
           <button id="scanQrStopCamBtn" class="ghost-btn compact-btn danger" type="button" hidden>⏹ Stop Camera</button>
           <button id="scanQrPasteBtn" class="ghost-btn compact-btn" type="button">📋 Paste from Clipboard</button>
+          <button id="scanQrPreviewBtn" class="ghost-btn compact-btn" type="button">🔍 Preview</button>
         </div>
 
         <label>
-          <span>Book Link (QR / Clipboard)</span>
-          <input id="scanQrLinkInput" type="text" dir="ltr" required placeholder="oru://subscribe?url=... or https://.../oru-feed.json" />
+          <span>Website or Subscription Link</span>
+          <input id="scanQrLinkInput" type="text" dir="ltr" required placeholder="https://en.seyalcraft.net or oru://subscribe?url=..." />
         </label>
+
+        <div id="scanQrPreview" class="sub-preview-card" hidden></div>
 
         <label class="check-row">
           <input id="scanQrAutoUpdate" type="checkbox" />
-          <span>Enable Auto-Update for this subscription (unchecked = manual Receive button)</span>
+          <span>Auto-update in the background (unchecked = manual update)</span>
         </label>
 
         <div id="scanQrStatus" class="sub"></div>
 
         <div class="row-gap" style="justify-content:flex-end;flex-wrap:wrap;">
-          <button id="scanQrReceiveNowBtn" class="ghost-btn" type="button">⬇ Add &amp; Receive Now</button>
-          <button id="scanQrSubmitBtn" class="primary-btn" type="submit">➕ Add Subscription / Import</button>
+          <button id="scanQrCancelBtn" class="ghost-btn" type="button">Cancel</button>
+          <button id="scanQrSubmitBtn" class="ghost-btn" type="submit">➕ Add subscription</button>
+          <button id="scanQrReceiveNowBtn" class="primary-btn" type="button">⬇ Add &amp; Download</button>
         </div>
       </form>
     </dialog>

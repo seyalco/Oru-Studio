@@ -18,8 +18,8 @@
 //!    previously received `.oru` archive with zero redundant transfer.
 
 use crate::astro_site::{
-    build_http_rss_site_oru, discover_native_oru_feed_url, discover_rss_feed_url,
-    probe_http_rss_site, RssSiteProbe,
+    build_http_rss_site_oru, discover_favicon_url, discover_native_oru_feed_url,
+    discover_rss_feed_url, is_rtl_language, probe_http_rss_site, RssSiteProbe,
 };
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
@@ -96,6 +96,15 @@ pub struct ReceivedSubscription {
     /// Optional RSS/Atom feed URL discovered for the `📰 Feed` notification view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rss_feed_url: Option<String>,
+    /// Optional ISO language code (e.g. `"en"`, `"fa"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Optional writing direction (`"ltr"` | `"rtl"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// Optional favicon or cover image URL for identity-rich subscription cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
 }
 
 fn default_site_kind() -> String {
@@ -134,6 +143,39 @@ pub struct ReceiveReport {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct PreviewSubscriptionRequest {
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubscriptionPreview {
+    pub normalized_source: String,
+    pub source_kind: String,
+    /// `"oru"` | `"rss_site"` | `"source_import"`
+    pub site_kind: String,
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<String>,
+    pub has_delta_sync: bool,
+}
+
 #[derive(Debug, Clone)]
 enum ResolvedSource {
     HttpFeed {
@@ -151,6 +193,9 @@ enum ResolvedSource {
         published_at: String,
         site_url: Option<String>,
         rss_feed_url: Option<String>,
+        language: Option<String>,
+        dir: Option<String>,
+        favicon_url: Option<String>,
     },
     HttpSync {
         sync_url: String,
@@ -177,6 +222,9 @@ enum ResolvedSource {
         size_bytes: u64,
         changelog: Option<String>,
         published_at: String,
+        language: Option<String>,
+        dir: Option<String>,
+        favicon_url: Option<String>,
     },
     LocalSync {
         base_dir: PathBuf,
@@ -193,6 +241,8 @@ enum ResolvedSource {
         sha256: String,
         size_bytes: u64,
         published_at: Option<String>,
+        language: Option<String>,
+        dir: Option<String>,
     },
     HttpRssSite(RssSiteProbe),
 }
@@ -396,6 +446,207 @@ pub fn remove_subscription(workspace_dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Lightweight metadata-only preview of a subscription link before adding it.
+/// Reuses `resolve_source_metadata` (HEAD / feed metadata only) and never downloads the `.oru` archive.
+pub async fn preview_subscription(raw_source: &str) -> Result<SubscriptionPreview> {
+    let trimmed = raw_source.trim();
+    if trimmed.is_empty() {
+        return Err(StudioError::Publish(
+            "Enter a website URL, Oru feed link, or local folder path.".into(),
+        ));
+    }
+
+    if trimmed.starts_with("oru://import-source") {
+        return Ok(SubscriptionPreview {
+            normalized_source: trimmed.to_string(),
+            source_kind: "lan".to_string(),
+            site_kind: "source_import".to_string(),
+            title: "Editable Astro Book Source".to_string(),
+            author: String::new(),
+            description: "Imports the full editable Astro source folder over Local Wi-Fi."
+                .to_string(),
+            edition: None,
+            published_at: None,
+            size_bytes: None,
+            language: None,
+            dir: None,
+            favicon_url: None,
+            site_url: None,
+            changelog: None,
+            has_delta_sync: false,
+        });
+    }
+
+    let source = normalize_subscription_source(trimmed);
+    if source.is_empty() {
+        return Err(StudioError::Publish(
+            "That link does not contain a valid subscription URL.".into(),
+        ));
+    }
+
+    let source_kind = classify_source_kind(&source).to_string();
+    let resolved = resolve_source_metadata(&source).await?;
+
+    let preview = match resolved {
+        ResolvedSource::HttpFeed {
+            sync_manifest_url,
+            title,
+            author,
+            description,
+            edition,
+            size_bytes,
+            changelog,
+            published_at,
+            site_url,
+            language,
+            dir,
+            favicon_url,
+            ..
+        } => SubscriptionPreview {
+            normalized_source: source,
+            source_kind,
+            site_kind: "oru".to_string(),
+            title,
+            author,
+            description,
+            edition: Some(edition),
+            published_at: Some(published_at),
+            size_bytes: Some(size_bytes),
+            language,
+            dir,
+            favicon_url,
+            site_url,
+            changelog,
+            has_delta_sync: sync_manifest_url.is_some(),
+        },
+        ResolvedSource::HttpSync { manifest, .. } | ResolvedSource::LocalSync { manifest, .. } => {
+            SubscriptionPreview {
+                normalized_source: source,
+                source_kind,
+                site_kind: "oru".to_string(),
+                title: manifest.book_id,
+                author: String::new(),
+                description: String::new(),
+                edition: Some(manifest.edition),
+                published_at: Some(manifest.published_at),
+                size_bytes: Some(manifest.total_bytes),
+                language: None,
+                dir: None,
+                favicon_url: None,
+                site_url: None,
+                changelog: None,
+                has_delta_sync: true,
+            }
+        }
+        ResolvedSource::HttpDirectOru {
+            size_bytes,
+            fallback_title,
+            ..
+        } => SubscriptionPreview {
+            normalized_source: source,
+            source_kind,
+            site_kind: "oru".to_string(),
+            title: fallback_title,
+            author: String::new(),
+            description: String::new(),
+            edition: None,
+            published_at: None,
+            size_bytes,
+            language: None,
+            dir: None,
+            favicon_url: None,
+            site_url: None,
+            changelog: None,
+            has_delta_sync: false,
+        },
+        ResolvedSource::LocalFeed {
+            sync_manifest_path,
+            title,
+            author,
+            description,
+            edition,
+            size_bytes,
+            changelog,
+            published_at,
+            language,
+            dir,
+            favicon_url,
+            ..
+        } => SubscriptionPreview {
+            normalized_source: source,
+            source_kind,
+            site_kind: "oru".to_string(),
+            title,
+            author,
+            description,
+            edition: Some(edition),
+            published_at: Some(published_at),
+            size_bytes: Some(size_bytes),
+            language,
+            dir,
+            favicon_url,
+            site_url: None,
+            changelog,
+            has_delta_sync: sync_manifest_path.is_some(),
+        },
+        ResolvedSource::LocalDirectOru {
+            title,
+            author,
+            description,
+            edition,
+            size_bytes,
+            published_at,
+            language,
+            dir,
+            ..
+        } => SubscriptionPreview {
+            normalized_source: source,
+            source_kind,
+            site_kind: "oru".to_string(),
+            title,
+            author,
+            description,
+            edition: Some(edition),
+            published_at,
+            size_bytes: Some(size_bytes),
+            language,
+            dir,
+            favicon_url: None,
+            site_url: None,
+            changelog: None,
+            has_delta_sync: false,
+        },
+        ResolvedSource::HttpRssSite(p) => {
+            let dir = if is_rtl_language(&p.lang) { "rtl" } else { "ltr" };
+            SubscriptionPreview {
+                normalized_source: source,
+                source_kind,
+                site_kind: "rss_site".to_string(),
+                title: p.title,
+                author: p.author,
+                description: p.description,
+                edition: Some(p.edition),
+                published_at: p.latest_published,
+                size_bytes: None,
+                language: Some(p.lang),
+                dir: Some(dir.to_string()),
+                favicon_url: p.favicon_url,
+                site_url: Some(p.site_url),
+                changelog: Some(format!(
+                    "{} recent item{} across {} feed{}",
+                    p.item_count,
+                    if p.item_count == 1 { "" } else { "s" },
+                    p.feeds.len(),
+                    if p.feeds.len() == 1 { "" } else { "s" }
+                )),
+                has_delta_sync: false,
+            }
+        }
+    };
+
+    Ok(preview)
+}
+
 /// Adds a new read-only subscription and checks its metadata.
 /// Does NOT auto-download unless `req.receive_now == true`.
 /// `auto_update` defaults to `false` (explicit user update required).
@@ -459,6 +710,9 @@ pub async fn add_subscription(
         site_kind: default_site_kind(),
         site_url: None,
         rss_feed_url: None,
+        language: None,
+        dir: None,
+        favicon_url: None,
     };
     apply_resolved_metadata(&mut sub, &resolved);
     reg.subscriptions.push(sub.clone());
@@ -747,7 +1001,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
 
     let summary = if transfer.reused_files > 0 {
         format!(
-            "Delta updated to v{} ({} new / {} reused files, {} transferred)",
+            "Updated to v{} ({} new · {} reused · {} transferred)",
             manifest.edition,
             transfer.downloaded_files,
             transfer.reused_files,
@@ -755,10 +1009,9 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
         )
     } else {
         format!(
-            "Received read-only v{} ({} via {})",
+            "Synced offline edition v{} ({})",
             manifest.edition,
-            human_bytes(installed_size_bytes),
-            transfer.strategy
+            human_bytes(installed_size_bytes)
         )
     };
 
@@ -776,6 +1029,21 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
     }
     if let Some(d) = manifest.description.clone() {
         sub.description = d;
+    }
+    if !manifest.default_locale.trim().is_empty() {
+        sub.language = Some(manifest.default_locale.clone());
+        let dir = manifest
+            .locales
+            .get(&manifest.default_locale)
+            .map(|l| l.dir.clone())
+            .unwrap_or_else(|| {
+                if is_rtl_language(&manifest.default_locale) {
+                    "rtl".to_string()
+                } else {
+                    "ltr".to_string()
+                }
+            });
+        sub.dir = Some(dir);
     }
     sub.book_id = manifest.id.clone();
     sub.installed_edition = Some(manifest.edition.clone());
@@ -851,6 +1119,9 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             published_at,
             site_url,
             rss_feed_url,
+            language,
+            dir,
+            favicon_url,
             ..
         } => {
             sub.book_id = book_id.clone();
@@ -866,6 +1137,15 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             }
             if rss_feed_url.is_some() {
                 sub.rss_feed_url = rss_feed_url.clone();
+            }
+            if language.is_some() {
+                sub.language = language.clone();
+            }
+            if dir.is_some() {
+                sub.dir = dir.clone();
+            }
+            if favicon_url.is_some() {
+                sub.favicon_url = favicon_url.clone();
             }
             sub.available_edition = Some(edition.clone());
             sub.available_sha256 = Some(sha256.clone());
@@ -885,6 +1165,9 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             size_bytes,
             changelog,
             published_at,
+            language,
+            dir,
+            favicon_url,
             ..
         } => {
             sub.book_id = book_id.clone();
@@ -894,6 +1177,15 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             }
             if !description.is_empty() {
                 sub.description = description.clone();
+            }
+            if language.is_some() {
+                sub.language = language.clone();
+            }
+            if dir.is_some() {
+                sub.dir = dir.clone();
+            }
+            if favicon_url.is_some() {
+                sub.favicon_url = favicon_url.clone();
             }
             sub.available_edition = Some(edition.clone());
             sub.available_sha256 = Some(sha256.clone());
@@ -950,6 +1242,8 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             sha256,
             size_bytes,
             published_at,
+            language,
+            dir,
             ..
         } => {
             sub.book_id = book_id.clone();
@@ -959,6 +1253,12 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             }
             if !description.is_empty() {
                 sub.description = description.clone();
+            }
+            if language.is_some() {
+                sub.language = language.clone();
+            }
+            if dir.is_some() {
+                sub.dir = dir.clone();
             }
             sub.available_edition = Some(edition.clone());
             sub.available_sha256 = Some(sha256.clone());
@@ -978,13 +1278,20 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             if !p.description.is_empty() {
                 sub.description = p.description.clone();
             }
+            sub.language = Some(p.lang.clone());
+            sub.dir = Some(if is_rtl_language(&p.lang) { "rtl" } else { "ltr" }.to_string());
+            if p.favicon_url.is_some() {
+                sub.favicon_url = p.favicon_url.clone();
+            }
             sub.available_edition = Some(p.edition.clone());
             sub.available_sha256 = Some(p.signature.clone());
             sub.available_published_at = p.latest_published.clone();
             sub.available_changelog = Some(format!(
-                "RSS/Atom Reader · {} item(s) across {} feed(s)",
+                "{} item{} across {} feed{}",
                 p.item_count,
-                p.feeds.len()
+                if p.item_count == 1 { "" } else { "s" },
+                p.feeds.len(),
+                if p.feeds.len() == 1 { "" } else { "s" }
             ));
             sub.has_update = sub.installed_sha256.as_deref() != Some(p.signature.as_str());
         }
@@ -1100,6 +1407,17 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
             .first()
             .map(|a| a.name.clone())
             .unwrap_or_default();
+        let title = if !feed.title.trim().is_empty() {
+            feed.title.clone()
+        } else {
+            item.title.clone()
+        };
+        let language = feed.language.clone();
+        let dir = feed.dir.clone().or_else(|| {
+            language
+                .as_deref()
+                .map(|l| if is_rtl_language(l) { "rtl" } else { "ltr" }.to_string())
+        });
         return Ok(ResolvedSource::HttpFeed {
             download_url: normalize_public_download_url(&item.download_url),
             sync_manifest_url: item
@@ -1108,7 +1426,7 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
                 .map(normalize_public_download_url),
             sync_manifest_sha256: item.sync_manifest_sha256.clone(),
             book_id: item.id.clone(),
-            title: item.title.clone(),
+            title,
             author,
             description: feed.description.clone().unwrap_or_default(),
             edition: item.edition.clone(),
@@ -1118,6 +1436,9 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
             published_at: item.published_at.clone(),
             site_url: None,
             rss_feed_url: None,
+            language,
+            dir,
+            favicon_url: feed.cover_url.clone(),
         });
     }
 
@@ -1137,6 +1458,7 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
     if content_type.contains("text/html") || bytes.starts_with(b"<!") || bytes.starts_with(b"<html") {
         let html = String::from_utf8_lossy(&bytes);
         let companion_rss = discover_rss_feed_url(&html, &url);
+        let html_favicon = discover_favicon_url(&html, &url);
         if let Some(native_feed_url) = discover_native_oru_feed_url(&html, &url) {
             if let Ok(feed_resp) = client.get(&native_feed_url).send().await {
                 if feed_resp.status().is_success() {
@@ -1149,6 +1471,18 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
                                         .first()
                                         .map(|a| a.name.clone())
                                         .unwrap_or_default();
+                                    let title = if !feed.title.trim().is_empty() {
+                                        feed.title.clone()
+                                    } else {
+                                        item.title.clone()
+                                    };
+                                    let language = feed.language.clone();
+                                    let dir = feed.dir.clone().or_else(|| {
+                                        language.as_deref().map(|l| {
+                                            if is_rtl_language(l) { "rtl" } else { "ltr" }
+                                                .to_string()
+                                        })
+                                    });
                                     return Ok(ResolvedSource::HttpFeed {
                                         download_url: normalize_public_download_url(&item.download_url),
                                         sync_manifest_url: item
@@ -1157,7 +1491,7 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
                                             .map(normalize_public_download_url),
                                         sync_manifest_sha256: item.sync_manifest_sha256.clone(),
                                         book_id: item.id.clone(),
-                                        title: item.title.clone(),
+                                        title,
                                         author,
                                         description: feed.description.clone().unwrap_or_default(),
                                         edition: item.edition.clone(),
@@ -1167,6 +1501,9 @@ async fn resolve_http_source(raw_url: &str) -> Result<ResolvedSource> {
                                         published_at: item.published_at.clone(),
                                         site_url: Some(url.clone()),
                                         rss_feed_url: companion_rss,
+                                        language,
+                                        dir,
+                                        favicon_url: html_favicon.or_else(|| feed.cover_url.clone()),
                                     });
                                 }
                             }
@@ -1267,13 +1604,25 @@ fn resolve_local_feed(feed_path: &Path) -> Result<ResolvedSource> {
         .map(|a| a.name.clone())
         .unwrap_or_default();
 
+    let title = if !feed.title.trim().is_empty() {
+        feed.title.clone()
+    } else {
+        item.title.clone()
+    };
+    let language = feed.language.clone();
+    let dir = feed.dir.clone().or_else(|| {
+        language
+            .as_deref()
+            .map(|l| if is_rtl_language(l) { "rtl" } else { "ltr" }.to_string())
+    });
+
     Ok(ResolvedSource::LocalFeed {
         base_dir,
         oru_path,
         sync_manifest_path,
         sync_manifest_sha256: item.sync_manifest_sha256.clone(),
         book_id: item.id.clone(),
-        title: item.title.clone(),
+        title,
         author,
         description: feed.description.clone().unwrap_or_default(),
         edition: item.edition.clone(),
@@ -1281,6 +1630,9 @@ fn resolve_local_feed(feed_path: &Path) -> Result<ResolvedSource> {
         size_bytes: item.size_bytes,
         changelog: item.changelog.clone(),
         published_at: item.published_at.clone(),
+        language,
+        dir,
+        favicon_url: feed.cover_url.clone(),
     })
 }
 
@@ -1306,6 +1658,13 @@ fn resolve_local_oru(oru_path: &Path) -> Result<ResolvedSource> {
     drop(arc);
     let size_bytes = std::fs::metadata(oru_path)?.len();
     let sha256 = sha256_file(oru_path)?;
+    let language = (!m.default_locale.trim().is_empty()).then(|| m.default_locale.clone());
+    let dir = language.as_deref().map(|l| {
+        m.locales
+            .get(l)
+            .map(|loc| loc.dir.clone())
+            .unwrap_or_else(|| if is_rtl_language(l) { "rtl" } else { "ltr" }.to_string())
+    });
     Ok(ResolvedSource::LocalDirectOru {
         oru_path: oru_path.to_path_buf(),
         book_id: m.id,
@@ -1316,6 +1675,8 @@ fn resolve_local_oru(oru_path: &Path) -> Result<ResolvedSource> {
         sha256,
         size_bytes,
         published_at: m.published_at,
+        language,
+        dir,
     })
 }
 
