@@ -79,7 +79,10 @@ jobs:
 
   macos-bundle:
     name: macOS App Bundle (.zip)
-    runs-on: macos-latest
+    runs-on: macos-14
+    # Keep this job optional so a macOS runner outage never blocks the release;
+    # the publish job still attaches macOS when the runner is available.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -241,8 +244,9 @@ jobs:
     runs-on: ubuntu-latest
     # Publishes when a v* tag is pushed, and also when the workflow is started
     # manually from the Actions UI — so a release never has to be built and
-    # uploaded by hand from a local machine.
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    # uploaded by hand from a local machine. Publish as long as the core Linux
+    # build succeeded, even if the optional macOS runner was unavailable.
+    if: ${{ always() && needs.linux-packages.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     steps:
       - uses: actions/download-artifact@v4
         with:
