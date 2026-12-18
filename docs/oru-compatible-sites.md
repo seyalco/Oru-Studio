@@ -62,6 +62,34 @@ When Oru Studio sees `type="application/oru+json"` (or `application/vnd.oru.feed
 If a website does not yet publish a native `application/oru+json` feed, Oru Studio automatically falls back to **Read-Only RSS/Atom Reader mode**:
 
 1. Discovers feeds from `<link rel="alternate" type="application/rss+xml|application/atom+xml">` in `<head>`, plus common static-site paths (`/rss.xml`, `/threads.xml`, `/feed.xml`, `/atom.xml`).
-2. Checks for updates by hashing feed metadata only (fast, tiny XML check; never auto-downloads unless opted in).
+2. Checks for updates by hashing feed metadata only (fast, tiny XML check); background sync keeps subscribed books and Feed caches fresh on the user's chosen cadence (on by default, or switchable to manual only).
 3. When the user clicks **Receive / Update**, fetches full static article HTML for summary-only feeds, groups `/threads.xml` into a chronological stream when present, respects RTL/LTR language direction (`fa`, `ar`, `en`, ...), and compiles a clean offline-readable `.oru` edition.
 4. Displays the subscription strictly as a **Read-Only RSS Reader** item with a direct link back to the live site.
+
+---
+
+## Reader Interactions Contract (`Oru Interaction Contract`) — Additive, Backward-Compatible
+
+Level-2 publishers may include an optional `interactions` block inside `oru-feed.json`:
+
+```json
+"interactions": {
+  "provider": "varen-interactions-v1",
+  "api_base_url": "https://account.fa.seyalcraft.net",
+  "views_api_url": "https://interaction.fa.seyalcraft.net",
+  "supports_likes": true,
+  "supports_comments": true,
+  "auth": "email-otp"
+}
+```
+
+- `api_base_url` is the reader' interaction/auth service origin; `views_api_url` is the optional view-count origin.
+- `permissions.network` in the `.oru` manifest must include these origins so online interactive widgets are allowed inside `📖 Book`; offline reading still works without them.
+- Oru Studio acts as a same-origin local proxy for these endpoints (avoiding CORS and keeping the session cookie/token private on the local disk), caches approved comments for offline reading, and queues comments in an offline outbox to flush when connectivity returns.
+- When a site has no interactions API (plain RSS), Oru Studio still offers private offline notes and an optional "Discuss on website" link. The reader is never turned into an admin/CMS panel.
+
+## Full Offline `📰 Feed` + Telegram-Style Storage
+
+- Sync caches `feed-cache.json` with the full article content and media selected under the user's `SyncPolicy` (images/audio/video/attachments with per-file size limits). Core text/structure is always cached; rejected media is recorded as `OmittedAsset` metadata and shown as a one-click placeholder.
+- Storage settings (`.oru-received/storage-settings.json`) include per-type download rules, per-site and total cache quotas, `keep_media_ttl` auto-cleanup, and background sync cadence. Pinned subscriptions are never auto-cleaned; core text is always preserved.
+

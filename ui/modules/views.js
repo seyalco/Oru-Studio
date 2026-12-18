@@ -124,6 +124,268 @@ function initNetworkSettingsControls() {
   void loadNetworkSettingsIntoForm();
 }
 
+// ── DATA, MEDIA & CACHE SETTINGS ─────────────────────────────────────────────
+let storageOverviewCache = null;
+let activeSubStorageId = null;
+
+function parseNullableBytes(value) {
+  const v = String(value ?? '').trim();
+  if (!v) return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function setSelectFlexible(sel, value) {
+  if (!sel) return;
+  const want = value == null ? '' : String(value);
+  if (![...sel.options].some((o) => o.value === want)) {
+    const opt = document.createElement('option');
+    opt.value = want;
+    opt.textContent = want === '' ? 'Unlimited' : formatBytes(Number(want));
+    sel.appendChild(opt);
+  }
+  sel.value = want;
+}
+
+function policyFromForm(prefix) {
+  return {
+    images: { enabled: Boolean(document.getElementById(`${prefix}ImagesEnabled`)?.checked), max_bytes: parseNullableBytes(document.getElementById(`${prefix}ImagesMax`)?.value) },
+    audio: { enabled: Boolean(document.getElementById(`${prefix}AudioEnabled`)?.checked), max_bytes: parseNullableBytes(document.getElementById(`${prefix}AudioMax`)?.value) },
+    video: { enabled: Boolean(document.getElementById(`${prefix}VideoEnabled`)?.checked), max_bytes: parseNullableBytes(document.getElementById(`${prefix}VideoMax`)?.value) },
+    attachments: { enabled: Boolean(document.getElementById(`${prefix}AttachEnabled`)?.checked), max_bytes: parseNullableBytes(document.getElementById(`${prefix}AttachMax`)?.value) },
+  };
+}
+
+function fillPolicyForm(prefix, policy) {
+  const p = policy || {};
+  const set = (id, val, checked) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (checked !== undefined) el.checked = Boolean(checked);
+    else setSelectFlexible(el, val);
+  };
+  set(`${prefix}ImagesEnabled`, null, p.images?.enabled ?? true);
+  set(`${prefix}ImagesMax`, p.images?.max_bytes ?? null);
+  set(`${prefix}AudioEnabled`, null, p.audio?.enabled ?? true);
+  set(`${prefix}AudioMax`, p.audio?.max_bytes ?? null);
+  set(`${prefix}VideoEnabled`, null, p.video?.enabled ?? true);
+  set(`${prefix}VideoMax`, p.video?.max_bytes ?? null);
+  set(`${prefix}AttachEnabled`, null, p.attachments?.enabled ?? false);
+  set(`${prefix}AttachMax`, p.attachments?.max_bytes ?? null);
+}
+
+function renderStorageBreakdownHtml(breakdown, { compact = false } = {}) {
+  if (!breakdown) return '';
+  const parts = [
+    ['Core text', breakdown.core_bytes || 0, 'core'],
+    ['Photos', breakdown.image_bytes || 0, 'img'],
+    ['Audio', breakdown.audio_bytes || 0, 'audio'],
+    ['Video', breakdown.video_bytes || 0, 'video'],
+    ['Files', breakdown.attachment_bytes || 0, 'file'],
+  ].filter(([, v]) => compact ? v > 0 : true);
+  return `
+    <div class="storage-breakdown">
+      ${parts.map(([label, val]) => `<span class="storage-chip"><b>${escapeHtml(formatBytes(val))}</b> ${escapeHtml(label)}</span>`).join('')}
+      <span class="storage-chip total"><b>${escapeHtml(formatBytes(breakdown.total_bytes || 0))}</b> total</span>
+    </div>`;
+}
+
+function renderStorageOverview(overview) {
+  storageOverviewCache = overview;
+  const box = document.getElementById('storageOverviewBox');
+  const badge = document.getElementById('storageUsageBadge');
+  if (!overview) return;
+  const total = overview.totals || {};
+  if (badge) {
+    const quota = overview.config?.max_total_cache_bytes;
+    badge.textContent = `${formatBytes(total.total_bytes || 0)}${quota ? ` / ${formatBytes(quota)}` : ' used'}`;
+  }
+  if (box) {
+    const topSites = [...(overview.subscriptions || [])]
+      .sort((a, b) => (b.breakdown?.total_bytes || 0) - (a.breakdown?.total_bytes || 0))
+      .slice(0, 4);
+    box.innerHTML = `
+      ${renderStorageBreakdownHtml(total)}
+      <div class="stack" style="gap:0.35rem;">
+        ${topSites.length ? topSites.map((s) => `
+          <div class="storage-site-row">
+            <span class="storage-site-name" dir="auto">${escapeHtml(s.title || s.id)}</span>
+            <span class="sub">${escapeHtml(formatBytes(s.breakdown?.total_bytes || 0))}${s.pinned_offline ? ' · 📌 pinned' : ''}${s.unread_count ? ` · ${s.unread_count} unread` : ''}</span>
+          </div>`).join('') : '<div class="sub">No subscriptions yet.</div>'}
+      </div>
+      ${overview.next_cleanup_at ? `<div class="sub">Next auto-clean: ${escapeHtml(formatLocalDateTime(overview.next_cleanup_at))}</div>` : ''}
+      ${overview.config?.last_cleanup_at ? `<div class="sub">Last cleanup: ${escapeHtml(formatRelativeTime(overview.config.last_cleanup_at))}</div>` : ''}
+    `;
+  }
+}
+
+async function loadStorageSettings() {
+  try {
+    const overview = await api('/api/settings/storage');
+    renderStorageOverview(overview);
+    const cfg = overview.config || {};
+    const syncSel = document.getElementById('storageSyncInterval');
+    if (syncSel) syncSel.value = String(cfg.sync_interval_minutes ?? 30);
+    setSelectFlexible(document.getElementById('storageKeepTtl'), cfg.keep_media_ttl_secs ?? null);
+    setSelectFlexible(document.getElementById('storageTotalQuota'), cfg.max_total_cache_bytes ?? null);
+    setSelectFlexible(document.getElementById('storageSiteQuota'), cfg.default_site_cache_bytes ?? null);
+    fillPolicyForm('rule', cfg.sync_policy);
+    return overview;
+  } catch {
+    return null;
+  }
+}
+
+function initStorageSettingsControls() {
+  const form = document.getElementById('storageSettingsForm');
+  if (!form) return;
+  const status = (txt) => { const el = document.getElementById('storageStatus'); if (el) el.textContent = txt || ''; };
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    status('Saving…');
+    try {
+      const ttlRaw = document.getElementById('storageKeepTtl')?.value ?? '';
+      const cfg = {
+        sync_policy: policyFromForm('rule'),
+        sync_interval_minutes: Number(document.getElementById('storageSyncInterval')?.value ?? 30),
+        max_total_cache_bytes: parseNullableBytes(document.getElementById('storageTotalQuota')?.value),
+        default_site_cache_bytes: parseNullableBytes(document.getElementById('storageSiteQuota')?.value),
+        keep_media_ttl_secs: ttlRaw === '' ? null : Number(ttlRaw),
+        last_cleanup_at: storageOverviewCache?.config?.last_cleanup_at || null,
+      };
+      await api('/api/settings/storage', { method: 'PUT', body: JSON.stringify(cfg) });
+      await loadStorageSettings();
+      status('✓ Saved');
+      showToast('Data & storage settings saved');
+    } catch (err) {
+      status(`⚠️ ${err.message}`);
+      showToast(err.message);
+    } finally {
+      if (submit) submit.disabled = false;
+    }
+  });
+  document.getElementById('storageCleanupBtn')?.addEventListener('click', async (ev) => {
+    ev.currentTarget.disabled = true;
+    status('Cleaning old media…');
+    try {
+      const rep = await api('/api/settings/storage/cleanup', { method: 'POST', body: JSON.stringify({}) });
+      await loadStorageSettings();
+      status(`✓ Removed ${rep.removed_files} file(s), freed ${formatBytes(rep.freed_bytes || 0)}`);
+    } catch (err) {
+      status(`⚠️ ${err.message}`);
+    } finally {
+      ev.currentTarget.disabled = false;
+    }
+  });
+  document.getElementById('storageResetBtn')?.addEventListener('click', async () => {
+    const ok = await showConfirmDialog('Reset Media Cache?', 'Delete cached Feed media files for all sites? Core text and .oru books stay intact; omitted media can be downloaded again with one click.', 'Reset Media', true);
+    if (!ok) return;
+    status('Resetting media cache…');
+    try {
+      const rep = await api('/api/settings/storage/reset', { method: 'POST', body: JSON.stringify({}) });
+      await loadStorageSettings();
+      status(`✓ Cleared ${rep.removed_files} media file(s), freed ${formatBytes(rep.freed_bytes || 0)}`);
+      showToast('Media cache reset');
+    } catch (err) {
+      status(`⚠️ ${err.message}`);
+    }
+  });
+  void loadStorageSettings();
+}
+
+async function openSubStorageModal(subId) {
+  const dlg = document.getElementById('subStorageModal');
+  if (!dlg) return;
+  activeSubStorageId = subId;
+  const title = document.getElementById('subStorageTitle');
+  const subLine = document.getElementById('subStorageSub');
+  const usage = document.getElementById('subStorageUsage');
+  const status = (t) => { const el = document.getElementById('subStorageStatus'); if (el) el.textContent = t || ''; };
+  status('');
+  if (usage) usage.innerHTML = '<span class="sub">Loading site cache usage…</span>';
+  if (!dlg.open) dlg.showModal();
+  try {
+    const data = await api(`/api/subscriptions/${encodeURIComponent(subId)}/storage`);
+    const info = data.subscription || {};
+    const cfg = data.config || {};
+    if (title) title.textContent = `⚙️ Rules — ${info.title || 'Site'}`;
+    if (subLine) {
+      const quota = info.effective_quota_bytes;
+      subLine.textContent = `${formatBytes(info.breakdown?.total_bytes || 0)} used${quota ? ` of ${formatBytes(quota)}` : ' · unlimited'} · ${info.feed_item_count || 0} cached posts`;
+    }
+    if (usage) usage.innerHTML = renderStorageBreakdownHtml(info.breakdown || {}) +
+      `<div class="sub">${escapeHtml(info.site_kind === 'rss_site' ? '📰 RSS site' : '📖 Oru site')}${info.pinned_offline ? ' · 📌 pinned offline' : ''}</div>`;
+    const useGlobal = document.getElementById('subUseGlobalRules');
+    const overrideFields = document.getElementById('subOverrideFields');
+    const override = info.policy_override;
+    if (useGlobal) useGlobal.checked = !override;
+    fillPolicyForm('subRule', override || cfg.sync_policy || data.totals && cfg.sync_policy);
+    overrideFields?.querySelectorAll('input,select').forEach((el) => { el.disabled = Boolean(useGlobal?.checked); });
+    if (overrideFields) overrideFields.style.opacity = useGlobal?.checked ? '0.55' : '1';
+    // Rebind persistent listener via property by cloning? simpler store handler via dataset not needed once: add dedicated listener outside init below.
+    const quotaSel = document.getElementById('subQuotaSelect');
+    if (quotaSel) {
+      if (info.max_cache_bytes == null) quotaSel.value = 'default';
+      else if (info.max_cache_bytes >= Number.MAX_SAFE_INTEGER || info.max_cache_bytes === 18446744073709551615) quotaSel.value = 'unlimited';
+      else setSelectFlexible(quotaSel, info.max_cache_bytes);
+    }
+    const pin = document.getElementById('subPinnedOffline');
+    if (pin) pin.checked = Boolean(info.pinned_offline);
+  } catch (err) {
+    if (usage) usage.innerHTML = `<div class="sub">⚠️ ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function initSubStorageModal() {
+  const dlg = document.getElementById('subStorageModal');
+  const form = document.getElementById('subStorageForm');
+  if (!dlg || !form) return;
+  const status = (t) => { const el = document.getElementById('subStorageStatus'); if (el) el.textContent = t || ''; };
+  const applyOverrideState = () => {
+    const isGlobal = Boolean(document.getElementById('subUseGlobalRules')?.checked);
+    document.getElementById('subOverrideFields')?.querySelectorAll('input,select').forEach((el) => { el.disabled = isGlobal; });
+    const wrap = document.getElementById('subOverrideFields');
+    if (wrap) wrap.style.opacity = isGlobal ? '0.55' : '1';
+  };
+  document.getElementById('subUseGlobalRules')?.addEventListener('change', applyOverrideState);
+  document.getElementById('closeSubStorageBtn')?.addEventListener('click', () => dlg.close());
+  document.getElementById('subStorageCancelBtn')?.addEventListener('click', () => dlg.close());
+  dlg.addEventListener('close', () => { activeSubStorageId = null; });
+  document.getElementById('subStorageCleanupBtn')?.addEventListener('click', async () => {
+    if (!activeSubStorageId) return;
+    status('Cleaning this site’s media cache…');
+    try {
+      const rep = await api('/api/settings/storage/reset', { method: 'POST', body: JSON.stringify({ subscription_id: activeSubStorageId }) });
+      status(`✓ Removed ${rep.removed_files} file(s), freed ${formatBytes(rep.freed_bytes || 0)}`);
+      await openSubStorageModal(activeSubStorageId);
+    } catch (err) { status(`⚠️ ${err.message}`); }
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!activeSubStorageId) return;
+    status('Saving…');
+    const useGlobal = Boolean(document.getElementById('subUseGlobalRules')?.checked);
+    const quotaVal = document.getElementById('subQuotaSelect')?.value || 'default';
+    const payload = {
+      pinned_offline: Boolean(document.getElementById('subPinnedOffline')?.checked),
+      reset_sync_policy: useGlobal,
+      use_default_cache_limit: quotaVal === 'default',
+      max_cache_bytes_unlimited: quotaVal === 'unlimited',
+      ...(quotaVal !== 'default' && quotaVal !== 'unlimited' ? { max_cache_bytes: Number(quotaVal) } : {}),
+      ...(!useGlobal ? { sync_policy: policyFromForm('subRule') } : {}),
+    };
+    try {
+      await api(`/api/subscriptions/${encodeURIComponent(activeSubStorageId)}/storage`, { method: 'PUT', body: JSON.stringify(payload) });
+      status('✓ Saved');
+      showToast('Download & cache rules saved');
+      await loadStorageSettings();
+      dlg.close();
+    } catch (err) { status(`⚠️ ${err.message}`); showToast(err.message); }
+  });
+}
+
 export function initSecondaryViews(cbs) {
   callbacks = cbs;
 
@@ -231,6 +493,10 @@ export function initSecondaryViews(cbs) {
   });
   document.getElementById('viewerCheckUpdateBtn')?.addEventListener('click', runViewerDownloadOrUpdate);
   document.getElementById('viewerMoreCheckBtn')?.addEventListener('click', runViewerCheckOnly);
+  document.getElementById('viewerMoreStorageBtn')?.addEventListener('click', () => {
+    closeViewerMoreMenu();
+    if (state.viewerTarget?.kind === 'received' && activeViewerSub) void openSubStorageModal(activeViewerSub.id);
+  });
   document.getElementById('viewerShareSubBtn')?.addEventListener('click', () => {
     closeViewerMoreMenu();
     if (state.viewerTarget?.kind !== 'received' || !activeViewerSub) return;
@@ -477,6 +743,8 @@ export function initSecondaryViews(cbs) {
   // Settings controls
   document.getElementById('uiLangSelect').addEventListener('change', (e) => callbacks.applyLang(e.target.value));
   initNetworkSettingsControls();
+  initStorageSettingsControls();
+  initSubStorageModal();
   const scSel = document.getElementById('sendShortcutSelect');
   scSel.value = state.sendShortcut;
   scSel.addEventListener('change', (e) => {
@@ -887,6 +1155,8 @@ let feedViewState = {
   query: '',
   filter: 'all', // 'all' | 'post' | 'thread'
   visibleCount: 40,
+  articleId: null,
+  fontScale: 1,
 };
 let feedScrollObserver = null;
 
@@ -1083,11 +1353,9 @@ function renderFeedItemsList() {
               .slice(0, 6)
               .map((t) => `<span class="topic-pill">#${escapeHtml(t)}</span>`)
               .join('');
-            const titleEl = it.link
-              ? `<a class="viewer-feed-card-title" href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer" dir="auto"><span aria-hidden="true">${kindIcon}</span><span>${escapeHtml(it.title || 'Update')}</span></a>`
-              : `<strong class="viewer-feed-card-title" dir="auto"><span aria-hidden="true">${kindIcon}</span><span>${escapeHtml(it.title || 'Update')}</span></strong>`;
+            const titleEl = `<button type="button" class="viewer-feed-card-title feed-open-btn" data-feed-open="${escapeHtml(it.id || '')}" dir="auto"><span aria-hidden="true">${kindIcon}</span><span>${escapeHtml(it.title || 'Update')}</span></button>`;
             return `
-              <article class="viewer-feed-card">
+              <article class="viewer-feed-card" data-feed-card="${escapeHtml(it.id || '')}">
                 <div class="viewer-feed-card-top">
                   ${titleEl}
                   ${timeLabel ? `<time class="viewer-feed-time" title="${escapeHtml(timeTitle)}">${escapeHtml(relLabel || timeLabel)}</time>` : ''}
@@ -1095,13 +1363,23 @@ function renderFeedItemsList() {
                 ${it.summary ? `<p class="viewer-feed-summary" dir="auto">${escapeHtml(it.summary)}</p>` : ''}
                 <div class="viewer-feed-card-foot">
                   <div class="feed-tags">${tagsHtml}</div>
-                  ${it.link ? `<a class="ghost-btn compact-btn" href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer">🌐 Open original</a>` : ''}
+                  <div class="row-gap" style="flex-wrap:wrap;">
+                    <button type="button" class="primary-btn compact-btn feed-open-btn" data-feed-open="${escapeHtml(it.id || '')}">📖 Read offline</button>
+                    ${it.link ? `<a class="ghost-btn compact-btn" href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer">🌐 Original</a>` : ''}
+                  </div>
                 </div>
               </article>`;
           })
           .join('')}
       </section>`)
     .join('');
+
+  listEl.querySelectorAll('[data-feed-open]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openFeedArticle(btn.dataset.feedOpen);
+    });
+  });
 
   if (filtered.length > slice.length) {
     const remaining = filtered.length - slice.length;
@@ -1133,6 +1411,360 @@ function renderFeedItemsList() {
   }
 }
 
+function openFeedArticle(itemId) {
+  if (!itemId) return;
+  feedViewState.articleId = itemId;
+  const stage = document.getElementById('viewerFeedStage');
+  if (stage) stage.scrollTop = 0;
+  void renderViewerRssFeed();
+}
+
+function feedMediaFilenameFromUrl(url) {
+  const raw = String(url || '');
+  const idx = raw.indexOf('/feed-media/');
+  if (idx < 0) return '';
+  return raw.slice(idx + '/feed-media/'.length).split(/[?#]/)[0];
+}
+
+async function downloadFeedAsset(subId, assetPath, btn, stage) {
+  if (btn) { btn.disabled = true; btn.textContent = '⬇ Downloading…'; }
+  try {
+    const res = await api(`/api/subscriptions/${encodeURIComponent(subId)}/fetch-asset`, {
+      method: 'POST',
+      body: JSON.stringify({ path: assetPath }),
+    });
+    showToast(`✅ Downloaded ${formatBytes(res.size_bytes || 0)}`);
+    const fresh = await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed`);
+    feedViewState.snap = fresh;
+    await renderViewerRssFeed();
+  } catch (err) {
+    showToast(`Download failed: ${err.message}`);
+    if (btn) { btn.disabled = false; btn.textContent = '↻ Retry download'; }
+  }
+}
+
+function decorateOmittedFeedMedia(root, subId, omittedList, stage) {
+  const omittedMap = new Map((omittedList || [])
+    .filter((o) => String(o.path || '').startsWith('feed-media/'))
+    .map((o) => [o.path.slice('feed-media/'.length), o]));
+  const makePlaceholder = (om, kindHint) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'feed-media-placeholder';
+    const icon = om.category === 'audio' ? '🎙️' : om.category === 'video' ? '🎬' : om.category === 'attachment' ? '📎' : '🖼️';
+    const label = om.category === 'audio' ? 'Audio' : om.category === 'video' ? 'Video' : om.category === 'attachment' ? 'Attachment' : 'Image';
+    const size = om.size ? ` · ${formatBytes(om.size)}` : '';
+    btn.innerHTML = `<span class="feed-placeholder-icon">${icon}</span><span><strong>${escapeHtml(label)}${escapeHtml(size)}</strong><small>Not cached — click to download</small></span>`;
+    btn.addEventListener('click', () => void downloadFeedAsset(subId, om.path, btn, stage));
+    return btn;
+  };
+  root.querySelectorAll('img[src*="/feed-media/"]').forEach((img) => {
+    const file = feedMediaFilenameFromUrl(img.getAttribute('src'));
+    const om = omittedMap.get(file);
+    if (!om) return;
+    const fig = img.closest('figure');
+    const placeholder = makePlaceholder(om, 'image');
+    if (fig) fig.replaceWith(placeholder); else img.replaceWith(placeholder);
+  });
+  root.querySelectorAll('a[href*="/feed-media/"]').forEach((a) => {
+    const file = feedMediaFilenameFromUrl(a.getAttribute('href'));
+    const om = omittedMap.get(file);
+    if (!om) return;
+    a.replaceWith(makePlaceholder(om, 'file'));
+  });
+}
+
+function renderFeedArticleView(stage, subId) {
+  const snap = feedViewState.snap;
+  const items = snap?.items || [];
+  let idx = items.findIndex((it) => it.id === feedViewState.articleId);
+  if (idx < 0) {
+    feedViewState.articleId = null;
+    void renderViewerRssFeed();
+    return;
+  }
+  const item = items[idx];
+  const dir = snap.dir === 'rtl' ? 'rtl' : 'ltr';
+  const scale = Math.max(0.85, Math.min(1.35, feedViewState.fontScale || 1));
+  const timeText = item.published_at ? formatLocalDateTime(item.published_at) : '';
+  const relText = item.published_at ? formatRelativeTime(item.published_at) : '';
+  const tagsHtml = (item.tags || []).slice(0, 8).map((t) => `<span class="topic-pill">#${escapeHtml(t)}</span>`).join('');
+  const hasContent = Boolean(item.content_html && item.content_html.trim());
+  stage.innerHTML = `
+    <div class="viewer-feed-inner feed-article-viewer" dir="${dir}">
+      <header class="feed-article-toolbar">
+        <button type="button" class="ghost-btn compact-btn" id="feedArticleBackBtn">← Feed</button>
+        <div class="row-gap feed-article-nav">
+          <button type="button" class="ghost-btn compact-btn" id="feedArticlePrevBtn" ${idx >= items.length - 1 ? 'disabled' : ''}>‹ Newer</button>
+          <span class="sub">${idx + 1} / ${items.length}</span>
+          <button type="button" class="ghost-btn compact-btn" id="feedArticleNextBtn" ${idx <= 0 ? 'disabled' : ''}>Older ›</button>
+        </div>
+        <div class="row-gap">
+          <button type="button" class="ghost-btn compact-btn" id="feedFontSmallerBtn" title="Smaller text">A−</button>
+          <button type="button" class="ghost-btn compact-btn" id="feedFontLargerBtn" title="Larger text">A+</button>
+        </div>
+      </header>
+      <article class="feed-article-card">
+        <div class="feed-article-meta">
+          <span>${item.kind === 'thread' ? '🧵 Thread' : '📝 Article'}</span>
+          ${timeText ? `<span>·</span><span title="${escapeHtml(timeText)}">${escapeHtml(relText || timeText)}</span>` : ''}
+        </div>
+        <h1 dir="auto">${escapeHtml(item.title || 'Update')}</h1>
+        ${tagsHtml ? `<div class="feed-tags" style="margin-block-end:0.7rem;">${tagsHtml}</div>` : ''}
+        <div class="feed-article-content" id="feedArticleContent" style="font-size:${scale}rem">
+          ${hasContent ? item.content_html : `<p dir="auto">${escapeHtml(item.summary || 'No cached content for this update.')}</p>`}
+        </div>
+        <div class="feed-article-foot">
+          ${item.link ? `<a class="ghost-btn compact-btn" href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer">🌐 Open on live site</a>` : ''}
+          <span class="sub">💡 Full text is cached offline. Media not yet downloaded appears as a one-click placeholder.</span>
+        </div>
+      </article>
+      <section class="feed-article-extra" id="feedInteractionsMount"></section>
+      <section class="feed-private-note">
+        <h4 style="margin:0;">📝 My private note</h4>
+        <div class="sub">Visible only to you and saved offline on this device. You can also quote this post into your notebook.</div>
+        <textarea id="feedPrivateNote" rows="3" maxlength="4000" placeholder="Write a private thought, quote, or summary from this post…"></textarea>
+        <div class="row-gap" style="flex-wrap:wrap;align-items:center;">
+          <button type="button" class="primary-btn compact-btn" id="feedPrivateNoteSaveBtn">💾 Save private note</button>
+          <button type="button" class="ghost-btn compact-btn" id="feedPrivateNoteQuoteBtn" title="Copy a quote with the source link">📋 Copy quote</button>
+          <span id="feedPrivateNoteStatus" class="sub"></span>
+        </div>
+      </section>
+    </div>
+  `;
+  const content = document.getElementById('feedArticleContent');
+  decorateOmittedFeedMedia(content, subId, snap.omitted || [], stage);
+
+  document.getElementById('feedArticleBackBtn')?.addEventListener('click', () => {
+    feedViewState.articleId = null;
+    void renderViewerRssFeed();
+  });
+  document.getElementById('feedArticlePrevBtn')?.addEventListener('click', () => {
+    if (idx < items.length - 1) openFeedArticle(items[idx + 1].id);
+  });
+  document.getElementById('feedArticleNextBtn')?.addEventListener('click', () => {
+    if (idx > 0) openFeedArticle(items[idx - 1].id);
+  });
+  document.getElementById('feedFontSmallerBtn')?.addEventListener('click', () => {
+    feedViewState.fontScale = Math.max(0.85, (feedViewState.fontScale || 1) - 0.1);
+    renderFeedArticleView(stage, subId);
+  });
+  document.getElementById('feedFontLargerBtn')?.addEventListener('click', () => {
+    feedViewState.fontScale = Math.min(1.35, (feedViewState.fontScale || 1) + 0.1);
+    renderFeedArticleView(stage, subId);
+  });
+
+  // Private note load/save
+  const noteEl = document.getElementById('feedPrivateNote');
+  const noteStatus = (t) => { const el = document.getElementById('feedPrivateNoteStatus'); if (el) el.textContent = t || ''; };
+  void (async () => {
+    try {
+      const res = await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed-note?item_id=${encodeURIComponent(item.id || '')}`);
+      if (noteEl) noteEl.value = res.body || '';
+    } catch {}
+  })();
+  document.getElementById('feedPrivateNoteSaveBtn')?.addEventListener('click', async (ev) => {
+    ev.currentTarget.disabled = true;
+    noteStatus('Saving…');
+    try {
+      await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed-note`, {
+        method: 'PUT',
+        body: JSON.stringify({ item_id: item.id || '', body: noteEl?.value || '' }),
+      });
+      noteStatus('✓ Saved offline');
+      showToast('Private note saved');
+    } catch (err) { noteStatus(`⚠️ ${err.message}`); }
+    finally { ev.currentTarget.disabled = false; }
+  });
+  document.getElementById('feedPrivateNoteQuoteBtn')?.addEventListener('click', async () => {
+    const quote = `> ${item.title || ''}
+${noteEl?.value || item.summary || ''}${item.link ? `
+— ${item.link}` : ''}`;
+    try { await navigator.clipboard.writeText(quote); noteStatus('✓ Quote copied'); }
+    catch { noteEl.value = quote; noteStatus('Quote inserted into note'); }
+  });
+
+  const interMount = document.getElementById('feedInteractionsMount');
+  if (interMount) {
+    if (snap.interactions && snap.interactions.supports_comments && item.thread_id) {
+      void mountFeedInteractions(interMount, subId, item, stage);
+    } else if (item.link) {
+      const web = snap.interactions?.web_comments_url || item.link;
+      interMount.innerHTML = `<div class="feed-discuss-row"><a class="ghost-btn compact-btn" href="${escapeHtml(web)}" target="_blank" rel="noopener noreferrer">💬 Discuss on website</a><span class="sub">Private notes work offline for every post.</span></div>`;
+    }
+  }
+}
+
+async function mountFeedInteractions(mountEl, subId, item, stage) {
+  const threadId = item.thread_id;
+  let stateData = null;
+  let session = { authenticated: false };
+  let replyTo = null;
+  let busy = false;
+
+  const load = async () => {
+    try {
+      const flush = await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/outbox/flush`, { method: 'POST', body: '{}' }).catch(() => null);
+      if (flush && flush.sent) showToast(`✅ Sent ${flush.sent} queued comment${flush.sent === 1 ? '' : 's'}`);
+    } catch {}
+    try { session = await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/session`); } catch { session = { authenticated: false }; }
+    try { stateData = await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/threads/${threadId}`); }
+    catch (err) { stateData = null; }
+    render();
+  };
+
+  const formatCommentTime = (sec) => {
+    if (!sec) return '';
+    try { return formatRelativeTime(new Date(Number(sec) * 1000).toISOString()); } catch { return ''; }
+  };
+
+  const render = () => {
+    const s = stateData;
+    const loggedIn = Boolean(session?.authenticated || s?.authenticated);
+    const liked = Boolean(s?.liked);
+    const blocked = Boolean(s?.blocked);
+    const cachedNote = s?.offline_cached ? '<span class="offline-chip">📴 cached — offline</span>' : '';
+    let comments = [];
+    if (s) comments = [...(s.items || []), ...(s.own_items || [])].sort((a, b) => (b.seq || 0) - (a.seq || 0));
+    mountEl.innerHTML = `
+      <div class="feed-interactions-box">
+        <div class="feed-interactions-head">
+          <h4 style="margin:0;">💬 Comments &amp; Likes</h4>
+          ${cachedNote}
+          ${s ? `<span class="sub">${Number(s.likes || 0)} like${Number(s.likes || 0) === 1 ? '' : 's'} · ${Number(s.comments || 0)} comment${Number(s.comments || 0) === 1 ? '' : 's'}</span>` : ''}
+        </div>
+        ${s ? `
+          <div class="feed-react-row">
+            <button type="button" class="ghost-btn compact-btn ${liked ? 'is-liked' : ''}" id="feedLikeBtn" ${blocked ? 'disabled' : ''}>${liked ? '❤️ Liked' : '🤍 Like'} <span>${Number(s.likes || 0)}</span></button>
+            ${loggedIn ? `<span class="sub">Signed in as <strong dir="ltr">${escapeHtml(session.email || '')}</strong></span><button type="button" class="ghost-btn compact-btn" id="feedLogoutBtn">Sign out</button>` : ''}
+          </div>
+          ${blocked ? '<div class="sub">Interactions are disabled for this account.</div>' : ''}
+          ${!loggedIn ? `
+            <details class="feed-login-box" id="feedLoginDetails">
+              <summary>✉️ Sign in with email to like &amp; comment</summary>
+              <form id="feedEmailForm" class="feed-login-row">
+                <input type="email" id="feedEmailInput" dir="ltr" placeholder="you@example.com" required />
+                <button type="submit" class="ghost-btn compact-btn">Send code</button>
+              </form>
+              <form id="feedCodeForm" class="feed-login-row" hidden>
+                <input type="text" id="feedCodeInput" dir="ltr" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" required />
+                <button type="submit" class="primary-btn compact-btn">Verify &amp; sign in</button>
+              </form>
+              <div class="sub" id="feedLoginStatus"></div>
+            </details>` : ''}
+          <div class="feed-comments-list" id="feedCommentsList">
+            ${comments.length ? comments.map((c) => `
+              <article class="feed-comment ${c.status === 'pending' ? 'is-pending' : ''}">
+                <div class="feed-comment-head">
+                  <strong dir="auto">${escapeHtml(c.display_name || 'Reader')}</strong>
+                  <span class="sub">${escapeHtml(formatCommentTime(c.created_at))}</span>
+                  ${c.status === 'pending' ? '<span class="edition-chip">pending review</span>' : ''}
+                </div>
+                ${c.reply_to ? `<blockquote class="feed-comment-reply-ref">↪ Reply to #${escapeHtml(String(c.reply_to))}</blockquote>` : ''}
+                <p dir="auto">${escapeHtml(c.body || '')}</p>
+                ${loggedIn && c.status === 'approved' && !blocked ? `<button type="button" class="ghost-btn compact-btn feed-reply-btn" data-reply-seq="${escapeHtml(String(c.seq))}" data-reply-name="${escapeHtml(c.display_name || 'Reader')}">↩ Reply</button>` : ''}
+              </article>`).join('') : `<div class="sub">No approved comments yet.${s.offline_cached ? ' Cached view shown offline.' : ' Be the first to comment.'}</div>`}
+          </div>
+          ${loggedIn && !blocked ? `
+            <form id="feedCommentForm" class="feed-comment-form">
+              ${replyTo ? `<div class="sub" id="feedReplyContext">Replying to comment #${escapeHtml(String(replyTo))} <button type="button" class="ghost-btn compact-btn" id="feedCancelReplyBtn">Cancel</button></div>` : ''}
+              <textarea id="feedCommentBody" rows="2" maxlength="2000" placeholder="Write a comment… (will be shown after review)"></textarea>
+              <div class="row-gap" style="align-items:center;">
+                <button type="submit" class="primary-btn compact-btn">Send comment</button>
+                <span class="sub" id="feedCommentStatus"></span>
+              </div>
+            </form>` : (!blocked && s ? '<div class="sub">Sign in above to comment or like.</div>' : '')}
+        ` : '<div class="sub">Comments are unavailable right now and no cached copy exists yet.</div>'}
+      </div>
+    `;
+    if (!s) return;
+    const loginStatus = (t) => { const el = document.getElementById('feedLoginStatus'); if (el) el.textContent = t || ''; };
+    const emailInput = document.getElementById('feedEmailInput');
+    document.getElementById('feedLikeBtn')?.addEventListener('click', async () => {
+      if (!loggedIn) {
+        const det = document.getElementById('feedLoginDetails'); if (det) det.open = true;
+        emailInput?.focus(); return;
+      }
+      if (busy) return;
+      busy = true;
+      try {
+        const res = await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/threads/${threadId}/like`, {
+          method: 'POST', body: JSON.stringify({ liked: !stateData.liked }),
+        });
+        stateData = { ...stateData, ...res };
+        render();
+      } catch (err) { showToast(`Like failed: ${err.message}`); }
+      finally { busy = false; }
+    });
+    document.getElementById('feedLogoutBtn')?.addEventListener('click', async () => {
+      try { await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/logout`, { method: 'POST', body: '{}' }); } catch {}
+      session = { authenticated: false };
+      await load();
+    });
+    document.getElementById('feedEmailForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const email = emailInput?.value.trim();
+      if (!email) return;
+      loginStatus('Sending sign-in code…');
+      try {
+        await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/email/send-code`, { method: 'POST', body: JSON.stringify({ email }) });
+        loginStatus('✓ Code sent — check your email.');
+        const cf = document.getElementById('feedCodeForm'); if (cf) cf.hidden = false;
+        document.getElementById('feedCodeInput')?.focus();
+      } catch (err) { loginStatus(`⚠️ ${err.message}`); }
+    });
+    document.getElementById('feedCodeForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const email = emailInput?.value.trim();
+      const code = document.getElementById('feedCodeInput')?.value.trim();
+      loginStatus('Verifying…');
+      try {
+        await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/email/verify-code`, { method: 'POST', body: JSON.stringify({ email, code }) });
+        loginStatus('✓ Signed in');
+        await load();
+      } catch (err) { loginStatus(`⚠️ ${err.message}`); }
+    });
+    document.querySelectorAll('.feed-reply-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        replyTo = Number(btn.dataset.replySeq) || null;
+        render();
+        document.getElementById('feedCommentBody')?.focus();
+      });
+    });
+    document.getElementById('feedCancelReplyBtn')?.addEventListener('click', () => { replyTo = null; render(); });
+    document.getElementById('feedCommentForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const ta = document.getElementById('feedCommentBody');
+      const body = ta?.value.trim();
+      const status = document.getElementById('feedCommentStatus');
+      if (!body) return;
+      const setStatus = (t) => { if (status) status.textContent = t; };
+      setStatus('Sending…');
+      try {
+        await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/threads/${threadId}/comments`, {
+          method: 'POST', body: JSON.stringify({ body, reply_to: replyTo }),
+        });
+        ta.value = '';
+        setStatus('✓ Submitted for review');
+        replyTo = null;
+        await load();
+      } catch (err) {
+        // Offline / network failure: persist in the local outbox for automatic delivery later.
+        try {
+          await api(`/api/subscriptions/${encodeURIComponent(subId)}/interactions/outbox`, {
+            method: 'POST', body: JSON.stringify({ thread_id: threadId, body, reply_to: replyTo }),
+          });
+          ta.value = '';
+          setStatus('🕒 Queued offline — will send when online');
+        } catch (e2) { setStatus(`⚠️ ${err.message}`); }
+      }
+    });
+  };
+
+  mountEl.innerHTML = `<div class="feed-interactions-box"><div class="feed-interactions-head"><h4 style="margin:0;">💬 Comments &amp; Likes</h4><span class="sub">Loading comments…</span></div></div>`;
+  await load();
+}
+
 async function renderViewerRssFeed({ forceRefresh = false } = {}) {
   const stage = document.getElementById('viewerFeedStage');
   if (!stage || state.viewerTarget?.kind !== 'received') return;
@@ -1144,9 +1776,11 @@ async function renderViewerRssFeed({ forceRefresh = false } = {}) {
   }
 
   try {
-    const snap = isSameSub
-      ? feedViewState.snap
-      : await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed`);
+    const snap = forceRefresh
+      ? await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed/refresh`, { method: 'POST', body: '{}' })
+      : isSameSub
+        ? feedViewState.snap
+        : await api(`/api/subscriptions/${encodeURIComponent(subId)}/feed`);
     if (state.viewerTarget?.kind !== 'received' || state.viewerTarget.id !== subId) return;
 
     feedViewState = {
@@ -1154,8 +1788,14 @@ async function renderViewerRssFeed({ forceRefresh = false } = {}) {
       snap,
       query: isSameSub ? feedViewState.query : '',
       filter: isSameSub ? feedViewState.filter : 'all',
-      visibleCount: 40,
+      visibleCount: isSameSub ? feedViewState.visibleCount : 40,
+      articleId: isSameSub ? feedViewState.articleId : null,
+      fontScale: isSameSub ? feedViewState.fontScale : 1,
     };
+    if (feedViewState.articleId) {
+      renderFeedArticleView(stage, subId);
+      return;
+    }
 
     const dir = snap.dir === 'rtl' ? 'rtl' : 'ltr';
     const items = snap.items || [];
@@ -1290,6 +1930,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   const rebuildBtn = document.getElementById('rebuildViewerBtn');
   const quickPubBtn = document.getElementById('viewerQuickPublishBtn');
   const moreCheckBtn = document.getElementById('viewerMoreCheckBtn');
+  const moreStorageBtn = document.getElementById('viewerMoreStorageBtn');
   const menuDivider = document.getElementById('viewerMenuDivider');
 
   const hasSource = !isReadOnly && state.book?.has_astro_source !== false;
@@ -1328,6 +1969,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   if (quickPubBtn) quickPubBtn.hidden = !hasSource;
   if (shareBtn) shareBtn.hidden = !(isReadOnly && sub);
   if (moreCheckBtn) moreCheckBtn.hidden = !isReadOnly;
+  if (moreStorageBtn) moreStorageBtn.hidden = !isReadOnly;
   if (menuDivider) menuDivider.hidden = !isReadOnly;
 
   if (updBtn) {
@@ -1427,19 +2069,26 @@ export async function loadOrCompileViewer() {
 
 export async function openReceivedBookInViewer(subId, initialMode = null) {
   state.viewerTarget = { kind: 'received', id: subId };
-  const preferred = initialMode || savedViewerTabFor(subId) || 'book';
-  activeViewerDisplayMode = preferred === 'feed' ? 'feed' : 'book';
   callbacks.switchMode('viewer', { preserveViewerTarget: true });
   try {
     const info = await api(`/api/received-viewer/${encodeURIComponent(subId)}/info`);
     const sub = info.subscription || null;
     const hasFeed = Boolean(sub && (sub.rss_feed_url || sub.site_kind === 'rss_site'));
-    if (activeViewerDisplayMode === 'feed' && !hasFeed) {
-      activeViewerDisplayMode = 'book';
-    }
+    const preferred = initialMode || savedViewerTabFor(subId) || (hasFeed ? 'feed' : 'book');
+    activeViewerDisplayMode = preferred === 'feed' && hasFeed ? 'feed' : 'book';
     setViewerToolbarMode(true, sub);
     applyViewerMetadata(info);
     await setViewerDisplayMode(activeViewerDisplayMode, { persist: Boolean(initialMode) });
+    if (activeViewerDisplayMode === 'feed') {
+      // Opening the Feed marks all currently cached items as read (Telegram-channel style).
+      try {
+        await api(`/api/subscriptions/${encodeURIComponent(subId)}/read`, { method: 'POST', body: JSON.stringify({}) });
+        const localSub = (state.subscriptions || []).find((s) => s.id === subId);
+        if (localSub) localSub.unread_count = 0;
+        updateReceivedRailBadge();
+        renderSubscriptions();
+      } catch {}
+    }
   } catch (err) {
     showToast(`Could not open book: ${err.message}`);
   }
@@ -1719,7 +2368,7 @@ function initSubscriptionsView() {
         }),
       });
       input.value = '';
-      autoChk.checked = false;
+      autoChk.checked = true;
       renderSubscriptionPreview(document.getElementById('subInlinePreview'), null);
       if (receiveNow) {
         justUpdatedIds.add(sub.id);
@@ -1858,8 +2507,17 @@ async function receiveSubscriptionById(id, { reopenInViewer = false } = {}) {
 function updateReceivedRailBadge() {
   const dot = document.getElementById('receivedUpdateDot');
   if (!dot) return;
-  const hasAnyUpdate = (state.subscriptions || []).some((s) => s.has_update);
-  dot.hidden = !hasAnyUpdate;
+  const unread = (state.subscriptions || []).reduce((n, s) => n + (Number(s.unread_count) || 0), 0);
+  if (unread > 0) {
+    dot.hidden = false;
+    dot.textContent = unread > 99 ? '99+' : String(unread);
+    dot.classList.add('has-count');
+    dot.title = `${unread} unread update${unread === 1 ? '' : 's'}`;
+  } else {
+    dot.hidden = true;
+    dot.textContent = '';
+    dot.classList.remove('has-count');
+  }
 }
 
 function sourceTransportLabel(kind) {
@@ -1957,6 +2615,7 @@ function renderSubscriptions() {
               ${langChip}
               ${editionChip}
               <span class="status-chip ${status.cls}"><i class="status-dot"></i>${escapeHtml(status.label)}</span>
+              ${sub.unread_count ? `<span class="unread-badge" title="${sub.unread_count} unread update${sub.unread_count === 1 ? '' : 's'}">${sub.unread_count > 99 ? '99+' : sub.unread_count}</span>` : ''}
             </div>
             <div class="sub-secondary-line">${escapeHtml(secondaryParts.join(' · '))}</div>
           </div>
@@ -2004,6 +2663,7 @@ function renderSubscriptions() {
           ${sub.site_url
             ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.site_url)}" target="_blank" rel="noopener noreferrer">🌐 Live site</a>`
             : ''}
+          <button type="button" class="ghost-btn compact-btn sub-rules-btn" title="Download &amp; cache rules for this site">⚙️ Rules</button>
           <button type="button" class="ghost-btn compact-btn sub-share-btn" title="Share subscription via QR" aria-label="Share ${escapeHtml(sub.title || 'subscription')} via QR">📱 Share</button>
         </div>
       </div>
@@ -2021,10 +2681,13 @@ function renderSubscriptions() {
     `;
 
     wireAvatarFallbacks(card);
-    card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id, 'book'));
+    card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id));
     card.querySelector('.sub-feed-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id, 'feed'));
     card.querySelector('.sub-share-btn')?.addEventListener('click', () => {
       openShareQrModal({ kind: 'received', id: sub.id, title: sub.title });
+    });
+    card.querySelector('.sub-rules-btn')?.addEventListener('click', () => {
+      void openSubStorageModal(sub.id);
     });
     card.querySelector('.sub-receive-btn')?.addEventListener('click', () => {
       void receiveSubscriptionById(sub.id);

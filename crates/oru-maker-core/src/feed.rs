@@ -58,6 +58,7 @@ pub fn feed_init(opts: &FeedInitOptions) -> Result<OruFeed> {
         cover_url: opts.cover_url.clone(),
         updated_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         items: Vec::new(),
+        interactions: None,
     };
     feed.validate()?;
     write_json_atomic(&opts.output_path, &feed)?;
@@ -97,6 +98,7 @@ pub fn feed_update(opts: &FeedUpdateOptions) -> Result<OruFeed> {
             cover_url: None,
             updated_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             items: Vec::new(),
+            interactions: None,
         }
     };
 

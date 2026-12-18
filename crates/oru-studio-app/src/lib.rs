@@ -4,11 +4,13 @@
 mod astro_site;
 mod cache;
 mod desktop_window;
+mod interactions;
 mod lan;
 mod network;
 mod publish;
 mod renderer;
 mod subscriptions;
+mod storage;
 mod sync;
 mod workspace;
 
@@ -37,9 +39,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subscriptions::{
     add_subscription, check_all_subscriptions, check_subscription, get_subscription,
-    list_subscriptions, preview_subscription, receive_subscription, received_oru_path,
-    remove_subscription, run_auto_updates, update_subscription_settings, AddSubscriptionRequest,
-    PreviewSubscriptionRequest, UpdateSubscriptionSettingsRequest,
+    list_subscriptions, mark_subscription_read, preview_subscription, receive_subscription,
+    received_oru_path, remove_subscription, run_auto_updates, update_subscription_settings,
+    update_subscription_storage, AddSubscriptionRequest, MarkReadRequest,
+    PreviewSubscriptionRequest, UpdateSubscriptionSettingsRequest, UpdateSubscriptionStorageRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock, Semaphore};
@@ -304,6 +307,65 @@ fn build_app_router(state: StudioState) -> Router {
             post(api_test_network_settings),
         )
         .route(
+            "/api/settings/storage",
+            get(api_get_storage_settings).put(api_put_storage_settings),
+        )
+        .route("/api/settings/storage/cleanup", post(api_cleanup_storage))
+        .route("/api/settings/storage/reset", post(api_reset_storage))
+        .route(
+            "/api/subscriptions/{id}/storage",
+            get(api_get_subscription_storage).put(api_put_subscription_storage),
+        )
+        .route("/api/subscriptions/{id}/read", post(api_mark_subscription_read))
+        .route(
+            "/api/subscriptions/{id}/fetch-asset",
+            post(api_fetch_subscription_asset),
+        )
+        .route(
+            "/api/subscriptions/{id}/feed-media/{filename}",
+            get(api_subscription_feed_media),
+        )
+        .route(
+            "/api/subscriptions/{id}/feed-note",
+            get(api_get_feed_note).put(api_put_feed_note),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/threads/{thread_id}",
+            get(api_interaction_thread),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/threads/{thread_id}/like",
+            post(api_interaction_like),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/threads/{thread_id}/comments",
+            post(api_interaction_comment),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/email/send-code",
+            post(api_interaction_send_code),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/email/verify-code",
+            post(api_interaction_verify_code),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/session",
+            get(api_interaction_session),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/logout",
+            post(api_interaction_logout),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/outbox",
+            get(api_interaction_outbox_list).post(api_interaction_outbox_queue),
+        )
+        .route(
+            "/api/subscriptions/{id}/interactions/outbox/flush",
+            post(api_interaction_outbox_flush),
+        )
+        .route(
             "/api/subscriptions/check-all",
             post(api_check_all_subscriptions),
         )
@@ -321,6 +383,10 @@ fn build_app_router(state: StudioState) -> Router {
         )
         .route("/api/subscriptions/{id}", delete(api_delete_subscription))
         .route("/api/subscriptions/{id}/feed", get(api_subscription_feed))
+        .route(
+            "/api/subscriptions/{id}/feed/refresh",
+            post(api_refresh_subscription_feed),
+        )
         .route(
             "/api/received-viewer/{id}/info",
             get(api_received_viewer_info),
@@ -1899,6 +1965,7 @@ async fn serve_published_received_feed(
         dir: manifest.locales.get(&manifest.default_locale).map(|l| l.dir.clone()),
         cover_url: None,
         updated_at: now.clone(),
+        interactions: None,
         items: vec![oru_format::FeedItem {
             id: manifest.id,
             title: manifest.title,
@@ -2469,6 +2536,338 @@ async fn serve_published_oru(
 
 // ── Recipient Read-Only Subscriptions & Built-in Read-Only Viewer ─────────────
 
+async fn api_get_storage_settings(State(st): State<StudioState>) -> impl IntoResponse {
+    Json(storage::storage_overview(&st.workspace_dir))
+}
+
+async fn api_put_storage_settings(
+    State(st): State<StudioState>,
+    Json(cfg): Json<storage::DataAndStorageConfig>,
+) -> Response {
+    match storage::save_storage_config(&st.workspace_dir, &cfg) {
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_cleanup_storage(State(st): State<StudioState>) -> Response {
+    match storage::cleanup_storage(&st.workspace_dir, chrono::Utc::now()) {
+        Ok(rep) => (StatusCode::OK, Json(rep)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ResetStorageRequest {
+    #[serde(default)]
+    subscription_id: Option<String>,
+}
+
+async fn api_reset_storage(
+    State(st): State<StudioState>,
+    body: Option<Json<ResetStorageRequest>>,
+) -> Response {
+    let sub_id = body.and_then(|Json(b)| b.subscription_id);
+    match storage::reset_media_cache(&st.workspace_dir, sub_id.as_deref()) {
+        Ok(rep) => (StatusCode::OK, Json(rep)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_get_subscription_storage(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let clean = match sanitize_sub_id_public(&id) {
+        Some(v) => v,
+        None => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid subscription id" }))).into_response(),
+    };
+    let overview = storage::storage_overview(&st.workspace_dir);
+    let Some(info) = overview.subscriptions.into_iter().find(|s| s.id == clean) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "subscription not found" }))).into_response();
+    };
+    (StatusCode::OK, Json(json!({ "config": overview.config, "subscription": info, "totals": overview.totals }))).into_response()
+}
+
+fn sanitize_sub_id_public(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 96 || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+async fn api_put_subscription_storage(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateSubscriptionStorageRequest>,
+) -> Response {
+    match update_subscription_storage(&st.workspace_dir, &id, &req) {
+        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_mark_subscription_read(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<MarkReadRequest>>,
+) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    match mark_subscription_read(&st.workspace_dir, &id, &req) {
+        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FetchAssetRequest {
+    path: String,
+}
+
+async fn api_fetch_subscription_asset(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<FetchAssetRequest>,
+) -> Response {
+    let Ok(client) = network::build_http_client(&st.workspace_dir, Duration::from_secs(60)) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "HTTP client error" }))).into_response();
+    };
+    match storage::fetch_omitted_asset(&client, &st.workspace_dir, &id, &req.path).await {
+        Ok(asset) => (StatusCode::OK, Json(asset)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+fn mime_from_filename(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".png") { "image/png" }
+    else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" }
+    else if lower.ends_with(".webp") { "image/webp" }
+    else if lower.ends_with(".gif") { "image/gif" }
+    else if lower.ends_with(".svg") { "image/svg+xml" }
+    else if lower.ends_with(".mp3") { "audio/mpeg" }
+    else if lower.ends_with(".ogg") || lower.ends_with(".oga") { "audio/ogg" }
+    else if lower.ends_with(".opus") { "audio/opus" }
+    else if lower.ends_with(".wav") { "audio/wav" }
+    else if lower.ends_with(".m4a") { "audio/mp4" }
+    else if lower.ends_with(".mp4") || lower.ends_with(".m4v") { "video/mp4" }
+    else if lower.ends_with(".webm") { "video/webm" }
+    else if lower.ends_with(".pdf") { "application/pdf" }
+    else if lower.ends_with(".woff2") { "font/woff2" }
+    else { "application/octet-stream" }
+}
+
+async fn api_subscription_feed_media(
+    State(st): State<StudioState>,
+    AxumPath((id, filename)): AxumPath<(String, String)>,
+) -> Response {
+    let Some(clean_id) = sanitize_sub_id_public(&id) else {
+        return (StatusCode::BAD_REQUEST, "invalid subscription id").into_response();
+    };
+    if filename.is_empty() || filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+        return (StatusCode::BAD_REQUEST, "invalid media filename").into_response();
+    }
+    let path = storage::feed_media_path(&st.workspace_dir, &clean_id, &filename);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_from_filename(&filename)));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+            h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(_) => {
+            // If the asset is omitted, return a friendly SVG placeholder instead of a broken 404.
+            let is_omitted = storage::load_omitted(&st.workspace_dir, &clean_id)
+                .iter()
+                .any(|a| a.path == format!("feed-media/{filename}"));
+            if is_omitted && mime_from_filename(&filename).starts_with("image/") {
+                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"360\" viewBox=\"0 0 640 360\"><rect width=\"640\" height=\"360\" rx=\"18\" fill=\"#0f172a\"/><text x=\"320\" y=\"175\" text-anchor=\"middle\" fill=\"#cbd5e1\" font-family=\"sans-serif\" font-size=\"24\">🖼️ Image not cached</text><text x=\"320\" y=\"215\" text-anchor=\"middle\" fill=\"#94a3b8\" font-family=\"sans-serif\" font-size=\"16\">Click to download</text></svg>";
+                let mut h = HeaderMap::new();
+                h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/svg+xml"));
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return (StatusCode::OK, h, svg.as_bytes().to_vec()).into_response();
+            }
+            (StatusCode::NOT_FOUND, "media not cached").into_response()
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct FeedNoteQuery {
+    #[serde(default)]
+    item_id: Option<String>,
+}
+#[derive(Deserialize)]
+struct FeedNoteRequest {
+    item_id: String,
+    #[serde(default)]
+    body: String,
+}
+
+async fn api_get_feed_note(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<FeedNoteQuery>,
+) -> Response {
+    let notes = storage::load_feed_notes(&st.workspace_dir, &id);
+    match q.item_id {
+        Some(item_id) => (StatusCode::OK, Json(json!({ "item_id": item_id, "body": notes.get(&item_id).cloned().unwrap_or_default() }))).into_response(),
+        None => (StatusCode::OK, Json(notes)).into_response(),
+    }
+}
+
+async fn api_put_feed_note(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<FeedNoteRequest>,
+) -> Response {
+    match storage::set_feed_note(&st.workspace_dir, &id, &req.item_id, &req.body) {
+        Ok(notes) => (StatusCode::OK, Json(json!({ "ok": true, "notes": notes }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+fn interactions_client(st: &StudioState, timeout_secs: u64) -> std::result::Result<reqwest::Client, Response> {
+    network::build_http_client(&st.workspace_dir, Duration::from_secs(timeout_secs))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response())
+}
+
+fn interactions_err(e: impl std::fmt::Display) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response()
+}
+
+async fn api_interaction_thread(
+    State(st): State<StudioState>,
+    AxumPath((id, thread_id)): AxumPath<(String, u64)>,
+) -> Response {
+    let client = match interactions_client(&st, 20) { Ok(c) => c, Err(r) => return r };
+    match interactions::fetch_thread(&client, &st.workspace_dir, &id, thread_id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LikeRequest { liked: bool }
+
+async fn api_interaction_like(
+    State(st): State<StudioState>,
+    AxumPath((id, thread_id)): AxumPath<(String, u64)>,
+    Json(req): Json<LikeRequest>,
+) -> Response {
+    let client = match interactions_client(&st, 20) { Ok(c) => c, Err(r) => return r };
+    match interactions::like_thread(&client, &st.workspace_dir, &id, thread_id, req.liked).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct CommentRequest {
+    body: String,
+    #[serde(default, alias = "replyTo")]
+    reply_to: Option<u64>,
+    #[serde(default, alias = "requestId")]
+    request_id: Option<String>,
+}
+
+async fn api_interaction_comment(
+    State(st): State<StudioState>,
+    AxumPath((id, thread_id)): AxumPath<(String, u64)>,
+    Json(req): Json<CommentRequest>,
+) -> Response {
+    let client = match interactions_client(&st, 25) { Ok(c) => c, Err(r) => return r };
+    match interactions::submit_comment(&client, &st.workspace_dir, &id, thread_id, &req.body, req.reply_to, req.request_id.as_deref()).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct EmailRequest { email: String }
+#[derive(Deserialize)]
+struct VerifyCodeRequest { email: String, code: String }
+
+async fn api_interaction_send_code(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<EmailRequest>,
+) -> Response {
+    let client = match interactions_client(&st, 25) { Ok(c) => c, Err(r) => return r };
+    match interactions::send_login_code(&client, &st.workspace_dir, &id, &req.email).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+async fn api_interaction_verify_code(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<VerifyCodeRequest>,
+) -> Response {
+    let client = match interactions_client(&st, 25) { Ok(c) => c, Err(r) => return r };
+    match interactions::verify_login_code(&client, &st.workspace_dir, &id, &req.email, &req.code).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+async fn api_interaction_session(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    (StatusCode::OK, Json(interactions::session_info(&st.workspace_dir, &id))).into_response()
+}
+
+async fn api_interaction_logout(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let client = match interactions_client(&st, 15) { Ok(c) => c, Err(r) => return r };
+    match interactions::logout(&client, &st.workspace_dir, &id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+async fn api_interaction_outbox_list(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    (StatusCode::OK, Json(json!({ "items": interactions::list_outbox(&st.workspace_dir, &id) }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct OutboxQueueRequest {
+    thread_id: u64,
+    body: String,
+    #[serde(default, alias = "replyTo")]
+    reply_to: Option<u64>,
+}
+
+async fn api_interaction_outbox_queue(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<OutboxQueueRequest>,
+) -> Response {
+    match interactions::queue_outbox(&st.workspace_dir, &id, req.thread_id, &req.body, req.reply_to) {
+        Ok(item) => (StatusCode::CREATED, Json(json!({ "queued": true, "item": item }))).into_response(),
+        Err(e) => interactions_err(e),
+    }
+}
+
+async fn api_interaction_outbox_flush(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let client = match interactions_client(&st, 25) { Ok(c) => c, Err(r) => return r };
+    let rep = interactions::flush_outbox(&client, &st.workspace_dir, &id).await;
+    (StatusCode::OK, Json(rep)).into_response()
+}
+
 async fn api_list_subscriptions(State(st): State<StudioState>) -> impl IntoResponse {
     Json(list_subscriptions(&st.workspace_dir))
 }
@@ -2625,55 +3024,58 @@ async fn api_subscription_feed(
         )
             .into_response();
     };
-    let feed_target = sub
-        .rss_feed_url
-        .clone()
-        .or_else(|| (sub.site_kind == "rss_site").then(|| sub.site_url.clone().unwrap_or_else(|| sub.source.clone())));
-    let Some(target_url) = feed_target else {
-        return (
+    // Serve the persistent offline cache whenever available (works with zero internet).
+    if let Some(mut cache) = storage::load_feed_cache(&st.workspace_dir, &sub.id) {
+        if cache.interactions.is_none() {
+            cache.interactions = sub.interactions.clone();
+        }
+        return (StatusCode::OK, Json(cache)).into_response();
+    }
+    match subscriptions::refresh_subscription_feed(&st.workspace_dir, &sub.id).await {
+        Ok(Some(mut cache)) => {
+            if cache.interactions.is_none() {
+                cache.interactions = sub.interactions.clone();
+            }
+            (StatusCode::OK, Json(cache)).into_response()
+        }
+        Ok(None) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "This book does not expose an RSS/Atom notification feed." })),
         )
-            .into_response();
-    };
-    let Ok(client) = network::build_http_client(&st.workspace_dir, Duration::from_secs(20))
-    else {
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_refresh_subscription_feed(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Ok(sub) = get_subscription(&st.workspace_dir, &id) else {
         return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Could not build HTTP client" })),
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "subscription not found" })),
         )
             .into_response();
     };
-    match astro_site::fetch_rss_feed_snapshot(&client, &target_url).await {
-        Ok(mut snapshot) => {
-            if snapshot.author.trim().is_empty() && !sub.author.trim().is_empty() {
-                snapshot.author = sub.author.clone();
+    match subscriptions::refresh_subscription_feed(&st.workspace_dir, &sub.id).await {
+        Ok(Some(mut cache)) => {
+            if cache.interactions.is_none() {
+                cache.interactions = sub.interactions.clone();
             }
-            if snapshot.description.trim().is_empty() && !sub.description.trim().is_empty() {
-                snapshot.description = sub.description.clone();
-            }
-            if snapshot.favicon_url.is_none() {
-                snapshot.favicon_url = sub.favicon_url.clone();
-            }
-            if snapshot.title.trim().is_empty() && !sub.title.trim().is_empty() {
-                snapshot.title = sub.title.clone();
-            }
-            if sub.site_kind == "oru" {
-                if let Some(ref lang) = sub.language {
-                    if !lang.trim().is_empty() {
-                        snapshot.lang = lang.clone();
-                    }
-                }
-                if let Some(ref dir) = sub.dir {
-                    if dir == "ltr" || dir == "rtl" {
-                        snapshot.dir = dir.clone();
-                    }
-                }
-            }
-            (StatusCode::OK, Json(snapshot)).into_response()
+            (StatusCode::OK, Json(cache)).into_response()
         }
-        Err(e) => (
+        Ok(None) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "This book does not expose an RSS/Atom notification feed." })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -3235,25 +3637,37 @@ pub fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Background auto-update worker ONLY for subscribed books explicitly opted into `auto_update = true`.
-    // Books with `auto_update = false` (the default) are never auto-downloaded.
+    // Background auto-update worker for subscriptions with auto_update = true, honoring the
+    // user's sync cadence (default every 30 minutes; manual only = 0 skips automatic downloads).
     {
         let sub_state = state.clone();
         rt.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let mut last_run: Option<tokio::time::Instant> = None;
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     _ = sub_state.lifecycle.shutdown.notified() => break,
                     _ = ticker.tick() => {
-                        let updated = run_auto_updates(&sub_state.workspace_dir).await;
-                        if !updated.is_empty() {
-                            let mut cache = sub_state.archive_cache.write().await;
-                            for id in &updated {
-                                cache.remove(&format!("received:{id}"));
+                        let cfg = storage::load_storage_config(&sub_state.workspace_dir);
+                        let interval_secs = (cfg.sync_interval_minutes as u64).saturating_mul(60);
+                        if interval_secs == 0 { continue; }
+                        let due = match last_run {
+                            None => true,
+                            Some(t) => t.elapsed().as_secs() >= interval_secs,
+                        };
+                        if due {
+                            last_run = Some(tokio::time::Instant::now());
+                            let updated = run_auto_updates(&sub_state.workspace_dir).await;
+                            if !updated.is_empty() {
+                                let mut cache = sub_state.archive_cache.write().await;
+                                for id in &updated {
+                                    cache.remove(&format!("received:{id}"));
+                                }
+                                println!("Auto-updated {} opted-in subscription(s).", updated.len());
                             }
-                            println!("Auto-updated {} opted-in subscription(s).", updated.len());
+                            let _ = storage::cleanup_storage(&sub_state.workspace_dir, chrono::Utc::now());
                         }
                     }
                 }
@@ -3392,23 +3806,35 @@ pub fn start_embedded_server(workspace_dir: PathBuf, preferred_port: u16) -> Res
         });
     }
 
-    // Background auto-update worker ONLY for subscribed books explicitly opted into `auto_update = true`.
+    // Background auto-update worker for subscriptions with auto_update = true (sync cadence aware).
     {
         let sub_state = state.clone();
         rt.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let mut last_run: Option<tokio::time::Instant> = None;
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     _ = sub_state.lifecycle.shutdown.notified() => break,
                     _ = ticker.tick() => {
-                        let updated = run_auto_updates(&sub_state.workspace_dir).await;
-                        if !updated.is_empty() {
-                            let mut cache = sub_state.archive_cache.write().await;
-                            for id in &updated {
-                                cache.remove(&format!("received:{id}"));
+                        let cfg = storage::load_storage_config(&sub_state.workspace_dir);
+                        let interval_secs = (cfg.sync_interval_minutes as u64).saturating_mul(60);
+                        if interval_secs == 0 { continue; }
+                        let due = match last_run {
+                            None => true,
+                            Some(t) => t.elapsed().as_secs() >= interval_secs,
+                        };
+                        if due {
+                            last_run = Some(tokio::time::Instant::now());
+                            let updated = run_auto_updates(&sub_state.workspace_dir).await;
+                            if !updated.is_empty() {
+                                let mut cache = sub_state.archive_cache.write().await;
+                                for id in &updated {
+                                    cache.remove(&format!("received:{id}"));
+                                }
                             }
+                            let _ = storage::cleanup_storage(&sub_state.workspace_dir, chrono::Utc::now());
                         }
                     }
                 }
@@ -4703,7 +5129,7 @@ Rendered identically in Studio and compiled .oru!
         // 3. Recipient subscribes with default settings (`auto_update: false`, `receive_now: false`)
         let sub_resp: serde_json::Value = client
             .post(format!("{reader_base}/api/subscriptions"))
-            .json(&json!({ "source": lan_feed_url }))
+            .json(&json!({ "source": lan_feed_url, "auto_update": false }))
             .send()
             .await
             .unwrap()

@@ -59,12 +59,22 @@ pub struct RssSiteProbe {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RssFeedEntry {
+    /// Stable item identifier (used for unread tracking, private notes, and cache).
+    #[serde(default)]
+    pub id: String,
     pub title: String,
     pub summary: String,
     pub link: String,
     pub published_at: String,
     pub kind: String,
     pub tags: Vec<String>,
+    /// Full article content converted to sanitized Markdown for the offline Feed reader.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_markdown: String,
+    /// True when full article content was extracted (from RSS `content:encoded` or the post page),
+    /// false when only a short RSS summary/excerpt was available.
+    #[serde(default)]
+    pub content_is_full: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,8 +156,21 @@ pub fn is_rtl_language(lang: &str) -> bool {
     is_rtl_lang(lang)
 }
 
-/// Fetches a lightweight chronological RSS/Atom notification snapshot for the Viewer's `Feed` tab.
-pub async fn fetch_rss_feed_snapshot(client: &Client, url: &str) -> Result<RssFeedSnapshot> {
+fn stable_feed_item_id(kind: &str, link: &str, published_at: &str) -> String {
+    format!(
+        "{}-{}",
+        kind,
+        &oru_format::sha256_hex(format!("{kind}::{link}::{published_at}").as_bytes())[..16]
+    )
+}
+
+/// Fetches a chronological RSS/Atom notification snapshot for the Viewer's `Feed` tab,
+/// skipping re-fetches for full articles already present in `cached_full_ids`.
+pub async fn fetch_rss_feed_snapshot_with_cache(
+    client: &Client,
+    url: &str,
+    cached_full_ids: &HashSet<String>,
+) -> Result<RssFeedSnapshot> {
     let resp = client
         .get(url)
         .send()
@@ -171,7 +194,7 @@ pub async fn fetch_rss_feed_snapshot(client: &Client, url: &str) -> Result<RssFe
         .map_err(|e| StudioError::Publish(format!("Failed to read response from {url}: {e}")))?;
 
     let probe = probe_http_rss_site(client, url, &content_type, &bytes).await?;
-    let mut items = Vec::new();
+    let mut raw_items: Vec<(String, FeedItem, String, String)> = Vec::new();
     let mut seen = HashSet::new();
 
     for feed in &probe.feeds {
@@ -189,28 +212,91 @@ pub async fn fetch_rss_feed_snapshot(client: &Client, url: &str) -> Result<RssFe
                 .as_deref()
                 .and_then(parse_any_date_to_rfc3339)
                 .unwrap_or_default();
-            let raw_summary = if !item.description.trim().is_empty() {
-                strip_html_tags(&item.description)
-            } else {
-                strip_html_tags(&item.content_html)
-            };
-            let summary = unescape_xml_entities(&raw_summary)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(260)
-                .collect::<String>();
-
-            items.push(RssFeedEntry {
-                title: item.title.trim().to_string(),
-                summary,
+            raw_items.push((
+                kind.to_string(),
+                item,
                 link,
                 published_at,
-                kind: kind.to_string(),
-                tags: item.categories,
-            });
+            ));
         }
+    }
+
+    // Fetch full static article pages only when the feed item carries a short summary/excerpt.
+    // Limit concurrency so slow origins/CDNs are not overloaded and requests finish reliably.
+    let page_sem = Arc::new(Semaphore::new(8));
+    let mut handles = Vec::new();
+    for (idx, (kind, item, link, published_at)) in raw_items.iter().enumerate() {
+        let has_full_content = !item.content_html.trim().is_empty();
+        let stable_id = stable_feed_item_id(kind, link, published_at);
+        let already_cached = cached_full_ids.contains(&stable_id);
+        if idx < MAX_FETCH_POST_PAGES
+            && kind == "post"
+            && !has_full_content
+            && !already_cached
+            && (link.starts_with("http://") || link.starts_with("https://"))
+        {
+            let c = client.clone();
+            let url_c = link.clone();
+            let sem = page_sem.clone();
+            handles.push((
+                idx,
+                tokio::spawn(async move {
+                    let _permit = sem.acquire_owned().await.ok()?;
+                    let resp = c
+                        .get(&url_c)
+                        .timeout(std::time::Duration::from_secs(60))
+                        .send()
+                        .await
+                        .ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let html = resp.text().await.ok()?;
+                    let md = extract_article_markdown_from_html(&html, &url_c);
+                    if md.trim().is_empty() { None } else { Some(md) }
+                }),
+            ));
+        }
+    }
+    let mut fetched: BTreeMap<usize, String> = BTreeMap::new();
+    for (idx, h) in handles {
+        if let Ok(Some(md)) = h.await {
+            fetched.insert(idx, md);
+        }
+    }
+
+    let mut items = Vec::new();
+    for (idx, (kind, item, link, published_at)) in raw_items.into_iter().enumerate() {
+        let raw_html = if !item.content_html.trim().is_empty() {
+            &item.content_html
+        } else {
+            &item.description
+        };
+        let raw_summary = strip_html_tags(raw_html);
+        let summary = unescape_xml_entities(&raw_summary)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(260)
+            .collect::<String>();
+        let fetched_md = fetched.remove(&idx);
+        let has_rss_content = !item.content_html.trim().is_empty();
+        let content_is_full = has_rss_content || fetched_md.is_some();
+        let content_markdown = fetched_md
+            .unwrap_or_else(|| html_fragment_to_markdown(raw_html, &link));
+        let stable_id = stable_feed_item_id(&kind, &link, &published_at);
+        items.push(RssFeedEntry {
+            id: stable_id,
+            title: item.title.trim().to_string(),
+            summary,
+            link,
+            published_at,
+            kind,
+            tags: item.categories,
+            content_markdown: content_markdown.trim().to_string(),
+            content_is_full,
+        });
     }
 
     items.sort_by(|a, b| b.published_at.cmp(&a.published_at));

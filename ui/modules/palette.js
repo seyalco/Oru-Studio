@@ -706,7 +706,7 @@ export function openScanQrModal(prefill = '') {
   const statusEl = document.getElementById('scanQrStatus');
   stopQrCamera();
   input.value = prefill;
-  document.getElementById('scanQrAutoUpdate').checked = false;
+  document.getElementById('scanQrAutoUpdate').checked = true;
   statusEl.textContent = '';
   renderSubscriptionPreview(document.getElementById('scanQrPreview'), null);
   dlg.showModal();
@@ -748,7 +748,7 @@ export async function handleBookDeepLink(rawLink, opts = {}) {
       method: 'POST',
       body: JSON.stringify({
         source: link,
-        auto_update: Boolean(opts.autoUpdate),
+        auto_update: opts.autoUpdate === undefined ? true : Boolean(opts.autoUpdate),
         receive_now: Boolean(opts.receiveNow),
       }),
     });

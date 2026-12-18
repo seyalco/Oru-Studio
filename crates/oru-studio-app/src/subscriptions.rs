@@ -9,28 +9,29 @@
 //! 1. **Strict Read-Only Export Delivery:** Only compiled `.oru` archives (and immutable delta
 //!    blobs) are ever fetched. Recipients never receive raw Astro or Studio source files, avoiding
 //!    accidental edit conflicts and preventing casual source copying.
-//! 2. **Explicit Update by Default (`auto_update: false`):** Checking a subscription inspects
-//!    metadata only (`oru-feed.json` / `oru-sync.json` / `HEAD`) and marks `has_update = true`
-//!    without downloading the new edition until the user explicitly clicks **Receive / Update** —
-//!    unless the user opts that specific book into `auto_update = true`.
+//! 2. **Auto-Update On by Default (`auto_update: true`, configurable):** Checking a subscription
+//!    inspects metadata only (`oru-feed.json` / `oru-sync.json` / `HEAD`) and marks `has_update = true`.
+//!    Background sync downloads updates for subscribed books according to the user's sync cadence;
+//!    users can disable `auto_update` per book or set sync to **Manual only**.
 //! 3. **Content-Addressed Delta Sync:** When `oru-sync.json` + `objects/<ab>/<sha256>` are
 //!    available (over HTTP/LAN or local folder), unchanged files are reused directly from the
 //!    previously received `.oru` archive with zero redundant transfer.
 
 use crate::network;
+use crate::storage;
 use crate::astro_site::{
     build_http_rss_site_oru, discover_favicon_url, discover_native_oru_feed_url,
     discover_rss_feed_url, is_rtl_language, probe_http_rss_site, RssSiteProbe,
 };
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
-    normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path, OruArchive,
-    OruFeed, SyncManifest,
+    normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path, FeedInteractions,
+    OmittedAsset, OruArchive, OruFeed, SyncManifest, SyncPolicy,
 };
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -106,6 +107,30 @@ pub struct ReceivedSubscription {
     /// Optional favicon or cover image URL for identity-rich subscription cards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favicon_url: Option<String>,
+    /// Optional per-subscription media download override (global SyncPolicy otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_policy: Option<SyncPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cache_bytes: Option<u64>,
+    /// Never auto-clean media/cache for this subscription.
+    #[serde(default)]
+    pub pinned_offline: bool,
+    /// Number of feed items newer than the reader's last read marker.
+    #[serde(default)]
+    pub unread_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read_at: Option<String>,
+    /// Optional reader interaction contract advertised by a Level-2 Oru feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactions: Option<FeedInteractions>,
+    /// Optional CAS sync manifest URL, used to reconstruct on-demand URLs for cleaned archive media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_manifest_url: Option<String>,
+    /// Optional `objects_base` from the sync manifest (defaults to `objects`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_objects_base: Option<String>,
 }
 
 fn default_site_kind() -> String {
@@ -118,13 +143,37 @@ struct SubscriptionRegistry {
     subscriptions: Vec<ReceivedSubscription>,
 }
 
+fn default_auto_update() -> bool { true }
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AddSubscriptionRequest {
     pub source: String,
-    #[serde(default)]
+    #[serde(default = "default_auto_update")]
     pub auto_update: bool,
     #[serde(default)]
     pub receive_now: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct UpdateSubscriptionStorageRequest {
+    #[serde(default)]
+    pub sync_policy: Option<SyncPolicy>,
+    #[serde(default)]
+    pub reset_sync_policy: bool,
+    #[serde(default)]
+    pub max_cache_bytes: Option<u64>,
+    #[serde(default)]
+    pub use_default_cache_limit: bool,
+    #[serde(default)]
+    pub max_cache_bytes_unlimited: bool,
+    #[serde(default)]
+    pub pinned_offline: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct MarkReadRequest {
+    #[serde(default)]
+    pub item_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -197,6 +246,7 @@ enum ResolvedSource {
         language: Option<String>,
         dir: Option<String>,
         favicon_url: Option<String>,
+        interactions: Option<FeedInteractions>,
     },
     HttpSync {
         sync_url: String,
@@ -428,6 +478,67 @@ pub fn update_subscription_settings(
     Ok(updated)
 }
 
+pub fn update_subscription_storage(
+    workspace_dir: &Path,
+    id: &str,
+    req: &UpdateSubscriptionStorageRequest,
+) -> Result<ReceivedSubscription> {
+    let clean = sanitize_sub_id(id)?;
+    let mut reg = load_registry(workspace_dir);
+    let sub = reg
+        .subscriptions
+        .iter_mut()
+        .find(|s| s.id == clean)
+        .ok_or_else(|| StudioError::BookNotFound(format!("subscription '{clean}'")))?;
+    if req.reset_sync_policy {
+        sub.sync_policy = None;
+    } else if let Some(policy) = &req.sync_policy {
+        sub.sync_policy = Some(policy.clone());
+    }
+    if req.use_default_cache_limit {
+        sub.max_cache_bytes = None;
+    } else if req.max_cache_bytes_unlimited {
+        sub.max_cache_bytes = Some(u64::MAX);
+    } else if let Some(limit) = req.max_cache_bytes {
+        sub.max_cache_bytes = Some(limit);
+    }
+    if let Some(pin) = req.pinned_offline {
+        sub.pinned_offline = pin;
+    }
+    let snap = sub.clone();
+    save_registry(workspace_dir, &reg)?;
+    Ok(snap)
+}
+
+pub fn mark_subscription_read(
+    workspace_dir: &Path,
+    id: &str,
+    req: &MarkReadRequest,
+) -> Result<ReceivedSubscription> {
+    let clean = sanitize_sub_id(id)?;
+    let mut reg = load_registry(workspace_dir);
+    let sub = reg
+        .subscriptions
+        .iter_mut()
+        .find(|s| s.id == clean)
+        .ok_or_else(|| StudioError::BookNotFound(format!("subscription '{clean}'")))?;
+    sub.last_read_at = Some(now_rfc3339());
+    if let Some(item_id) = req.item_id.as_ref().filter(|s| !s.trim().is_empty()) {
+        sub.last_read_item_id = Some(item_id.trim().to_string());
+    }
+    sub.unread_count = 0;
+    let snap = sub.clone();
+    save_registry(workspace_dir, &reg)?;
+    Ok(snap)
+}
+
+pub fn compute_unread_count(sub: &ReceivedSubscription, cache: &storage::FeedCache) -> u64 {
+    match sub.last_read_at.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(last) => cache.items.iter().filter(|i| i.published_at.as_str() > last).count() as u64,
+        None => cache.items.len() as u64,
+    }
+}
+
 pub fn remove_subscription(workspace_dir: &Path, id: &str) -> Result<()> {
     let clean = sanitize_sub_id(id)?;
     let mut reg = load_registry(workspace_dir);
@@ -645,8 +756,8 @@ pub async fn preview_subscription(workspace_dir: &Path, raw_source: &str) -> Res
 }
 
 /// Adds a new read-only subscription and checks its metadata.
-/// Does NOT auto-download unless `req.receive_now == true`.
-/// `auto_update` defaults to `false` (explicit user update required).
+/// Does NOT download immediately unless `req.receive_now == true`.
+/// `auto_update` defaults to `true` (background sync opt-out available per book).
 pub async fn add_subscription(
     workspace_dir: &Path,
     req: &AddSubscriptionRequest,
@@ -710,6 +821,15 @@ pub async fn add_subscription(
         language: None,
         dir: None,
         favicon_url: None,
+        sync_policy: None,
+        max_cache_bytes: None,
+        pinned_offline: false,
+        unread_count: 0,
+        last_read_item_id: None,
+        last_read_at: None,
+        interactions: None,
+        sync_manifest_url: None,
+        sync_objects_base: None,
     };
     apply_resolved_metadata(&mut sub, &resolved);
     reg.subscriptions.push(sub.clone());
@@ -763,6 +883,113 @@ pub async fn check_all_subscriptions(workspace_dir: &Path) -> Vec<ReceivedSubscr
     list_subscriptions(workspace_dir)
 }
 
+/// Rebuilds the persistent offline Feed cache for a subscription without re-downloading the `.oru`
+/// edition. Full cached articles are reused incrementally; only new/changed items are fetched.
+pub async fn refresh_subscription_feed(
+    workspace_dir: &Path,
+    id: &str,
+) -> Result<Option<storage::FeedCache>> {
+    let clean = sanitize_sub_id(id)?;
+    let sub = get_subscription(workspace_dir, &clean)?;
+    let rss_url = sub.rss_feed_url.clone().or_else(|| {
+        (sub.site_kind == "rss_site")
+            .then(|| sub.site_url.clone().unwrap_or_else(|| sub.source.clone()))
+    });
+    // For native Oru sites, probe the site HTML first so multiple companion feeds
+    // (e.g. articles `/rss.xml` + threads `/threads.xml`) are merged into one Feed.
+    let site_probe_url = sub
+        .site_url
+        .clone()
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+    let primary_url = if sub.site_kind == "oru" {
+        site_probe_url.clone().or_else(|| rss_url.clone())
+    } else {
+        rss_url.clone()
+    };
+    let Some(primary_url) = primary_url else {
+        return Ok(None);
+    };
+    let cfg = storage::load_storage_config(workspace_dir);
+    let policy = storage::effective_policy(sub.sync_policy.as_ref(), &cfg);
+    let client = network::build_http_client(workspace_dir, Duration::from_secs(45))?;
+    let existing = storage::load_feed_cache(workspace_dir, &clean);
+    let cached_full_ids: HashSet<String> = existing
+        .as_ref()
+        .map(|c| {
+            c.items
+                .iter()
+                .filter(|i| i.has_full_content && !i.content_html.trim().is_empty())
+                .map(|i| i.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut snapshot = match crate::astro_site::fetch_rss_feed_snapshot_with_cache(
+        &client,
+        &primary_url,
+        &cached_full_ids,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(first_err) => {
+            if sub.site_kind == "oru" {
+                if let Some(fallback) = rss_url.as_deref().filter(|u| **u != primary_url) {
+                    crate::astro_site::fetch_rss_feed_snapshot_with_cache(
+                        &client,
+                        fallback,
+                        &cached_full_ids,
+                    )
+                    .await?
+                } else {
+                    return Err(first_err);
+                }
+            } else {
+                return Err(first_err);
+            }
+        }
+    };
+    if snapshot.author.trim().is_empty() && !sub.author.trim().is_empty() {
+        snapshot.author = sub.author.clone();
+    }
+    if snapshot.description.trim().is_empty() && !sub.description.trim().is_empty() {
+        snapshot.description = sub.description.clone();
+    }
+    if snapshot.favicon_url.is_none() {
+        snapshot.favicon_url = sub.favicon_url.clone();
+    }
+    if snapshot.title.trim().is_empty() && !sub.title.trim().is_empty() {
+        snapshot.title = sub.title.clone();
+    }
+    if sub.site_kind == "oru" {
+        if let Some(ref lang) = sub.language {
+            if !lang.trim().is_empty() {
+                snapshot.lang = lang.clone();
+            }
+        }
+        if let Some(ref dir) = sub.dir {
+            if dir == "ltr" || dir == "rtl" {
+                snapshot.dir = dir.clone();
+            }
+        }
+    }
+    let cache = storage::build_feed_cache(
+        &client,
+        workspace_dir,
+        &clean,
+        &snapshot,
+        &policy,
+        sub.interactions.clone(),
+    )
+    .await?;
+    let unread = compute_unread_count(&sub, &cache);
+    let mut reg = load_registry(workspace_dir);
+    if let Some(s) = reg.subscriptions.iter_mut().find(|s| s.id == clean) {
+        s.unread_count = unread;
+        save_registry(workspace_dir, &reg)?;
+    }
+    Ok(Some(cache))
+}
+
 /// Explicitly receives or updates a single subscribed book (delta sync when available, full `.oru`
 /// fallback otherwise), verifying integrity and atomically swapping the compiled read-only `.oru`.
 pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<ReceiveReport> {
@@ -773,6 +1000,9 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
         std::fs::create_dir_all(parent)?;
     }
 
+    let storage_cfg = storage::load_storage_config(workspace_dir);
+    let policy = storage::effective_policy(existing_sub.sync_policy.as_ref(), &storage_cfg);
+    let mut omitted_assets: Vec<OmittedAsset> = Vec::new();
     let resolved = resolve_source_metadata(workspace_dir, &existing_sub.source).await?;
     let existing_oru = dest_path.is_file().then_some(dest_path.as_path());
 
@@ -816,8 +1046,11 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                 sub.last_error = None;
                 apply_resolved_metadata(sub, &resolved);
                 sub.has_update = false;
-                let snap = sub.clone();
+                let mut snap = sub.clone();
                 save_registry(workspace_dir, &reg)?;
+                if let Ok(Some(cache)) = refresh_subscription_feed(workspace_dir, &clean).await {
+                    snap.unread_count = compute_unread_count(&snap, &cache);
+                }
                 return Ok(ReceiveReport {
                     subscription: snap,
                     updated: false,
@@ -848,6 +1081,8 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                     sync_url,
                     sync_manifest_sha256.as_deref(),
                     Some(book_id.as_str()),
+                    &policy,
+                    &mut omitted_assets,
                     existing_oru,
                     &dest_path,
                 )
@@ -887,6 +1122,8 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                 sync_url,
                 Some(manifest_sha256.as_str()),
                 Some(manifest.book_id.as_str()),
+                &policy,
+                &mut omitted_assets,
                 existing_oru,
                 &dest_path,
             )
@@ -968,6 +1205,10 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             }
         }
     };
+
+    if !omitted_assets.is_empty() {
+        let _ = storage::merge_omitted(workspace_dir, &clean, &omitted_assets)?;
+    }
 
     // Inspect the verified installed read-only `.oru`.
     let arc = OruArchive::open(&dest_path)?;
@@ -1055,8 +1296,12 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
     sub.last_sync_summary = Some(summary.clone());
     sub.last_error = None;
 
-    let snap = sub.clone();
+    let mut snap = sub.clone();
     save_registry(workspace_dir, &reg)?;
+
+    if let Ok(Some(cache)) = refresh_subscription_feed(workspace_dir, &clean).await {
+        snap.unread_count = compute_unread_count(&snap, &cache);
+    }
 
     Ok(ReceiveReport {
         subscription: snap,
@@ -1070,8 +1315,8 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
     })
 }
 
-/// Runs automatic checks & updates ONLY for subscriptions explicitly opted into `auto_update = true`.
-/// Subscriptions with `auto_update = false` (the default) are NEVER auto-downloaded.
+/// Runs automatic checks & updates/feed refreshes only for subscriptions with `auto_update = true`.
+/// Subscriptions with `auto_update = false` are never auto-downloaded.
 pub async fn run_auto_updates(workspace_dir: &Path) -> Vec<String> {
     let opted_in: Vec<String> = list_subscriptions(workspace_dir)
         .into_iter()
@@ -1088,6 +1333,9 @@ pub async fn run_auto_updates(workspace_dir: &Path) -> Vec<String> {
                         updated_ids.push(id);
                     }
                 }
+            } else {
+                // Even without a new `.oru` edition, keep the offline Feed cache fresh.
+                let _ = refresh_subscription_feed(workspace_dir, &id).await;
             }
         }
     }
@@ -1119,8 +1367,17 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             language,
             dir,
             favicon_url,
+            interactions,
+            sync_manifest_url,
             ..
         } => {
+            if interactions.is_some() {
+                sub.interactions = interactions.clone();
+            }
+            if sync_manifest_url.is_some() {
+                sub.sync_manifest_url = sync_manifest_url.clone();
+                sub.sync_objects_base = None;
+            }
             sub.book_id = book_id.clone();
             sub.title = title.clone();
             if !author.is_empty() {
@@ -1193,11 +1450,24 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
                 || sub.installed_edition.as_deref() != Some(edition.as_str());
         }
         ResolvedSource::HttpSync {
+            sync_url,
             manifest,
             manifest_sha256,
-            ..
+        } => {
+            sub.sync_manifest_url = Some(sync_url.clone());
+            sub.sync_objects_base = Some(manifest.objects_base.clone());
+            sub.book_id = manifest.book_id.clone();
+            if sub.title.is_empty() || sub.title == fallback_title_from_source(&sub.source) {
+                sub.title = manifest.book_id.clone();
+            }
+            sub.available_edition = Some(manifest.edition.clone());
+            sub.available_sha256 = Some(manifest_sha256.clone());
+            sub.available_size_bytes = Some(manifest.total_bytes);
+            sub.available_published_at = Some(manifest.published_at.clone());
+            sub.has_update = sub.installed_sha256.as_deref() != Some(manifest_sha256.as_str())
+                || sub.installed_edition.as_deref() != Some(manifest.edition.as_str());
         }
-        | ResolvedSource::LocalSync {
+        ResolvedSource::LocalSync {
             manifest,
             manifest_sha256,
             ..
@@ -1436,6 +1706,7 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
             language,
             dir,
             favicon_url: feed.cover_url.clone(),
+            interactions: feed.interactions.clone(),
         });
     }
 
@@ -1501,6 +1772,7 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
                                         language,
                                         dir,
                                         favicon_url: html_favicon.or_else(|| feed.cover_url.clone()),
+                                        interactions: feed.interactions.clone(),
                                     });
                                 }
                             }
@@ -1682,6 +1954,8 @@ async fn receive_http_cas_delta(
     sync_manifest_url: &str,
     expected_manifest_sha256: Option<&str>,
     expected_book_id: Option<&str>,
+    policy: &SyncPolicy,
+    omitted_out: &mut Vec<OmittedAsset>,
     existing_oru: Option<&Path>,
     dest_path: &Path,
 ) -> Result<TransferStats> {
@@ -1733,7 +2007,25 @@ async fn receive_http_cas_delta(
 
         for entry in &sync_manifest.files {
             validate_archive_path(&entry.path)?;
-            let bytes = if let Some(cached) = local_by_sha.get(&entry.sha256) {
+            let cached_local = local_by_sha.get(&entry.sha256);
+            if cached_local.is_none() && !policy.allows(entry.category, entry.size) {
+                omitted_out.push(OmittedAsset {
+                    path: entry.path.clone(),
+                    sha256: Some(entry.sha256.clone()),
+                    size: entry.size,
+                    mime: entry.mime.clone(),
+                    category: entry.category,
+                    store: entry.store,
+                    object_url: Some(sync_manifest.resolve_object_url(sync_manifest_url, &entry.sha256)),
+                    zip_url: None,
+                    zip_local_header_offset: None,
+                    zip_compressed_size: None,
+                    zip_compression_method: None,
+                    zip_crc32: None,
+                });
+                continue;
+            }
+            let bytes = if let Some(cached) = cached_local {
                 reused_files += 1;
                 reused_bytes += cached.len() as u64;
                 cached.clone()

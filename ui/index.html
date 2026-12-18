@@ -383,6 +383,7 @@
                   <button id="viewerShareSubBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>📱 Share subscription…</button>
                   <a id="viewerLiveSiteLink" class="viewer-menu-item" href="#" target="_blank" rel="noopener noreferrer" hidden>🌐 Open live site</a>
                   <div id="viewerMenuDivider" class="viewer-menu-divider" hidden></div>
+                  <button id="viewerMoreStorageBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>⚙️ Download &amp; cache rules…</button>
                   <div class="viewer-menu-label">Preview size</div>
                   <div id="viewerViewportSwitch" class="hierarchy-switch viewer-menu-viewport" role="group" aria-label="Viewport Size">
                     <button id="vpDesktopBtn" class="hier-btn active" type="button" title="Desktop viewport">🖥</button>
@@ -428,7 +429,7 @@
               <div id="subInlinePreview" class="sub-preview-card" hidden></div>
 
               <label class="check-row">
-                <input id="subAutoUpdateCheck" type="checkbox" />
+                <input id="subAutoUpdateCheck" type="checkbox" checked />
                 <span>Auto-update in the background (unchecked = check &amp; download manually)</span>
               </label>
 
@@ -663,6 +664,109 @@
               </details>
             </form>
 
+            <form id="storageSettingsForm" class="card stack">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                <div>
+                  <h2 style="margin:0;">💾 Data, Media &amp; Cache</h2>
+                  <div class="sub">Core text &amp; articles are always cached offline. Choose what media downloads automatically, cache quotas, and how long media is kept before auto-clean.</div>
+                </div>
+                <span id="storageUsageBadge" class="sub-badge">—</span>
+              </div>
+              <div id="storageOverviewBox" class="storage-overview-box"></div>
+              <div class="row-2">
+                <label>
+                  <span>Background Auto-Sync Interval</span>
+                  <select id="storageSyncInterval">
+                    <option value="15">Every 15 minutes</option>
+                    <option value="30">Every 30 minutes (default)</option>
+                    <option value="60">Every 1 hour</option>
+                    <option value="360">Every 6 hours</option>
+                    <option value="0">Manual only</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Auto-Clean Old Media (Keep Media)</span>
+                  <select id="storageKeepTtl">
+                    <option value="259200">3 Days</option>
+                    <option value="604800">1 Week</option>
+                    <option value="2592000">1 Month</option>
+                    <option value="7776000">3 Months</option>
+                    <option value="">Forever</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row-2">
+                <label>
+                  <span>Total Cache Quota (all subscriptions)</span>
+                  <select id="storageTotalQuota">
+                    <option value="524288000">500 MB</option>
+                    <option value="2147483648">2 GB</option>
+                    <option value="5368709120">5 GB (default)</option>
+                    <option value="10737418240">10 GB</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Default Cache Quota per Site</span>
+                  <select id="storageSiteQuota">
+                    <option value="104857600">100 MB</option>
+                    <option value="524288000">500 MB</option>
+                    <option value="1073741824">1 GB (default)</option>
+                    <option value="2147483648">2 GB</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                </label>
+              </div>
+              <div class="storage-rules-grid">
+                <div class="storage-rule-row">
+                  <label class="check-row"><input id="ruleImagesEnabled" type="checkbox" /><span>🖼️ Photos</span></label>
+                  <select id="ruleImagesMax">
+                    <option value="524288">500 KB</option>
+                    <option value="2097152">2 MB</option>
+                    <option value="5242880">5 MB (default)</option>
+                    <option value="10485760">10 MB</option>
+                    <option value="52428800">50 MB</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                </div>
+                <div class="storage-rule-row">
+                  <label class="check-row"><input id="ruleAudioEnabled" type="checkbox" /><span>🎙️ Audio / Voice</span></label>
+                  <select id="ruleAudioMax">
+                    <option value="5242880">5 MB</option>
+                    <option value="15728640">15 MB (default)</option>
+                    <option value="52428800">50 MB</option>
+                    <option value="104857600">100 MB</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                </div>
+                <div class="storage-rule-row">
+                  <label class="check-row"><input id="ruleVideoEnabled" type="checkbox" /><span>🎬 Video</span></label>
+                  <select id="ruleVideoMax">
+                    <option value="5242880">5 MB</option>
+                    <option value="10485760">10 MB (default)</option>
+                    <option value="52428800">50 MB</option>
+                    <option value="104857600">100 MB</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                </div>
+                <div class="storage-rule-row">
+                  <label class="check-row"><input id="ruleAttachEnabled" type="checkbox" /><span>📎 Attachments</span></label>
+                  <select id="ruleAttachMax">
+                    <option value="10485760">10 MB</option>
+                    <option value="52428800">50 MB</option>
+                    <option value="104857600">100 MB</option>
+                    <option value="">Unlimited</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row-gap" style="flex-wrap:wrap;align-items:center;">
+                <button class="primary-btn" type="submit">Save Storage Settings</button>
+                <button id="storageCleanupBtn" class="ghost-btn" type="button">🧹 Clean Old Media Now</button>
+                <button id="storageResetBtn" class="ghost-btn danger" type="button">🗑 Reset Media Cache</button>
+                <span id="storageStatus" class="sub"></span>
+              </div>
+            </form>
+
             <form id="bookSettingsForm" class="card stack">
               <h2>📚 Book Metadata, Folders &amp; External Embeds</h2>
               <label><span>Title</span><input id="setTitle" type="text" required /></label>
@@ -712,6 +816,72 @@
     </div>
 
     <!-- CUSTOM MODALS (ZERO BROWSER ALERT/PROMPT/CONFIRM!) -->
+    <!-- 0. PER-SUBSCRIPTION DOWNLOAD & CACHE RULES MODAL -->
+    <dialog id="subStorageModal" class="modal-dlg">
+      <form id="subStorageForm" class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <div>
+            <h3 id="subStorageTitle" style="margin:0;">⚙️ Download &amp; Cache Rules</h3>
+            <div id="subStorageSub" class="sub"></div>
+          </div>
+          <button id="closeSubStorageBtn" class="tiny-btn" type="button" aria-label="Close rules dialog">✕</button>
+        </div>
+        <div id="subStorageUsage" class="storage-overview-box"></div>
+        <label class="check-row">
+          <input id="subUseGlobalRules" type="checkbox" />
+          <span>Use global download rules (uncheck to override for this site)</span>
+        </label>
+        <div id="subOverrideFields" class="stack">
+          <div class="storage-rules-grid">
+            <div class="storage-rule-row">
+              <label class="check-row"><input id="subRuleImagesEnabled" type="checkbox" /><span>🖼️ Photos</span></label>
+              <select id="subRuleImagesMax">
+                <option value="524288">500 KB</option><option value="2097152">2 MB</option><option value="5242880">5 MB</option><option value="10485760">10 MB</option><option value="52428800">50 MB</option><option value="">Unlimited</option>
+              </select>
+            </div>
+            <div class="storage-rule-row">
+              <label class="check-row"><input id="subRuleAudioEnabled" type="checkbox" /><span>🎙️ Audio</span></label>
+              <select id="subRuleAudioMax"><option value="5242880">5 MB</option><option value="15728640">15 MB</option><option value="52428800">50 MB</option><option value="104857600">100 MB</option><option value="">Unlimited</option></select>
+            </div>
+            <div class="storage-rule-row">
+              <label class="check-row"><input id="subRuleVideoEnabled" type="checkbox" /><span>🎬 Video</span></label>
+              <select id="subRuleVideoMax"><option value="5242880">5 MB</option><option value="10485760">10 MB</option><option value="52428800">50 MB</option><option value="104857600">100 MB</option><option value="">Unlimited</option></select>
+            </div>
+            <div class="storage-rule-row">
+              <label class="check-row"><input id="subRuleAttachEnabled" type="checkbox" /><span>📎 Attachments</span></label>
+              <select id="subRuleAttachMax"><option value="10485760">10 MB</option><option value="52428800">50 MB</option><option value="104857600">100 MB</option><option value="">Unlimited</option></select>
+            </div>
+          </div>
+          <div class="row-2">
+            <label>
+              <span>Cache Quota for this Site</span>
+              <select id="subQuotaSelect">
+                <option value="default">Use global site default</option>
+                <option value="52428800">50 MB</option>
+                <option value="104857600">100 MB</option>
+                <option value="262144000">250 MB</option>
+                <option value="536870912">500 MB</option>
+                <option value="1073741824">1 GB</option>
+                <option value="2147483648">2 GB</option>
+                <option value="5368709120">5 GB</option>
+                <option value="unlimited">Unlimited</option>
+              </select>
+            </label>
+            <label class="check-row" style="align-self:end;padding-block:0.55rem;">
+              <input id="subPinnedOffline" type="checkbox" />
+              <span>📌 Pin offline — never auto-clean this site</span>
+            </label>
+          </div>
+        </div>
+        <div class="row-gap" style="justify-content:flex-end;flex-wrap:wrap;">
+          <button id="subStorageCleanupBtn" class="ghost-btn compact-btn" type="button">🧹 Clean Media</button>
+          <button id="subStorageCancelBtn" class="ghost-btn" type="button">Cancel</button>
+          <button class="primary-btn" type="submit">Save Rules</button>
+        </div>
+        <div id="subStorageStatus" class="sub"></div>
+      </form>
+    </dialog>
+
     <!-- 1. BOOK VAULT SWITCHER MODAL -->
     <dialog id="vaultModal" class="modal-dlg">
       <div class="stack">
@@ -806,7 +976,7 @@
         <div id="scanQrPreview" class="sub-preview-card" hidden></div>
 
         <label class="check-row">
-          <input id="scanQrAutoUpdate" type="checkbox" />
+          <input id="scanQrAutoUpdate" type="checkbox" checked />
           <span>Auto-update in the background (unchecked = manual update)</span>
         </label>
 

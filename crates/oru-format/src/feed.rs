@@ -21,6 +21,28 @@ pub struct OruFeed {
     pub updated_at: String,
     #[serde(default)]
     pub items: Vec<FeedItem>,
+    /// Optional reader interaction contract (likes/comments/auth) — additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactions: Option<FeedInteractions>,
+}
+
+/// Optional reader-interaction service metadata advertised in `oru-feed.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct FeedInteractions {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views_api_url: Option<String>,
+    #[serde(default)]
+    pub supports_likes: bool,
+    #[serde(default)]
+    pub supports_comments: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_comments_url: Option<String>,
 }
 
 /// Accepts both the canonical `[{ "name": "...", "url": "..." }]` author list and
@@ -105,6 +127,21 @@ impl OruFeed {
                 return Err(FormatError::InvalidFeed(format!(
                     "invalid feed dir '{dir}'"
                 )));
+            }
+        }
+        if let Some(inter) = &self.interactions {
+            for (label, url) in [
+                ("api_base_url", inter.api_base_url.as_deref()),
+                ("views_api_url", inter.views_api_url.as_deref()),
+                ("web_comments_url", inter.web_comments_url.as_deref()),
+            ] {
+                if let Some(u) = url {
+                    if !(u.starts_with("https://") || u.starts_with("http://")) {
+                        return Err(FormatError::InvalidFeed(format!(
+                            "interactions.{label} must be an http(s) URL"
+                        )));
+                    }
+                }
             }
         }
         for item in &self.items {

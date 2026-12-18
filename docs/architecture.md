@@ -79,3 +79,14 @@ To guarantee **zero setup friction** for non-technical users without sacrificing
 ## 5. Dependency Note (`oru-maker-core`)
 
 During v0.1 bootstrap (prior to publishing `oru-maker-core` to crates.io), `Oru-Studio` vendors synchronized copies of `crates/oru-format` and `crates/oru-maker-core` from **[Oru-Maker-Core](https://github.com/seyalco/Oru-Maker-Core)** so the repository builds cleanly both offline and in standalone CI. Once `oru-maker-core` is published on crates.io, `Cargo.toml` will depend on it directly by semver version.
+
+## North-Star Vision (Permanent Product Direction)
+
+> **Freedom, beauty, and visual identity of the independent web (Astro) + zero-friction, always-up-to-date, offline UX of messenger channels (Telegram) for the end reader.**
+
+1. **Channel-style membership, not a manual feed reader:** Subscribing to a website or book behaves like joining a Telegram channel — automatic background updates, unread counters, and offline copies by default (with per-subscription manual/personalized sync controls).
+2. **Two complementary views with smart defaults:**
+   - **`📰 Feed` (default for website subscriptions):** RSS/Atom content becomes a native, consistent, fully offline stream inside Oru Studio. The full article text, images, audio, and video open **inside the app with no internet**, not as a 2-line summary linking out to a browser.
+   - **`📖 Book (.oru)`:** For Level-2 Oru-compatible sites (`seyalcraft-fa`, `seyalcraft-en`, etc.) the reader opens the site as a true offline `.oru` book with 100% of its original design, typography, search, and components.
+3. **Telegram-style Data & Storage control:** Text/structure/core is always synced lightweight; automatic download of photos, audio, video, and attachments (by type and max size), per-site cache quota, global cache quota, and auto-cleanup schedule (`3 days / 1 week / 1 month / 3 months / Forever`) are fully user-controlled.
+4. **Reader interaction from inside the book/feed (comments & likes, never a CMS):** Oru Studio remains strictly a reader — never an admin panel for external sites — but readers can like/comment on supported Oru-compatible sites (with an offline outbox) and save private notes/quotes into their own notebook.
