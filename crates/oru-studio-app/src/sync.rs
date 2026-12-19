@@ -129,9 +129,20 @@ pub fn resolve_in_workspace(workspace: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 fn should_skip(rel_posix: &str) -> bool {
-    rel_posix == STATE_FILE
-        || rel_posix.split('/')
-            .any(|seg| SKIP_DIRS.contains(&seg) || seg.starts_with('.'))
+    if rel_posix == STATE_FILE {
+        return true;
+    }
+    // Personal Saved archive is intentionally synced file-per-item for conflict-free
+    // Device Sync (media files are content-addressed and shared safely).
+    if rel_posix.starts_with(".oru-saved/") {
+        let parts: Vec<&str> = rel_posix.split('/').collect();
+        return !(parts.len() == 3
+            && matches!(parts[1], "items" | "media")
+            && !parts[2].is_empty()
+            && !parts[2].starts_with('.'));
+    }
+    rel_posix.split('/')
+        .any(|seg| SKIP_DIRS.contains(&seg) || seg.starts_with('.'))
 }
 
 /// Builds the content-addressed manifest of everything worth syncing.
@@ -151,7 +162,20 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<SyncFile>) -> Result<()> {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if entry.file_type()?.is_dir() {
-            if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            if name.starts_with('.') && name != ".oru-saved" {
+                continue;
+            }
+            if name == ".oru-saved" {
+                // Only walk items/ and media/ inside the personal Saved archive.
+                for sub in ["items", "media"] {
+                    let sub_path = path.join(sub);
+                    if sub_path.is_dir() {
+                        walk(root, &sub_path, out)?;
+                    }
+                }
                 continue;
             }
             walk(root, &path, out)?;

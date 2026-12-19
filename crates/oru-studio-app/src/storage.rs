@@ -119,6 +119,8 @@ pub struct StorageOverview {
     pub totals: StorageBreakdown,
     pub subscriptions: Vec<SubscriptionStorageInfo>,
     pub next_cleanup_at: Option<String>,
+    /// Read-only personal 🔖 Saved archive usage; never auto-cleaned.
+    pub saved: crate::saved::SavedStorageSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -710,7 +712,8 @@ pub fn storage_overview(workspace_dir: &Path) -> StorageOverview {
         let last = config.last_cleanup_at.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok());
         last.map(|d| (d.with_timezone(&Utc) + chrono::Duration::seconds(ttl as i64)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
     });
-    StorageOverview { config, totals, subscriptions: infos, next_cleanup_at }
+    let saved = crate::saved::saved_storage_summary(workspace_dir);
+    StorageOverview { config, totals, subscriptions: infos, next_cleanup_at, saved }
 }
 
 fn file_mtime_secs(path: &Path) -> u64 {
@@ -1242,7 +1245,6 @@ mod tests {
     use super::*;
     use std::time::SystemTime;
     use crate::astro_site::RssFeedEntry;
-    use crate::workspace::EntryDoc;
 
     #[test]
     fn default_policy_and_effective_rules_are_sane() {

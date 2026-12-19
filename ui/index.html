@@ -23,6 +23,7 @@
           <button class="rail-btn" data-mode="media" data-author-only="1" type="button" title="Media &amp; Voice Vault">🗂️</button>
           <button class="rail-btn" data-mode="viewer" type="button" title="Read .oru Book &amp; Feed">📖</button>
           <button id="railReceivedBtn" class="rail-btn" data-mode="received" type="button" title="Subscriptions &amp; Offline Library">📥<span id="receivedUpdateDot" class="rail-badge-dot" hidden></span></button>
+          <button id="railSavedBtn" class="rail-btn" data-mode="saved" type="button" title="Saved — Personal Bookmarks &amp; Clippings">🔖<span id="savedCountBadge" class="rail-badge-dot has-count" hidden></span></button>
           <button class="rail-btn" data-mode="publish" data-author-only="1" type="button" title="Publish Releases, Delta Sync &amp; Mobile LAN">☁️</button>
         </div>
 
@@ -369,6 +370,7 @@
             </div>
             <div class="row-gap viewer-toolbar-group viewer-toolbar-actions">
               <button id="viewerWriteNowBtn" class="primary-btn compact-btn" type="button" hidden>💬 Write</button>
+              <button id="viewerSavePageBtn" class="ghost-btn compact-btn" type="button" title="Save this page to your personal 🔖 Saved archive">🔖 Save page</button>
               <button id="rebuildViewerBtn" class="ghost-btn compact-btn" type="button" title="Compile &amp; Reload .oru">↻ Reload</button>
               <button id="viewerQuickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release">🚀 Release</button>
               <button id="viewerCheckUpdateBtn" class="primary-btn compact-btn" type="button" hidden>🔄 Check for updates</button>
@@ -453,6 +455,41 @@
               </div>
               <div id="subscriptionsList" class="subs-list"></div>
             </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4C: PERSONAL SAVED ARCHIVE (CACHE-IMMORTAL BOOKMARKS, CLIPPINGS & MEMOS) -->
+        <section id="mode-saved" class="mode-view scroll-mode">
+          <div class="center-panel saved-layout">
+            <div id="savedListView">
+              <div class="card stack saved-header-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
+                  <div>
+                    <h2 style="margin:0;">🔖 Saved</h2>
+                    <div class="sub">Your personal, cache-immortal archive — full offline articles, quotes, book pages, and quick memos. Stays safe even if site caches are cleared or subscriptions are removed.</div>
+                  </div>
+                  <span id="savedHeaderCount" class="sub-badge">0 items</span>
+                </div>
+                <form id="savedQuickForm" class="saved-quick-form">
+                  <input id="savedQuickInput" type="text" dir="auto" placeholder="Write a quick thought or paste a note to keep in Saved…" />
+                  <input id="savedQuickTags" type="text" dir="auto" placeholder="#tags (optional)" aria-label="Tags for quick memo" />
+                  <button type="submit" class="primary-btn compact-btn">🔖 Save</button>
+                </form>
+              </div>
+
+              <div class="card stack saved-browser-card">
+                <div class="saved-toolbar">
+                  <input id="savedSearchInput" type="search" dir="auto" placeholder="Search title, text, notes &amp; tags…" aria-label="Search Saved items" />
+                  <select id="savedSourceFilter" aria-label="Filter by source" style="inline-size:auto;min-inline-size:9rem;">
+                    <option value="">All sources</option>
+                  </select>
+                </div>
+                <div id="savedKindFilters" class="feed-filter-chips saved-kind-filters" role="group" aria-label="Filter Saved items by type"></div>
+                <div id="savedTagFilters" class="feed-tags saved-tag-filters" aria-label="Filter by tag"></div>
+                <div id="savedList" class="saved-list"></div>
+              </div>
+            </div>
+            <div id="savedReader" class="saved-reader" hidden></div>
           </div>
         </section>
 
@@ -1133,6 +1170,63 @@
         <div class="row-gap" style="justify-content:flex-end;">
           <button id="cancelMoveModal" class="ghost-btn" type="button">Cancel</button>
           <button class="primary-btn" type="submit">Move Note</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 4B. SAVED: PROMOTE TO TOPIC MODAL -->
+    <dialog id="savedPromoteModal" class="modal-dlg">
+      <form id="savedPromoteForm" class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <div>
+            <h3 style="margin:0;">📤 Copy to Topic…</h3>
+            <div id="savedPromoteItem" class="sub"></div>
+          </div>
+          <button id="closeSavedPromoteBtn" class="tiny-btn" type="button" aria-label="Close">✕</button>
+        </div>
+        <label>
+          <span>Destination Book</span>
+          <select id="savedPromoteBook" required></select>
+        </label>
+        <label>
+          <span>Destination Topic</span>
+          <select id="savedPromoteEntry" required></select>
+        </label>
+        <label class="check-row">
+          <input id="savedPromoteIncludeFull" type="checkbox" checked />
+          <span>Include full offline text (plus title, quote, personal note &amp; source link)</span>
+        </label>
+        <div id="savedPromoteStatus" class="sub"></div>
+        <div class="row-gap" style="justify-content:flex-end;flex-wrap:wrap;">
+          <button id="savedPromoteCancelBtn" class="ghost-btn" type="button">Cancel</button>
+          <button id="savedPromoteSubmitBtn" class="primary-btn" type="submit">📤 Copy to Topic</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 4C. SAVED: EDIT NOTE & TAGS MODAL -->
+    <dialog id="savedEditModal" class="modal-dlg">
+      <form id="savedEditForm" class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <h3 style="margin:0;">🏷 Edit Saved Item</h3>
+          <button id="closeSavedEditBtn" class="tiny-btn" type="button" aria-label="Close">✕</button>
+        </div>
+        <label>
+          <span>Title</span>
+          <input id="savedEditTitle" type="text" dir="auto" />
+        </label>
+        <label>
+          <span>Personal Note</span>
+          <textarea id="savedEditNote" rows="4" maxlength="8000" dir="auto" placeholder="Add a private note, summary, or thought…"></textarea>
+        </label>
+        <label>
+          <span>Tags (comma separated)</span>
+          <input id="savedEditTags" type="text" dir="auto" placeholder="ideas, reading, #favorite" />
+        </label>
+        <div id="savedEditStatus" class="sub"></div>
+        <div class="row-gap" style="justify-content:flex-end;flex-wrap:wrap;">
+          <button id="savedEditCancelBtn" class="ghost-btn" type="button">Cancel</button>
+          <button class="primary-btn" type="submit">💾 Save changes</button>
         </div>
       </form>
     </dialog>

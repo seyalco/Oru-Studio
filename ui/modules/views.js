@@ -26,6 +26,14 @@ import {
 } from './palette.js';
 import { renderStagedTimeBanner, sendNowMessage, openScheduleModal } from './stream.js';
 import { state } from './state.js';
+import {
+  getSavedKeys,
+  isKeySaved,
+  refreshSaved,
+  saveFeedQuote,
+  toggleSavedBookPage,
+  toggleSavedFeedItem,
+} from './saved.js';
 
 let callbacks = {};
 
@@ -206,6 +214,9 @@ function renderStorageOverview(overview) {
       .slice(0, 4);
     box.innerHTML = `
       ${renderStorageBreakdownHtml(total)}
+      <div class="storage-breakdown">
+        <span class="storage-chip saved-storage-chip" title="Personal Saved archive is never auto-cleaned and stays safe even if site caches are reset.">🔖 <b>${escapeHtml(formatBytes(overview.saved?.bytes || 0))}</b> Saved (${Number(overview.saved?.item_count || 0)} items · ${Number(overview.saved?.media_count || 0)} media · read-only)</span>
+      </div>
       <div class="stack" style="gap:0.35rem;">
         ${topSites.length ? topSites.map((s) => `
           <div class="storage-site-row">
@@ -497,6 +508,7 @@ export function initSecondaryViews(cbs) {
     closeViewerMoreMenu();
     if (state.viewerTarget?.kind === 'received' && activeViewerSub) void openSubStorageModal(activeViewerSub.id);
   });
+  document.getElementById('viewerSavePageBtn')?.addEventListener('click', () => void handleViewerSavePageClick());
   document.getElementById('viewerShareSubBtn')?.addEventListener('click', () => {
     closeViewerMoreMenu();
     if (state.viewerTarget?.kind !== 'received' || !activeViewerSub) return;
@@ -546,6 +558,7 @@ export function initSecondaryViews(cbs) {
       vf?.contentDocument?.documentElement?.setAttribute('data-theme', state.theme);
     } catch {}
     vf?.contentWindow?.postMessage({ type: 'oru:theme', theme: state.theme }, '*');
+    updateViewerSavePageButton();
   });
 
   // window.oru postMessage RPC bridge for Built-in Viewer (supports both authored & received read-only books)
@@ -1147,6 +1160,7 @@ export async function renderMediaVault(opts = {}) {
 
 let activeViewerDisplayMode = 'book'; // 'book' | 'feed'
 let activeViewerSub = null;
+let activeViewerPath = '';
 const subSyncState = new Map(); // id -> { phase: 'checking' | 'downloading', label: string }
 const justUpdatedIds = new Set();
 let feedViewState = {
@@ -1214,6 +1228,7 @@ async function setViewerDisplayMode(mode, { persist = true } = {}) {
       replayCrossfade(feedStage);
     }
   }
+  updateViewerSavePageButton();
   if (vpSwitch) vpSwitch.hidden = wantFeed;
   if (wantFeed) {
     if (tocSel) tocSel.hidden = true;
@@ -1353,12 +1368,17 @@ function renderFeedItemsList() {
               .slice(0, 6)
               .map((t) => `<span class="topic-pill">#${escapeHtml(t)}</span>`)
               .join('');
+            const saveKey = `feed:${feedViewState.subId}:${it.id || ''}`;
+            const isSaved = isKeySaved(saveKey);
             const titleEl = `<button type="button" class="viewer-feed-card-title feed-open-btn" data-feed-open="${escapeHtml(it.id || '')}" dir="auto"><span aria-hidden="true">${kindIcon}</span><span>${escapeHtml(it.title || 'Update')}</span></button>`;
             return `
               <article class="viewer-feed-card" data-feed-card="${escapeHtml(it.id || '')}">
                 <div class="viewer-feed-card-top">
                   ${titleEl}
-                  ${timeLabel ? `<time class="viewer-feed-time" title="${escapeHtml(timeTitle)}">${escapeHtml(relLabel || timeLabel)}</time>` : ''}
+                  <div class="row-gap" style="align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+                    ${timeLabel ? `<time class="viewer-feed-time" title="${escapeHtml(timeTitle)}">${escapeHtml(relLabel || timeLabel)}</time>` : ''}
+                    <button type="button" class="ghost-btn compact-btn feed-save-btn ${isSaved ? 'is-saved active-pill' : ''}" data-feed-save="${escapeHtml(it.id || '')}" aria-pressed="${isSaved ? 'true' : 'false'}" title="${isSaved ? 'Saved to your personal archive — click to remove' : 'Save to your personal archive'}">${isSaved ? '🔖 Saved' : '🔖'}</button>
+                  </div>
                 </div>
                 ${it.summary ? `<p class="viewer-feed-summary" dir="auto">${escapeHtml(it.summary)}</p>` : ''}
                 <div class="viewer-feed-card-foot">
@@ -1378,6 +1398,12 @@ function renderFeedItemsList() {
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       openFeedArticle(btn.dataset.feedOpen);
+    });
+  });
+  listEl.querySelectorAll('[data-feed-save]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void handleFeedSaveClick(feedViewState.subId, btn.dataset.feedSave, btn);
     });
   });
 
@@ -1408,6 +1434,58 @@ function renderFeedItemsList() {
       );
       feedScrollObserver.observe(moreWrap);
     }
+  }
+}
+
+function syncFeedSaveButtons(subId, itemId, saved) {
+  const key = `feed:${subId}:${itemId}`;
+  document.querySelectorAll(`[data-feed-save="${CSS.escape(itemId || '')}"]`).forEach((btn) => {
+    btn.classList.toggle('is-saved', Boolean(saved));
+    btn.classList.toggle('active-pill', Boolean(saved));
+    btn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+    btn.textContent = saved ? '🔖 Saved' : '🔖';
+    btn.title = saved ? 'Saved to your personal archive — click to remove' : 'Save to your personal archive';
+  });
+  const articleBtn = document.getElementById('feedArticleSaveBtn');
+  if (articleBtn && feedViewState.articleId === itemId) {
+    articleBtn.classList.toggle('is-saved', Boolean(saved));
+    articleBtn.classList.toggle('active-pill', Boolean(saved));
+    articleBtn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+    articleBtn.textContent = saved ? '🔖 Saved' : '🔖 Save';
+  }
+  return key;
+}
+
+async function handleFeedSaveClick(subId, itemId, btn) {
+  const item = (feedViewState.snap?.items || []).find((i) => i.id === itemId);
+  if (!item) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await toggleSavedFeedItem(subId, item);
+    syncFeedSaveButtons(subId, itemId, Boolean(res.saved));
+    if (res.saved) {
+      showToast('🔖 Saved to your archive', async () => {
+        try {
+          const undo = await toggleSavedFeedItem(subId, item);
+          syncFeedSaveButtons(subId, itemId, Boolean(undo.saved));
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    } else {
+      showToast('Removed from Saved', async () => {
+        try {
+          await toggleSavedFeedItem(subId, item);
+          syncFeedSaveButtons(subId, itemId, true);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
+  } catch (err) {
+    showToast(`Save failed: ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1490,6 +1568,8 @@ function renderFeedArticleView(stage, subId) {
   const relText = item.published_at ? formatRelativeTime(item.published_at) : '';
   const tagsHtml = (item.tags || []).slice(0, 8).map((t) => `<span class="topic-pill">#${escapeHtml(t)}</span>`).join('');
   const hasContent = Boolean(item.content_html && item.content_html.trim());
+  const articleKey = `feed:${subId}:${item.id || ''}`;
+  const articleSaved = isKeySaved(articleKey);
   stage.innerHTML = `
     <div class="viewer-feed-inner feed-article-viewer" dir="${dir}">
       <header class="feed-article-toolbar">
@@ -1508,6 +1588,10 @@ function renderFeedArticleView(stage, subId) {
         <div class="feed-article-meta">
           <span>${item.kind === 'thread' ? '🧵 Thread' : '📝 Article'}</span>
           ${timeText ? `<span>·</span><span title="${escapeHtml(timeText)}">${escapeHtml(relText || timeText)}</span>` : ''}
+          <div class="row-gap saved-article-meta-actions" style="margin-inline-start:auto;flex-wrap:wrap;">
+            <button type="button" class="ghost-btn compact-btn ${articleSaved ? 'is-saved active-pill' : ''}" id="feedArticleSaveBtn" aria-pressed="${articleSaved ? 'true' : 'false'}">${articleSaved ? '🔖 Saved' : '🔖 Save'}</button>
+            <button type="button" class="ghost-btn compact-btn" id="feedArticleQuoteBtn" title="Save highlighted text (or summary + private note) as a quote">✂️ Save quote</button>
+          </div>
         </div>
         <h1 dir="auto">${escapeHtml(item.title || 'Update')}</h1>
         ${tagsHtml ? `<div class="feed-tags" style="margin-block-end:0.7rem;">${tagsHtml}</div>` : ''}
@@ -1582,6 +1666,54 @@ ${noteEl?.value || item.summary || ''}${item.link ? `
 — ${item.link}` : ''}`;
     try { await navigator.clipboard.writeText(quote); noteStatus('✓ Quote copied'); }
     catch { noteEl.value = quote; noteStatus('Quote inserted into note'); }
+  });
+
+  document.getElementById('feedArticleSaveBtn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await toggleSavedFeedItem(subId, item);
+      syncFeedSaveButtons(subId, item.id, Boolean(res.saved));
+      if (res.saved) showToast('🔖 Saved to your archive', async () => {
+        try {
+          const undo = await toggleSavedFeedItem(subId, item);
+          syncFeedSaveButtons(subId, item.id, Boolean(undo.saved));
+        } catch (err) { showToast(err.message); }
+      });
+      else showToast('Removed from Saved', async () => {
+        try {
+          await toggleSavedFeedItem(subId, item);
+          syncFeedSaveButtons(subId, item.id, true);
+        } catch (err) { showToast(err.message); }
+      });
+    } catch (err) {
+      showToast(`Save failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  const quoteBtn = document.getElementById('feedArticleQuoteBtn');
+  quoteBtn?.addEventListener('mousedown', (ev) => ev.preventDefault());
+  quoteBtn?.addEventListener('click', async () => {
+    let selected = '';
+    try {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && content?.contains(sel.anchorNode)) {
+        selected = sel.toString().trim();
+      }
+    } catch {}
+    const privateNote = (noteEl?.value || '').trim();
+    const fallback = [item.summary, privateNote].map((t) => String(t || '').trim()).filter(Boolean).join('\n\n');
+    const quoteText = selected || fallback || item.title || 'Saved quote';
+    quoteBtn.disabled = true;
+    try {
+      await saveFeedQuote(subId, item, quoteText, privateNote);
+      showToast(selected ? '✂️ Quote saved to your archive' : '✂️ Summary & note saved as a quote');
+    } catch (err) {
+      showToast(`Save quote failed: ${err.message}`);
+    } finally {
+      quoteBtn.disabled = false;
+    }
   });
 
   const interMount = document.getElementById('feedInteractionsMount');
@@ -1773,6 +1905,7 @@ async function renderViewerRssFeed({ forceRefresh = false } = {}) {
   const isSameSub = feedViewState.subId === subId && feedViewState.snap && !forceRefresh;
   if (!isSameSub) {
     renderFeedSkeleton(stage);
+    await refreshSaved({ silent: true }).catch(() => null);
   }
 
   try {
@@ -2112,15 +2245,154 @@ export async function compileAndLoadViewer() {
   }
 }
 
+function currentViewerPageInfo() {
+  const frame = document.getElementById('builtinViewerFrame');
+  let archivePath = activeViewerPath || '';
+  let pageTitle = '';
+  try {
+    const pathname = frame?.contentWindow?.location?.pathname || '';
+    const prefix = state.viewerTarget?.kind === 'received'
+      ? `/received-viewer/${encodeURIComponent(state.viewerTarget.id)}/`
+      : (state.book?.meta?.slug ? `/viewer/${encodeURIComponent(state.book.meta.slug)}/` : '');
+    if (prefix && pathname.startsWith(prefix)) {
+      archivePath = decodeURIComponent(pathname.slice(prefix.length)) || archivePath;
+    }
+    pageTitle = frame?.contentDocument?.title || '';
+  } catch {}
+  if (archivePath) activeViewerPath = archivePath;
+  const tocs = state.viewerManifest?.toc || [];
+  const toc = tocs.find((t) => t.path === archivePath);
+  const bookTitle = state.viewerManifest?.title || state.book?.meta?.title || activeViewerSub?.title || 'Book';
+  if (
+    !pageTitle ||
+    /Oru Studio/i.test(pageTitle) ||
+    (state.viewerManifest?.title && pageTitle.trim() === state.viewerManifest.title.trim())
+  ) {
+    pageTitle = toc?.title || pageTitle || bookTitle;
+  }
+  return {
+    archivePath,
+    pageTitle: pageTitle || 'Book page',
+    bookTitle,
+  };
+}
+
+function archivePathToSiteUrl(siteUrl, archivePath) {
+  const base = String(siteUrl || '').replace(/\/+$/, '');
+  if (!base) return null;
+  let rel = String(archivePath || '').replace(/^\/+/, '').replace(/^site\//, '');
+  if (rel === 'index.html') rel = '';
+  else if (rel.endsWith('/index.html')) rel = rel.slice(0, -'index.html'.length);
+  return `${base}/${rel}`;
+}
+
+function viewerBookPagePayload() {
+  const page = currentViewerPageInfo();
+  const isReceived = state.viewerTarget?.kind === 'received';
+  const sub = isReceived ? activeViewerSub : null;
+  const subId = isReceived ? state.viewerTarget.id : null;
+  const bookSlug = !isReceived ? (state.book?.meta?.slug || null) : null;
+  const sourceId = subId || bookSlug || 'book';
+  const archivePath = page.archivePath || '';
+  const lang = isReceived ? (sub?.language || null) : (state.book?.meta?.default_locale || null);
+  const dir = isReceived
+    ? (sub?.dir || (lang === 'fa' || lang === 'ar' ? 'rtl' : 'ltr'))
+    : (lang === 'fa' || lang === 'ar' ? 'rtl' : 'ltr');
+  const siteUrl = isReceived ? (sub?.site_url || null) : null;
+  return {
+    kind: 'book_page',
+    source_key: `book:${sourceId}:${archivePath}`,
+    title: page.pageTitle,
+    summary: `${page.bookTitle}${archivePath ? ` · ${archivePath}` : ''}`,
+    source_site_title: isReceived ? (sub?.title || page.bookTitle) : page.bookTitle,
+    source_site_url: siteUrl,
+    source_favicon_url: isReceived ? (sub?.favicon_url || null) : null,
+    source_sub_id: subId,
+    source_archive_path: archivePath || null,
+    source_book_slug: bookSlug,
+    author: isReceived ? (sub?.author || null) : (state.book?.meta?.author || null),
+    lang,
+    dir,
+    original_url: siteUrl && archivePath ? archivePathToSiteUrl(siteUrl, archivePath) : null,
+  };
+}
+
+function updateViewerSavePageButton() {
+  const btn = document.getElementById('viewerSavePageBtn');
+  if (!btn) return;
+  const payload = viewerBookPagePayload();
+  const saved = isKeySaved(payload.source_key);
+  btn.textContent = saved ? '🔖 Saved' : '🔖 Save page';
+  btn.classList.toggle('active-pill', saved);
+  btn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+  btn.disabled = !payload.source_archive_path;
+  btn.title = payload.source_archive_path
+    ? `Save "${payload.title}" to your personal 🔖 Saved archive`
+    : 'Open a book page first';
+}
+
+async function handleViewerSavePageClick() {
+  const btn = document.getElementById('viewerSavePageBtn');
+  const payload = viewerBookPagePayload();
+  if (!payload.source_archive_path) {
+    showToast('Open a book page first');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await toggleSavedBookPage(payload);
+    updateViewerSavePageButton();
+    if (res.saved) showToast(`🔖 Saved "${payload.title}"`);
+    else showToast('Removed page from Saved', async () => {
+      try {
+        await toggleSavedBookPage(payload);
+        updateViewerSavePageButton();
+      } catch (err) { showToast(err.message); }
+    });
+  } catch (err) {
+    showToast(`Save failed: ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function loadViewerPath(archivePath) {
   const clean = String(archivePath || '').replace(/^\/+/, '');
+  activeViewerPath = clean;
   const frame = document.getElementById('builtinViewerFrame');
   if (state.viewerTarget?.kind === 'received') {
     frame.src = `/received-viewer/${encodeURIComponent(state.viewerTarget.id)}/${clean}`;
+    updateViewerSavePageButton();
     return;
   }
   if (!state.book) return;
   frame.src = `/viewer/${encodeURIComponent(state.book.meta.slug)}/${clean}`;
+  updateViewerSavePageButton();
+}
+
+export async function openSavedBookPage(item) {
+  const archivePath = String(item?.source_archive_path || '').replace(/^\/+/, '');
+  try {
+    if (item?.source_sub_id) {
+      await openReceivedBookInViewer(item.source_sub_id, 'book');
+      if (archivePath) {
+        await setViewerDisplayMode('book', { persist: false });
+        loadViewerPath(archivePath);
+      }
+      updateViewerSavePageButton();
+    } else if (item?.source_book_slug) {
+      if (state.book?.meta?.slug !== item.source_book_slug) {
+        await callbacks.loadBook(item.source_book_slug);
+      }
+      await loadOrCompileViewer();
+      if (archivePath) loadViewerPath(archivePath);
+      updateViewerSavePageButton();
+    } else if (item?.original_url) {
+      window.open(item.original_url, '_blank', 'noopener');
+    }
+  } catch (err) {
+    showToast(`Could not open saved page: ${err.message}`);
+  }
 }
 
 export function openQuickPublishModal() {

@@ -9,6 +9,7 @@ mod lan;
 mod network;
 mod publish;
 mod renderer;
+mod saved;
 mod subscriptions;
 mod storage;
 mod sync;
@@ -18,7 +19,7 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use clap::Parser;
@@ -68,6 +69,7 @@ const STUDIO_MOD_INSPECTOR: &str = include_str!("../../../ui/modules/inspector.j
 const STUDIO_MOD_TEXTMAKER: &str = include_str!("../../../ui/modules/textmaker.js");
 const STUDIO_MOD_STREAM: &str = include_str!("../../../ui/modules/stream.js");
 const STUDIO_MOD_VIEWS: &str = include_str!("../../../ui/modules/views.js");
+const STUDIO_MOD_SAVED: &str = include_str!("../../../ui/modules/saved.js");
 
 // Branding assets served to the embedded UI (transparent PNGs under branding/).
 const STUDIO_FAVICON: &[u8] = include_bytes!("../../../branding/icons/oru-studio-64.png");
@@ -312,6 +314,15 @@ fn build_app_router(state: StudioState) -> Router {
         )
         .route("/api/settings/storage/cleanup", post(api_cleanup_storage))
         .route("/api/settings/storage/reset", post(api_reset_storage))
+        .route("/api/saved", get(api_list_saved).post(api_create_saved))
+        .route("/api/saved/toggle", post(api_toggle_saved))
+        .route("/api/saved/starred-notes", get(api_saved_starred_notes))
+        .route("/api/saved/media/{filename}", get(api_saved_media))
+        .route(
+            "/api/saved/{id}",
+            patch(api_patch_saved).delete(api_delete_saved),
+        )
+        .route("/api/saved/{id}/promote", post(api_promote_saved))
         .route(
             "/api/subscriptions/{id}/storage",
             get(api_get_subscription_storage).put(api_put_subscription_storage),
@@ -639,6 +650,7 @@ async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
         "textmaker.js" => STUDIO_MOD_TEXTMAKER,
         "stream.js" => STUDIO_MOD_STREAM,
         "views.js" => STUDIO_MOD_VIEWS,
+        "saved.js" => STUDIO_MOD_SAVED,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
     (
@@ -2866,6 +2878,124 @@ async fn api_interaction_outbox_flush(
     let client = match interactions_client(&st, 25) { Ok(c) => c, Err(r) => return r };
     let rep = interactions::flush_outbox(&client, &st.workspace_dir, &id).await;
     (StatusCode::OK, Json(rep)).into_response()
+}
+
+async fn api_list_saved(
+    State(st): State<StudioState>,
+    Query(query): Query<saved::SavedListQuery>,
+) -> impl IntoResponse {
+    Json(saved::list_saved_response(&st.workspace_dir, &query))
+}
+
+async fn api_create_saved(
+    State(st): State<StudioState>,
+    Json(req): Json<saved::SaveRequest>,
+) -> Response {
+    match saved::create_saved(&st.workspace_dir, &req) {
+        Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_toggle_saved(
+    State(st): State<StudioState>,
+    Json(req): Json<saved::SaveRequest>,
+) -> Response {
+    match saved::toggle_saved(&st.workspace_dir, &req) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_patch_saved(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<saved::PatchSavedRequest>,
+) -> Response {
+    match saved::patch_saved(&st.workspace_dir, &id, &req) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_saved(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match saved::delete_saved(&st.workspace_dir, &id) {
+        Ok(item) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "id": item.id })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_saved_starred_notes(State(st): State<StudioState>) -> Response {
+    match saved::starred_notes(&st.workspace_dir) {
+        Ok(notes) => (StatusCode::OK, Json(notes)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_promote_saved(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<saved::PromoteRequest>,
+) -> Response {
+    match saved::promote_saved(&st.workspace_dir, &id, &req) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_saved_media(
+    State(st): State<StudioState>,
+    AxumPath(filename): AxumPath<String>,
+) -> Response {
+    let Ok(path) = saved::saved_media_path(&st.workspace_dir, &filename) else {
+        return (StatusCode::BAD_REQUEST, "invalid saved media filename").into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return (StatusCode::NOT_FOUND, "saved media not found").into_response();
+    };
+    let mut mime = oru_format::mime_for_path(&filename);
+    if mime == "application/octet-stream" {
+        if let Some(sniffed) = oru_format::sniff_media_mime(&bytes[..bytes.len().min(16)]) {
+            mime = sniffed;
+        }
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn api_list_subscriptions(State(st): State<StudioState>) -> impl IntoResponse {
@@ -5968,4 +6098,137 @@ Rendered identically in Studio and compiled .oru!
             .unwrap();
         assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
     }
+    #[tokio::test]
+    async fn saved_archive_api_toggle_media_cache_immunity_promote_and_starred_notes_e2e() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path();
+        let state = StudioState::new(ws.to_path_buf(), 0);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, build_app_router(state)).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Seed an offline Feed cache + source subscription with local cached image.
+        let sub_id = "sub-savedapi";
+        let item_id = "post-savedapi";
+        std::fs::create_dir_all(ws.join(".oru-received/books")).unwrap();
+        let reg = json!({"subscriptions":[{
+            "id": sub_id, "source": "https://site.example", "source_kind": "network",
+            "title": "Example Site", "author": "Author", "oru_filename": format!("{sub_id}.oru"),
+            "added_at": "2026-12-18T00:00:00Z", "site_kind": "oru", "site_url": "https://site.example",
+            "language": "en", "dir": "ltr"
+        }]});
+        std::fs::write(ws.join(".oru-received/subscriptions.json"), serde_json::to_vec_pretty(&reg).unwrap()).unwrap();
+        let cache_path = storage::feed_cache_path(ws, sub_id);
+        std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        let cache = json!({
+            "title": "Example Site", "site_url": "https://site.example", "author": "Author",
+            "description": "Desc", "lang": "en", "dir": "ltr", "fetched_at": "2026-12-18T00:00:00Z",
+            "items": [{
+                "id": item_id, "title": "API Offline Article", "summary": "Summary",
+                "link": "https://site.example/posts/api/", "published_at": "2026-12-18T00:00:00Z",
+                "kind": "article", "tags": ["guide"],
+                "content_html": "<p>Body copy</p><img src=\"/api/subscriptions/sub-savedapi/feed-media/pic.png\">",
+                "has_full_content": true
+            }], "omitted": [],
+            "media": [{"filename":"pic.png","path":"feed-media/pic.png","object_url":"https://site.example/pic.png","size_bytes":4,"mime":"image/png","category":"image","sha256":null}]
+        });
+        std::fs::write(&cache_path, serde_json::to_vec_pretty(&cache).unwrap()).unwrap();
+        let feed_media = storage::feed_media_path(ws, sub_id, "pic.png");
+        std::fs::create_dir_all(feed_media.parent().unwrap()).unwrap();
+        std::fs::write(&feed_media, b"PNG1").unwrap();
+        storage::set_feed_note(ws, sub_id, item_id, "Private feed note").unwrap();
+
+        // 1. One-click toggle saves the post with full snapshot + copied media.
+        let toggle: serde_json::Value = client
+            .post(format!("{base}/api/saved/toggle"))
+            .json(&json!({"kind":"article","source_key":format!("feed:{sub_id}:{item_id}"),"source_sub_id":sub_id,"source_item_id":item_id}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(toggle["saved"], true);
+        let saved_id = toggle["item"]["id"].as_str().unwrap().to_string();
+        assert_eq!(toggle["item"]["title"], "API Offline Article");
+        assert_eq!(toggle["item"]["note"], "Private feed note");
+        assert!(toggle["item"]["content_html"].as_str().unwrap().contains("/api/saved/media/"));
+        let media_name = toggle["item"]["media_files"][0].as_str().unwrap().to_string();
+
+        // 2. GET list supports q/kind/tag/source filters and returns tags/sources/total/saved_keys.
+        let list: serde_json::Value = client
+            .get(format!("{base}/api/saved?q=offline&kind=article&tag=guide&source=sub:{sub_id}"))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(list["total"], 1);
+        assert!(list["tags"].as_array().unwrap().iter().any(|t| t == "guide"));
+        assert!(list["sources"].as_array().unwrap().iter().any(|s| s["key"] == format!("sub:{sub_id}")));
+        assert!(list["saved_keys"].as_array().unwrap().iter().any(|k| k == &format!("feed:{sub_id}:{item_id}")));
+
+        // 3. Saved media is served safely.
+        let media_resp = client.get(format!("{base}/api/saved/media/{media_name}")).send().await.unwrap();
+        assert_eq!(media_resp.status(), StatusCode::OK);
+        assert_eq!(media_resp.bytes().await.unwrap().as_ref(), b"PNG1");
+
+        // 4. Cache reset + subscription deletion must NOT harm Saved item or media.
+        assert!(client.post(format!("{base}/api/settings/storage/reset")).json(&json!({})).send().await.unwrap().status().is_success());
+        assert!(client.delete(format!("{base}/api/subscriptions/{sub_id}")).send().await.unwrap().status().is_success());
+        let after_reset: serde_json::Value = client.get(format!("{base}/api/saved")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(after_reset["total"], 1);
+        assert_eq!(after_reset["items"][0]["content_html"], toggle["item"]["content_html"]);
+        let media_again = client.get(format!("{base}/api/saved/media/{media_name}")).send().await.unwrap();
+        assert_eq!(media_again.status(), StatusCode::OK);
+        assert_eq!(media_again.bytes().await.unwrap().as_ref(), b"PNG1");
+
+        // 5. PATCH note/tags/pinned/title.
+        let patched: serde_json::Value = client
+            .patch(format!("{base}/api/saved/{saved_id}"))
+            .json(&json!({"note":"Patched note","tags":["reading","#api"],"pinned":true,"title":"Renamed API"}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(patched["note"], "Patched note");
+        assert_eq!(patched["pinned"], true);
+        assert_eq!(patched["title"], "Renamed API");
+        assert_eq!(patched["tags"], json!(["reading", "api"]));
+
+        // 6. Quick memo create via POST /api/saved and delete.
+        let memo: serde_json::Value = client
+            .post(format!("{base}/api/saved"))
+            .json(&json!({"kind":"memo","summary":"Quick thought from messenger", "tags":["memo"]}))
+            .send().await.unwrap().json().await.unwrap();
+        let memo_id = memo["id"].as_str().unwrap().to_string();
+        assert_eq!(memo["kind"], "memo");
+        assert!(memo["content_html"].as_str().unwrap().contains("Quick thought"));
+        let del = client.delete(format!("{base}/api/saved/{memo_id}")).send().await.unwrap();
+        assert!(del.status().is_success());
+
+        // 7. Promote to an authored Topic copies Markdown + first image into public/media.
+        let book = create_book(ws, "Saved Promote Book", Some("saved-promote"), Some("Author"), Some("en")).unwrap();
+        seed_entry(ws, &book.meta.slug, "inbox");
+        let promote: serde_json::Value = client
+            .post(format!("{base}/api/saved/{saved_id}/promote"))
+            .json(&json!({"book_slug":book.meta.slug,"entry_slug":"inbox","include_full_text":true}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(promote["ok"], true);
+        assert_eq!(promote["entry_title"], "Timeline");
+        assert!(promote["media_url"].is_string());
+        let entry = load_entry(ws, &book.meta.slug, "inbox").unwrap();
+        let saved_msg = entry.messages.iter().find(|m| m.id == promote["message_id"].as_str().unwrap()).unwrap();
+        assert!(saved_msg.body.contains("Renamed API"));
+        assert!(saved_msg.body.contains("Patched note"));
+        assert!(saved_msg.body.contains("Body copy"));
+        assert!(ws.join(&book.meta.slug).join("public/media").join(&media_name).is_file());
+
+        // 8. Starred-notes endpoint lists starred authored messages.
+        crate::workspace::toggle_message_star(ws, &book.meta.slug, "inbox", promote["message_id"].as_str().unwrap()).unwrap();
+        let starred: serde_json::Value = client.get(format!("{base}/api/saved/starred-notes")).send().await.unwrap().json().await.unwrap();
+        assert!(starred.as_array().unwrap().iter().any(|n| n["book_slug"] == book.meta.slug && n["entry_slug"] == "inbox"));
+
+        // 9. Toggle removes saved item and GC removes now-unreferenced media.
+        let off: serde_json::Value = client
+            .post(format!("{base}/api/saved/toggle"))
+            .json(&json!({"kind":"article","source_key":format!("feed:{sub_id}:{item_id}")}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(off["saved"], false);
+        let gone = client.get(format!("{base}/api/saved/media/{media_name}")).send().await.unwrap();
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    }
+
 }

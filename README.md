@@ -101,3 +101,7 @@ Oru Studio and its base book template are released under the permissive **[Apach
    - **`📖 Book (.oru)`:** For Level-2 Oru-compatible sites (`seyalcraft-fa`, `seyalcraft-en`, etc.) the reader opens the site as a true offline `.oru` book with 100% of its original design, typography, search, and components.
 3. **Telegram-style Data & Storage control:** Text/structure/core is always synced lightweight; automatic download of photos, audio, video, and attachments (by type and max size), per-site cache quota, global cache quota, and auto-cleanup schedule (`3 days / 1 week / 1 month / 3 months / Forever`) are fully user-controlled.
 4. **Reader interaction from inside the book/feed (comments & likes, never a CMS):** Oru Studio remains strictly a reader — never an admin panel for external sites — but readers can like/comment on supported Oru-compatible sites (with an offline outbox) and save private notes/quotes into their own notebook.
+
+## 🔖 Saved — Cache-Immortal Personal Archive
+
+Oru Studio includes a personal **Saved** space (inspired by Saved Messages) stored independently in `<workspace>/.oru-saved/` as one atomic JSON file per item plus content-addressed media copies. Saved articles, threads, quotes, book pages, and quick memos keep their full offline text and images even after site cache cleanup, media reset, or unsubscribing. Items support user tags, pins, private notes, full offline reading, copy-to-topic into authored books, and conflict-free Device Sync; starred authored notes are also gathered in one view.

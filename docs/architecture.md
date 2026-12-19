@@ -90,3 +90,17 @@ During v0.1 bootstrap (prior to publishing `oru-maker-core` to crates.io), `Oru-
    - **`📖 Book (.oru)`:** For Level-2 Oru-compatible sites (`seyalcraft-fa`, `seyalcraft-en`, etc.) the reader opens the site as a true offline `.oru` book with 100% of its original design, typography, search, and components.
 3. **Telegram-style Data & Storage control:** Text/structure/core is always synced lightweight; automatic download of photos, audio, video, and attachments (by type and max size), per-site cache quota, global cache quota, and auto-cleanup schedule (`3 days / 1 week / 1 month / 3 months / Forever`) are fully user-controlled.
 4. **Reader interaction from inside the book/feed (comments & likes, never a CMS):** Oru Studio remains strictly a reader — never an admin panel for external sites — but readers can like/comment on supported Oru-compatible sites (with an offline outbox) and save private notes/quotes into their own notebook.
+
+## 🔖 Personal Saved Archive (`.oru-saved/`)
+
+The **Saved** workspace layer is intentionally separate from both publishable book projects and `.oru-received/` subscription caches:
+
+```
+<workspace>/.oru-saved/
+  items/<saved-id>.json     # one atomic file per saved item (articles, threads, quotes, book pages, memos)
+  media/<sha256>.<ext>      # copied media referenced by saved HTML (URLs rewritten to /api/saved/media/...)
+```
+
+- **Cache-immortal:** `storage.rs` cleanup/reset never touches `.oru-saved/`; deleting a subscription leaves saved snapshots and copied media intact. Deleting a saved item performs garbage collection for media that no other saved item references.
+- **Conflict-free Device Sync:** `sync.rs` includes `.oru-saved/items/*.json` and `.oru-saved/media/*` in the manifest so saving item A on one device and item B on another merges cleanly without file conflicts.
+- **Not auto-published:** saved items stay in the personal layer and only enter an authored `.oru` book when the user explicitly chooses **Copy to Topic** (`POST /api/saved/{id}/promote`), which writes a clean Markdown note and copies the first image into that book's `public/media/`.

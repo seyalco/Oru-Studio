@@ -37,6 +37,7 @@ import {
   loadOrCompileViewer,
   openQuickPublishModal,
   openReceivedBookInViewer,
+  openSavedBookPage,
   populateForms,
   refreshLanStatus,
   refreshReleaseInfo,
@@ -44,6 +45,7 @@ import {
   renderJournalView,
   renderMediaVault,
 } from './modules/views.js';
+import { initSaved, refreshSaved, renderSavedView } from './modules/saved.js';
 
 function applyLang(lang) {
   state.lang = lang === 'fa' ? 'fa' : 'en';
@@ -111,6 +113,10 @@ function switchMode(mode, opts = {}) {
     }
   }
   if (mode === 'received') refreshSubscriptions();
+  if (mode === 'saved') {
+    renderSavedView();
+    void refreshSaved({ silent: true });
+  }
   if (mode === 'publish') {
     refreshLanStatus();
     refreshReleaseInfo();
@@ -397,6 +403,7 @@ const sharedCallbacks = {
   openScheduleModal,
   openQuickPublishModal,
   openReceivedBookInViewer,
+  openSavedBookPage,
   refreshSubscriptions,
   checkAllSubscriptionsNow,
   /** Ctrl+K shortcut: jump straight to the Journal's upcoming queue. */
@@ -413,6 +420,7 @@ try {
   initTextMaker(sharedCallbacks);
   initStreamAndComposer(sharedCallbacks);
   initSecondaryViews(sharedCallbacks);
+  initSaved(sharedCallbacks);
 
   applyLang(state.lang);
   applyTheme(state.theme);
@@ -429,6 +437,7 @@ reloadBooks().catch((err) => {
   reportFatal('Oru Studio could not load your books.', err);
 });
 refreshSubscriptions({ silent: true });
+refreshSaved({ silent: true });
 
 // Graceful desktop lifecycle heartbeat + 1-click Quit (using custom confirm modal!)
 const sendHeartbeat = () => {

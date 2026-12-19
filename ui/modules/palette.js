@@ -1030,6 +1030,7 @@ async function renderPaletteResults() {
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '🚀', title: 'Publish New Read-Only Release', sub: 'Build & release a new version for local/network subscribers', run: () => callbacks.openQuickPublishModal() },
     { icon: '📥', title: 'Subscriptions & Offline Library', sub: 'Follow websites & books, check for updates, or read offline copies', run: () => callbacks.switchMode('received') },
+    { icon: '🔖', title: 'Open Saved', sub: 'Personal bookmark & clipping archive — offline articles, quotes, book pages & memos', run: () => callbacks.switchMode('saved') },
     { icon: '📷', title: 'Scan QR / Paste Link', sub: 'Preview and subscribe to any website, QR code, or oru:// link', run: () => openScanQrModal() },
     { icon: '🔄', title: 'Check All Subscriptions for Updates', sub: 'Check feeds for newer offline editions', run: () => { callbacks.switchMode('received'); callbacks.checkAllSubscriptionsNow(); } },
     { icon: '☁️', title: 'Publish & Delta Sync Settings', sub: 'Export .oru + incremental sync + LAN Read-Only Share', run: () => callbacks.switchMode('publish') },
@@ -1045,7 +1046,7 @@ async function renderPaletteResults() {
       rows.push({
         icon: e.icon || '📓',
         title: e.title,
-        sub: `${e.folder || 'Topic'} · ${e.messages.length} notes`,
+        sub: `${e.folder || 'Topic'} · ${e.messages?.length ?? e.message_count ?? 0} notes`,
         badge: 'Topic',
         run: () => callbacks.jumpToTopic(e.slug),
       });
