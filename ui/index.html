@@ -383,6 +383,7 @@
                     <span>Auto-update</span>
                   </label>
                   <button id="viewerShareSubBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>📱 Share subscription…</button>
+                  <a id="viewerDownloadOruLink" class="viewer-menu-item" href="#" download hidden>⬇ Export .oru archive</a>
                   <a id="viewerLiveSiteLink" class="viewer-menu-item" href="#" target="_blank" rel="noopener noreferrer" hidden>🌐 Open live site</a>
                   <div id="viewerMenuDivider" class="viewer-menu-divider" hidden></div>
                   <button id="viewerMoreStorageBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>⚙️ Download &amp; cache rules…</button>
@@ -405,42 +406,102 @@
         <!-- VIEW 4B: SUBSCRIPTIONS & OFFLINE LIBRARY -->
         <section id="mode-received" class="mode-view scroll-mode">
           <div class="center-panel">
-            <form id="addSubscriptionForm" class="card stack">
+            <div class="card stack">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
-                  <h2 style="margin:0;">📥 Subscribe to Books &amp; Websites</h2>
-                  <div class="sub">Follow any <strong>Oru edition</strong> (<code>oru-feed.json</code> / <code>.oru</code>), <strong>Oru-compatible website</strong>, or <strong>RSS / Atom site</strong> (e.g. <code>https://en.seyalcraft.net</code>) as a live offline copy that receives updates.</div>
+                  <h2 style="margin:0;">📥 Offline Library &amp; Static Site Host</h2>
+                  <div class="sub">Follow any <strong>Oru edition</strong>, <strong>RSS / Atom site</strong>, or remote <strong><code>.zip</code> static website</strong> — or upload your own compiled static site <code>.zip</code> / <code>.oru</code> directly.</div>
                 </div>
-                <span class="sub-badge" title="Subscribers receive live offline copies that stay in sync; the original site cannot be edited here.">☁️ Offline Library</span>
+                <span class="sub-badge" title="Subscribers receive live offline copies that stay in sync; uploaded static sites are converted into offline .oru books.">☁️ Offline Library</span>
               </div>
 
-              <div class="sub-input-row">
-                <label style="flex:1;min-width:0;">
-                  <span>Website URL, Oru link, or local folder</span>
-                  <input
-                    id="subSourceInput"
-                    type="text"
-                    dir="ltr"
-                    required
-                    placeholder="https://en.seyalcraft.net · https://.../oru-feed.json · https://.../rss.xml"
-                  />
+              <div class="share-transport-switch" role="tablist" aria-label="Add to Offline Library">
+                <button id="receivedTabSubscribe" class="share-transport-btn active" type="button" role="tab" aria-selected="true" data-rtab="subscribe">🌐 Subscribe by Link</button>
+                <button id="receivedTabUpload" class="share-transport-btn" type="button" role="tab" aria-selected="false" data-rtab="upload">📦 Upload Static Site (.zip / .oru)</button>
+              </div>
+
+              <form id="addSubscriptionForm" class="stack">
+                <div class="sub-input-row">
+                  <label style="flex:1;min-width:0;">
+                    <span>Website URL, Oru link, static site <code>.zip</code> URL, or local path</span>
+                    <input
+                      id="subSourceInput"
+                      type="text"
+                      dir="ltr"
+                      required
+                      placeholder="https://en.seyalcraft.net · https://.../oru-feed.json · https://.../site.zip"
+                    />
+                  </label>
+                  <button id="subPreviewBtn" class="ghost-btn compact-btn" type="button" title="Inspect site title, edition &amp; archive type before adding">🔍 Preview</button>
+                </div>
+
+                <div id="subInlinePreview" class="sub-preview-card" hidden></div>
+
+                <label class="check-row">
+                  <input id="subAutoUpdateCheck" type="checkbox" checked />
+                  <span>Auto-update in the background (unchecked = check &amp; download manually)</span>
                 </label>
-                <button id="subPreviewBtn" class="ghost-btn compact-btn" type="button" title="Inspect site title, edition &amp; feed type before adding">🔍 Preview</button>
-              </div>
 
-              <div id="subInlinePreview" class="sub-preview-card" hidden></div>
+                <div class="row-gap" style="flex-wrap:wrap;">
+                  <button id="subAddAndReceiveBtn" class="primary-btn" type="button">⬇ Subscribe &amp; Download</button>
+                  <button id="subAddOnlyBtn" class="ghost-btn" type="submit">➕ Add subscription</button>
+                  <span id="subFormStatus" class="sub"></span>
+                </div>
+              </form>
 
-              <label class="check-row">
-                <input id="subAutoUpdateCheck" type="checkbox" checked />
-                <span>Auto-update in the background (unchecked = check &amp; download manually)</span>
-              </label>
+              <form id="uploadStaticSiteForm" class="stack" hidden>
+                <div
+                  id="staticDropZone"
+                  class="static-dropzone"
+                  role="button"
+                  tabindex="0"
+                  aria-label="Drop a compiled static website .zip or .oru archive here, or click to choose a file"
+                >
+                  <input id="staticArchiveInput" type="file" accept=".zip,.oru,application/zip" hidden />
+                  <div class="static-dropzone-icon" aria-hidden="true">📦</div>
+                  <strong>Drop your static website <code>.zip</code> or <code>.oru</code> archive here</strong>
+                  <span class="sub">Supports Astro, Vite, Hugo, Next export, or plain HTML/CSS/JS folders — root paths are rewritten automatically for offline reading.</span>
+                  <button id="staticBrowseBtn" class="ghost-btn compact-btn" type="button">📁 Choose .zip / .oru file</button>
+                </div>
 
-              <div class="row-gap" style="flex-wrap:wrap;">
-                <button id="subAddAndReceiveBtn" class="primary-btn" type="button">⬇ Subscribe &amp; Download</button>
-                <button id="subAddOnlyBtn" class="ghost-btn" type="submit">➕ Add subscription</button>
-                <span id="subFormStatus" class="sub"></span>
-              </div>
-            </form>
+                <div id="staticFileChip" class="static-file-chip" hidden>
+                  <span id="staticFileChipLabel" dir="ltr"></span>
+                  <button id="staticClearFileBtn" class="tiny-btn" type="button" aria-label="Remove selected file">✕</button>
+                </div>
+
+                <div class="row-2">
+                  <label>
+                    <span>Site Title (optional — auto-detected from <code>&lt;title&gt;</code>)</span>
+                    <input id="staticTitleInput" type="text" dir="auto" placeholder="My Static Site" />
+                  </label>
+                  <label>
+                    <span>Author (optional)</span>
+                    <input id="staticAuthorInput" type="text" dir="auto" placeholder="Your name" />
+                  </label>
+                </div>
+
+                <label>
+                  <span>Description (optional)</span>
+                  <input id="staticDescInput" type="text" dir="auto" placeholder="Short summary shown in Offline Library" />
+                </label>
+
+                <label class="check-row">
+                  <input id="staticOpenAfterImport" type="checkbox" checked />
+                  <span>Open in Book Viewer right after import</span>
+                </label>
+
+                <div id="staticUploadProgress" class="sub-progress-wrap" hidden role="status" aria-live="polite">
+                  <div id="staticUploadProgressLabel" class="sub" style="color:var(--fg);font-weight:600;">Importing &amp; converting archive…</div>
+                  <div class="sub-progress-track"><i class="sub-progress-fill is-indeterminate"></i></div>
+                </div>
+
+                <div class="row-gap" style="flex-wrap:wrap;">
+                  <button id="staticUploadSubmitBtn" class="primary-btn" type="submit">🚀 Import Static Site</button>
+                  <span id="staticUploadStatus" class="sub"></span>
+                </div>
+              </form>
+            </div>
+            <input id="replaceStaticArchiveInput" type="file" accept=".zip,.oru,application/zip" hidden />
 
             <div class="card stack">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
@@ -929,13 +990,14 @@
         <div class="sub">✍️ My Authored Books (Editable Source)</div>
         <div id="vaultList" class="stack"></div>
         <div id="vaultReceivedSection" class="stack" hidden>
-          <div class="sub" style="margin-block-start:0.35rem;">☁️ Subscriptions (Offline copies)</div>
+          <div class="sub" style="margin-block-start:0.35rem;">☁️ Subscriptions &amp; Hosted Static Sites</div>
           <div id="vaultReceivedList" class="stack"></div>
         </div>
         <div class="row-gap" style="flex-wrap:wrap;">
           <button id="openNewBookFromVault" class="primary-btn" style="flex:1;" type="button">+ New Book</button>
+          <button id="openUploadFromVault" class="ghost-btn" type="button">📦 Upload .zip / .oru</button>
           <button id="openScanQrFromVault" class="ghost-btn" type="button">📷 Scan QR / Paste Link</button>
-          <button id="openSubsFromVault" class="ghost-btn" type="button">📥 Subscriptions</button>
+          <button id="openSubsFromVault" class="ghost-btn" type="button">📥 Library</button>
         </div>
       </div>
     </dialog>
@@ -990,7 +1052,7 @@
           <button id="closeScanQrBtn" class="tiny-btn" type="button" aria-label="Close scan dialog">✕</button>
         </div>
         <p class="muted" style="margin:0;">
-          Scan a QR code from another Oru Studio device, or paste any website URL, <code>oru://subscribe?…</code>, <code>oru://import-source?…</code>, or local path to preview before adding.
+          Scan a QR code from another Oru Studio device, or paste any website URL, static site <code>.zip</code> link, <code>oru://subscribe?…</code>, <code>oru://import-source?…</code>, or local path to preview before adding.
         </p>
 
         <div id="scanQrCamBox" class="scan-qr-cam-box" hidden>

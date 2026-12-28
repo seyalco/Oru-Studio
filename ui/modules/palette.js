@@ -43,6 +43,10 @@ export function initPaletteAndModals(cbs) {
     document.getElementById('vaultModal').close();
     callbacks.switchMode('received');
   });
+  document.getElementById('openUploadFromVault')?.addEventListener('click', () => {
+    document.getElementById('vaultModal').close();
+    callbacks.openUploadStaticSitePanel?.();
+  });
   document.getElementById('openScanQrFromVault')?.addEventListener('click', () => {
     document.getElementById('vaultModal').close();
     openScanQrModal();
@@ -283,22 +287,30 @@ export function openVaultModal() {
         btn.type = 'button';
         btn.className = 'insp-item';
         if (isActiveSub) btn.style.borderColor = 'var(--accent)';
+        const isUploaded = s.source_kind === 'upload';
+        const isStaticZip = s.site_kind === 'static_zip';
         const statusChip = s.last_error
           ? '<span class="status-chip status-error"><i class="status-dot"></i>Needs attention</span>'
           : s.has_update
             ? '<span class="status-chip status-update"><i class="status-dot"></i>Update available</span>'
             : s.installed_edition
-              ? '<span class="status-chip status-synced"><i class="status-dot"></i>Synced</span>'
+              ? `<span class="status-chip status-synced"><i class="status-dot"></i>${isUploaded ? 'Hosted' : 'Synced'}</span>`
               : '<span class="status-chip status-pending"><i class="status-dot"></i>Ready</span>';
+        const typeBadge = isStaticZip || isUploaded
+          ? `<span class="static-site-pill" title="Static website archive converted into an offline .oru book">${isUploaded ? '📦 Hosted Site' : '📦 Static Site'}</span>`
+          : '<span class="sub-badge" title="Offline copy — updates arrive as new editions; the original site is never modified.">☁️ Subscription</span>';
+        const subMetaLine = isUploaded
+          ? `Hosted offline · v${escapeHtml(s.installed_edition || '0.1.0')}`
+          : `${s.installed_edition ? `Offline copy · v${escapeHtml(s.installed_edition)}` : 'Not downloaded yet'}${s.auto_update ? ' · Auto-update on' : ' · Manual updates'}`;
         btn.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
             <strong dir="auto">${isActiveSub ? '● ' : ''}${escapeHtml(s.title)}</strong>
             <div style="display:inline-flex;align-items:center;gap:0.3rem;">
-              <span class="sub-badge" title="Offline copy — updates arrive as new editions; the original site is never modified.">☁️ Subscription</span>
+              ${typeBadge}
               ${statusChip}
             </div>
           </div>
-          <span class="sub">${s.installed_edition ? `Offline copy · v${escapeHtml(s.installed_edition)}` : 'Not downloaded yet'}${s.auto_update ? ' · Auto-update on' : ' · Manual updates'}</span>
+          <span class="sub">${subMetaLine}</span>
         `;
         btn.addEventListener('click', () => {
           document.getElementById('vaultModal').close();
@@ -500,7 +512,13 @@ export function pickAvatarColor(seed) {
 
 export function buildIdentityAvatarHtml({ title, faviconUrl, siteKind, size = '', hasUpdate = false }) {
   const cleanTitle = String(title || '').trim();
-  const initial = cleanTitle ? Array.from(cleanTitle)[0].toUpperCase() : (siteKind === 'rss_site' ? '📰' : '📖');
+  const initial = cleanTitle
+    ? Array.from(cleanTitle)[0].toUpperCase()
+    : siteKind === 'static_zip'
+      ? '📦'
+      : siteKind === 'rss_site'
+        ? '📰'
+        : '📖';
   const bg = pickAvatarColor(cleanTitle || siteKind);
   const spark = hasUpdate ? '<span class="sub-avatar-spark" title="Update available">✨</span>' : '';
   const sizeCls = size === 'lg' ? ' lg' : '';
@@ -575,9 +593,11 @@ export function renderSubscriptionPreview(boxEl, stateObj) {
   boxEl.className = 'sub-preview-card';
   const kindPill = p.site_kind === 'source_import'
     ? '<span class="author-source-pill">✍️ Editable Astro Source</span>'
-    : p.site_kind === 'rss_site'
-      ? '<span class="rss-site-pill">📰 RSS feed</span>'
-      : '<span class="sub-badge">📖 Oru edition</span>';
+    : p.site_kind === 'static_zip'
+      ? '<span class="static-site-pill">📦 Static site (.zip)</span>'
+      : p.site_kind === 'rss_site'
+        ? '<span class="rss-site-pill">📰 RSS feed</span>'
+        : '<span class="sub-badge">📖 Oru edition</span>';
   const langChip = p.language
     ? `<span class="lang-chip">${escapeHtml(p.language.toUpperCase())}${p.dir ? ` · ${escapeHtml(p.dir.toUpperCase())}` : ''}</span>`
     : '';
@@ -1030,6 +1050,7 @@ async function renderPaletteResults() {
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '🚀', title: 'Publish New Read-Only Release', sub: 'Build & release a new version for local/network subscribers', run: () => callbacks.openQuickPublishModal() },
     { icon: '📥', title: 'Subscriptions & Offline Library', sub: 'Follow websites & books, check for updates, or read offline copies', run: () => callbacks.switchMode('received') },
+    { icon: '📦', title: 'Upload Static Site (.zip / .oru)', sub: 'Host & read a compiled static website archive offline', run: () => callbacks.openUploadStaticSitePanel?.() },
     { icon: '🔖', title: 'Open Saved', sub: 'Personal bookmark & clipping archive — offline articles, quotes, book pages & memos', run: () => callbacks.switchMode('saved') },
     { icon: '📷', title: 'Scan QR / Paste Link', sub: 'Preview and subscribe to any website, QR code, or oru:// link', run: () => openScanQrModal() },
     { icon: '🔄', title: 'Check All Subscriptions for Updates', sub: 'Check feeds for newer offline editions', run: () => { callbacks.switchMode('received'); callbacks.checkAllSubscriptionsNow(); } },

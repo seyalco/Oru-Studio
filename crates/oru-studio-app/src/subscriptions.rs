@@ -25,10 +25,11 @@ use crate::astro_site::{
 };
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
-    normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path, FeedInteractions,
-    OmittedAsset, OruArchive, OruFeed, SyncManifest, SyncPolicy,
+    normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path, Author,
+    FeedInteractions, OmittedAsset, OruArchive, OruFeed, SyncManifest, SyncPolicy,
 };
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG};
+use oru_maker_core::{import_archive_to_oru, ManifestOverride};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -47,7 +48,7 @@ pub struct ReceivedSubscription {
     pub id: String,
     /// Original normalized source (HTTP/HTTPS URL or local filesystem path).
     pub source: String,
-    /// `"network"` | `"lan"` | `"local"`
+    /// `"network"` | `"lan"` | `"local"` | `"upload"`
     pub source_kind: String,
     pub title: String,
     #[serde(default)]
@@ -89,7 +90,7 @@ pub struct ReceivedSubscription {
     pub last_error: Option<String>,
     pub oru_filename: String,
     pub added_at: String,
-    /// `"oru"` (native `.oru` book / Oru-compatible site) | `"rss_site"` (read-only RSS/Atom reader).
+    /// `"oru"` (native `.oru` book / Oru-compatible site) | `"rss_site"` (read-only RSS/Atom reader) | `"static_zip"` (static website `.zip` archive).
     #[serde(default = "default_site_kind")]
     pub site_kind: String,
     /// Original website URL when subscribed to an external website / RSS feed.
@@ -258,6 +259,7 @@ enum ResolvedSource {
         etag_or_sig: Option<String>,
         size_bytes: Option<u64>,
         fallback_title: String,
+        is_static_zip: bool,
     },
     LocalFeed {
         base_dir: PathBuf,
@@ -294,6 +296,7 @@ enum ResolvedSource {
         published_at: Option<String>,
         language: Option<String>,
         dir: Option<String>,
+        is_static_zip: bool,
     },
     HttpRssSite(RssSiteProbe),
 }
@@ -649,14 +652,24 @@ pub async fn preview_subscription(workspace_dir: &Path, raw_source: &str) -> Res
         ResolvedSource::HttpDirectOru {
             size_bytes,
             fallback_title,
+            is_static_zip,
             ..
         } => SubscriptionPreview {
             normalized_source: source,
             source_kind,
-            site_kind: "oru".to_string(),
+            site_kind: if is_static_zip {
+                "static_zip".to_string()
+            } else {
+                "oru".to_string()
+            },
             title: fallback_title,
             author: String::new(),
-            description: String::new(),
+            description: if is_static_zip {
+                "Static website .zip archive — converted automatically to an offline .oru book."
+                    .to_string()
+            } else {
+                String::new()
+            },
             edition: None,
             published_at: None,
             size_bytes,
@@ -706,14 +719,24 @@ pub async fn preview_subscription(workspace_dir: &Path, raw_source: &str) -> Res
             published_at,
             language,
             dir,
+            is_static_zip,
             ..
         } => SubscriptionPreview {
             normalized_source: source,
             source_kind,
-            site_kind: "oru".to_string(),
+            site_kind: if is_static_zip {
+                "static_zip".to_string()
+            } else {
+                "oru".to_string()
+            },
             title,
             author,
-            description,
+            description: if is_static_zip && description.trim().is_empty() {
+                "Local static website .zip archive — converted automatically to an offline .oru book."
+                    .to_string()
+            } else {
+                description
+            },
             edition: Some(edition),
             published_at,
             size_bytes: Some(size_bytes),
@@ -844,7 +867,11 @@ pub async fn add_subscription(
 /// Checks a single subscription's metadata ONLY (never downloads `.oru`).
 pub async fn check_subscription(workspace_dir: &Path, id: &str) -> Result<ReceivedSubscription> {
     let clean = sanitize_sub_id(id)?;
-    let source = get_subscription(workspace_dir, &clean)?.source;
+    let existing = get_subscription(workspace_dir, &clean)?;
+    if existing.source_kind == "upload" {
+        return Ok(existing);
+    }
+    let source = existing.source;
     let probe = resolve_source_metadata(workspace_dir, &source).await;
 
     let mut reg = load_registry(workspace_dir);
@@ -995,6 +1022,12 @@ pub async fn refresh_subscription_feed(
 pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<ReceiveReport> {
     let clean = sanitize_sub_id(id)?;
     let existing_sub = get_subscription(workspace_dir, &clean)?;
+    if existing_sub.source_kind == "upload" {
+        return Err(StudioError::Publish(
+            "Uploaded static sites have no remote link — use Replace .zip / .oru to upload a new version."
+                .into(),
+        ));
+    }
     let dest_path = received_oru_path(workspace_dir, &clean)?;
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1095,6 +1128,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                             download_url,
                             Some(book_id.as_str()),
                             Some(sha256.as_str()),
+                            None,
                             &dest_path,
                         )
                         .await?
@@ -1106,6 +1140,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                     download_url,
                     Some(book_id.as_str()),
                     Some(sha256.as_str()),
+                    None,
                     &dest_path,
                 )
                 .await?
@@ -1129,9 +1164,21 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
             )
             .await?
         }
-        ResolvedSource::HttpDirectOru { oru_url, .. } => {
+        ResolvedSource::HttpDirectOru {
+            oru_url,
+            fallback_title,
+            ..
+        } => {
             let client = build_http_client(workspace_dir)?;
-            receive_http_full_oru(&client, oru_url, None, None, &dest_path).await?
+            receive_http_full_oru(
+                &client,
+                oru_url,
+                None,
+                None,
+                Some(fallback_title.as_str()),
+                &dest_path,
+            )
+            .await?
         }
         ResolvedSource::LocalFeed {
             base_dir,
@@ -1157,6 +1204,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                             oru_path,
                             Some(book_id.as_str()),
                             Some(sha256.as_str()),
+                            None,
                             &dest_path,
                         )?
                     }
@@ -1166,6 +1214,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                     oru_path,
                     Some(book_id.as_str()),
                     Some(sha256.as_str()),
+                    None,
                     &dest_path,
                 )?
             }
@@ -1185,12 +1234,15 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
         ResolvedSource::LocalDirectOru {
             oru_path,
             book_id,
+            title,
             sha256,
+            is_static_zip,
             ..
         } => receive_local_full_oru(
             oru_path,
-            Some(book_id.as_str()),
+            (!*is_static_zip).then_some(book_id.as_str()),
             Some(sha256.as_str()),
+            Some(title.as_str()),
             &dest_path,
         )?,
         ResolvedSource::HttpRssSite(probe) => {
@@ -1202,6 +1254,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
                 downloaded_bytes: bytes,
                 reused_files: 0,
                 reused_bytes: 0,
+                was_static_zip: false,
             }
         }
     };
@@ -1261,6 +1314,9 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
         .ok_or_else(|| StudioError::BookNotFound(format!("subscription '{clean}'")))?;
 
     apply_resolved_metadata(sub, &resolved);
+    if transfer.was_static_zip {
+        sub.site_kind = "static_zip".to_string();
+    }
     sub.title = manifest.title.clone();
     if let Some(a) = manifest.authors.first() {
         sub.author = a.name.clone();
@@ -1316,11 +1372,11 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
 }
 
 /// Runs automatic checks & updates/feed refreshes only for subscriptions with `auto_update = true`.
-/// Subscriptions with `auto_update = false` are never auto-downloaded.
+/// Subscriptions with `auto_update = false` (or direct local uploads) are never auto-downloaded.
 pub async fn run_auto_updates(workspace_dir: &Path) -> Vec<String> {
     let opted_in: Vec<String> = list_subscriptions(workspace_dir)
         .into_iter()
-        .filter(|s| s.auto_update)
+        .filter(|s| s.auto_update && s.source_kind != "upload")
         .map(|s| s.id)
         .collect();
 
@@ -1342,12 +1398,265 @@ pub async fn run_auto_updates(workspace_dir: &Path) -> Vec<String> {
     updated_ids
 }
 
+/// Uploads a compiled static website `.zip` or native `.oru` archive directly into Oru Studio's
+/// Offline Library (Netlify Drop / Tiiny.host style). Converts static `.zip` archives into offline
+/// `.oru` books via `oru-maker-core`, or passes valid `.oru` archives straight through.
+///
+/// When `replace_id` is supplied, updates that existing entry in place while preserving its ID,
+/// storage rules, and pinned state.
+pub fn upload_static_site_archive(
+    workspace_dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+    title_override: Option<&str>,
+    author_override: Option<&str>,
+    description_override: Option<&str>,
+    replace_id: Option<&str>,
+) -> Result<ReceivedSubscription> {
+    if bytes.is_empty() {
+        return Err(StudioError::Publish(
+            "Uploaded archive is empty — select a compiled .zip static site or .oru file.".into(),
+        ));
+    }
+
+    let raw_name = Path::new(filename.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("static-site.zip")
+        .trim();
+    let clean_filename = if raw_name.is_empty() {
+        "static-site.zip".to_string()
+    } else {
+        raw_name
+            .chars()
+            .map(|c| {
+                if c == '/' || c == '\\' || c == '\0' {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+    };
+
+    let mut reg = load_registry(workspace_dir);
+    let existing_idx = match replace_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rid) => {
+            let clean_rid = sanitize_sub_id(rid)?;
+            let idx = reg
+                .subscriptions
+                .iter()
+                .position(|s| s.id == clean_rid)
+                .ok_or_else(|| StudioError::BookNotFound(format!("subscription '{clean_rid}'")))?;
+            Some(idx)
+        }
+        None => None,
+    };
+
+    let id = if let Some(idx) = existing_idx {
+        reg.subscriptions[idx].id.clone()
+    } else {
+        let seed = format!("{clean_filename}:{}:{}", now_rfc3339(), bytes.len());
+        let mut candidate = format!("site-{}", &sha256_hex(seed.as_bytes())[..12]);
+        let mut counter = 1u32;
+        while reg.subscriptions.iter().any(|s| s.id == candidate) {
+            let next_seed = format!("{seed}:{counter}");
+            candidate = format!("site-{}", &sha256_hex(next_seed.as_bytes())[..12]);
+            counter += 1;
+        }
+        candidate
+    };
+
+    let dest_path = received_oru_path(workspace_dir, &id)?;
+    let books_dir = dest_path
+        .parent()
+        .ok_or_else(|| StudioError::Publish("invalid received books directory".into()))?;
+    std::fs::create_dir_all(books_dir)?;
+
+    let raw_tmp = books_dir.join(format!("{id}.upload.raw.tmp"));
+    let part_oru = books_dir.join(format!("{id}.upload.oru.part"));
+    std::fs::write(&raw_tmp, bytes)?;
+
+    let clean_title = title_override.map(str::trim).filter(|s| !s.is_empty());
+    let clean_author = author_override.map(str::trim).filter(|s| !s.is_empty());
+    let clean_desc = description_override.map(str::trim).filter(|s| !s.is_empty());
+
+    let overrides = if clean_title.is_some() || clean_author.is_some() || clean_desc.is_some() {
+        Some(ManifestOverride {
+            title: clean_title.map(ToString::to_string),
+            authors: clean_author.map(|name| {
+                vec![Author {
+                    name: name.to_string(),
+                    url: None,
+                }]
+            }),
+            description: clean_desc.map(ToString::to_string),
+            ..Default::default()
+        })
+    } else {
+        None
+    };
+
+    let fallback_title = fallback_title_from_source(&clean_filename);
+    let import_res = import_archive_to_oru(
+        &raw_tmp,
+        &part_oru,
+        Some(&fallback_title),
+        overrides.as_ref(),
+    );
+    let _ = std::fs::remove_file(&raw_tmp);
+    let imported = match import_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = std::fs::remove_file(&part_oru);
+            return Err(err.into());
+        }
+    };
+
+    if let Err(err) = std::fs::rename(&part_oru, &dest_path) {
+        let _ = std::fs::remove_file(&part_oru);
+        return Err(err.into());
+    }
+
+    let arc = OruArchive::open(&dest_path)?;
+    let manifest = arc.manifest().clone();
+    drop(arc);
+
+    let installed_size_bytes = std::fs::metadata(&dest_path)?.len();
+    let installed_sha = sha256_file(&dest_path)?;
+    let now = now_rfc3339();
+    let language = (!manifest.default_locale.trim().is_empty())
+        .then(|| manifest.default_locale.clone());
+    let dir = language.as_deref().map(|l| {
+        manifest
+            .locales
+            .get(l)
+            .map(|loc| loc.dir.clone())
+            .unwrap_or_else(|| if is_rtl_language(l) { "rtl" } else { "ltr" }.to_string())
+    });
+
+    let final_title = clean_title
+        .map(ToString::to_string)
+        .unwrap_or_else(|| manifest.title.clone());
+    let final_author = clean_author
+        .map(ToString::to_string)
+        .or_else(|| manifest.authors.first().map(|a| a.name.clone()))
+        .unwrap_or_default();
+    let final_desc = clean_desc
+        .map(ToString::to_string)
+        .or_else(|| manifest.description.clone())
+        .unwrap_or_default();
+    let site_kind = if imported.was_native_oru {
+        "oru".to_string()
+    } else {
+        "static_zip".to_string()
+    };
+    let strategy = if imported.was_native_oru {
+        "direct_upload_oru".to_string()
+    } else {
+        "direct_upload_zip".to_string()
+    };
+    let summary = if imported.was_native_oru {
+        format!(
+            "Imported {clean_filename} v{} ({})",
+            manifest.edition,
+            human_bytes(installed_size_bytes)
+        )
+    } else {
+        format!(
+            "Imported static site {clean_filename} ({} files · {})",
+            imported.file_count,
+            human_bytes(installed_size_bytes)
+        )
+    };
+
+    let snap = if let Some(idx) = existing_idx {
+        let sub = &mut reg.subscriptions[idx];
+        sub.source = format!("upload://{clean_filename}");
+        sub.source_kind = "upload".to_string();
+        sub.site_kind = site_kind;
+        sub.title = final_title;
+        if !final_author.is_empty() {
+            sub.author = final_author;
+        }
+        if !final_desc.is_empty() {
+            sub.description = final_desc;
+        }
+        sub.book_id = manifest.id.clone();
+        sub.installed_edition = Some(manifest.edition.clone());
+        sub.installed_sha256 = Some(installed_sha.clone());
+        sub.installed_size_bytes = installed_size_bytes;
+        sub.installed_at = Some(now.clone());
+        sub.available_edition = Some(manifest.edition.clone());
+        sub.available_sha256 = Some(installed_sha);
+        sub.available_size_bytes = Some(installed_size_bytes);
+        sub.available_published_at = manifest.published_at.clone().or_else(|| Some(now.clone()));
+        sub.has_update = false;
+        sub.auto_update = false;
+        sub.last_checked_at = Some(now);
+        sub.last_sync_strategy = Some(strategy);
+        sub.last_sync_summary = Some(summary);
+        sub.last_error = None;
+        sub.language = language;
+        sub.dir = dir;
+        sub.clone()
+    } else {
+        let sub = ReceivedSubscription {
+            id: id.clone(),
+            source: format!("upload://{clean_filename}"),
+            source_kind: "upload".to_string(),
+            title: final_title,
+            author: final_author,
+            description: final_desc,
+            book_id: manifest.id.clone(),
+            installed_edition: Some(manifest.edition.clone()),
+            installed_sha256: Some(installed_sha.clone()),
+            installed_size_bytes,
+            installed_at: Some(now.clone()),
+            available_edition: Some(manifest.edition.clone()),
+            available_sha256: Some(installed_sha),
+            available_changelog: None,
+            available_size_bytes: Some(installed_size_bytes),
+            available_published_at: manifest.published_at.clone().or_else(|| Some(now.clone())),
+            has_update: false,
+            auto_update: false,
+            last_checked_at: Some(now.clone()),
+            last_sync_strategy: Some(strategy),
+            last_sync_summary: Some(summary),
+            last_error: None,
+            oru_filename: format!("{id}.oru"),
+            added_at: now,
+            site_kind,
+            site_url: None,
+            rss_feed_url: None,
+            language,
+            dir,
+            favicon_url: None,
+            sync_policy: None,
+            max_cache_bytes: None,
+            pinned_offline: true,
+            unread_count: 0,
+            last_read_item_id: None,
+            last_read_at: None,
+            interactions: None,
+            sync_manifest_url: None,
+            sync_objects_base: None,
+        };
+        reg.subscriptions.push(sub.clone());
+        sub
+    };
+
+    save_registry(workspace_dir, &reg)?;
+    Ok(snap)
+}
+
 struct TransferStats {
     strategy: String,
     downloaded_files: usize,
     downloaded_bytes: u64,
     reused_files: usize,
     reused_bytes: u64,
+    was_static_zip: bool,
 }
 
 fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSource) {
@@ -1487,8 +1796,12 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             etag_or_sig,
             size_bytes,
             fallback_title,
+            is_static_zip,
             ..
         } => {
+            if *is_static_zip {
+                sub.site_kind = "static_zip".to_string();
+            }
             if sub.title.is_empty() {
                 sub.title = fallback_title.clone();
             }
@@ -1511,10 +1824,18 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             published_at,
             language,
             dir,
+            is_static_zip,
             ..
         } => {
-            sub.book_id = book_id.clone();
-            sub.title = title.clone();
+            if *is_static_zip {
+                sub.site_kind = "static_zip".to_string();
+            }
+            if !*is_static_zip || sub.book_id.is_empty() {
+                sub.book_id = book_id.clone();
+            }
+            if !*is_static_zip || sub.installed_edition.is_none() || sub.title.trim().is_empty() {
+                sub.title = title.clone();
+            }
             if !author.is_empty() {
                 sub.author = author.clone();
             }
@@ -1531,8 +1852,12 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             sub.available_sha256 = Some(sha256.clone());
             sub.available_size_bytes = Some(*size_bytes);
             sub.available_published_at = published_at.clone();
-            sub.has_update = sub.installed_sha256.as_deref() != Some(sha256.as_str())
-                || sub.installed_edition.as_deref() != Some(edition.as_str());
+            sub.has_update = if *is_static_zip {
+                sub.installed_sha256.as_deref() != Some(sha256.as_str())
+            } else {
+                sub.installed_sha256.as_deref() != Some(sha256.as_str())
+                    || sub.installed_edition.as_deref() != Some(edition.as_str())
+            };
         }
         ResolvedSource::HttpRssSite(p) => {
             sub.site_kind = "rss_site".to_string();
@@ -1578,37 +1903,52 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
     let url = normalize_public_download_url(raw_url);
     let client = build_http_client(workspace_dir)?;
 
-    // Direct `.oru` URL: use HEAD so checking metadata never downloads a large archive!
+    // Direct `.oru` or `.zip` static site URL: use HEAD so checking metadata never downloads a large archive!
     let base_no_qs = url.split(['?', '#']).next().unwrap_or(&url).to_ascii_lowercase();
-    if base_no_qs.ends_with(".oru") {
+    if base_no_qs.ends_with(".oru") || base_no_qs.ends_with(".zip") {
+        let is_static_zip = base_no_qs.ends_with(".zip");
         let head = client
             .head(&url)
             .send()
             .await
             .map_err(|e| StudioError::Publish(format!("Failed to reach {url}: {e}")))?;
-        if !head.status().is_success() {
+        if head.status().is_success() {
+            let etag = head
+                .headers()
+                .get(ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let last_modified = head
+                .headers()
+                .get(LAST_MODIFIED)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let size_bytes = head
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            let etag_or_sig = etag.or_else(|| match (last_modified, size_bytes) {
+                (Some(lm), Some(sz)) => Some(format!("lm:{lm}|len:{sz}")),
+                (Some(lm), None) => Some(format!("lm:{lm}")),
+                (None, Some(sz)) => Some(format!("len:{sz}")),
+                (None, None) => None,
+            });
+            return Ok(ResolvedSource::HttpDirectOru {
+                oru_url: url.clone(),
+                etag_or_sig,
+                size_bytes,
+                fallback_title: fallback_title_from_source(&url),
+                is_static_zip,
+            });
+        } else if head.status() != reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Err(StudioError::Publish(format!(
                 "Remote server returned HTTP {} for {url}",
                 head.status()
             )));
         }
-        let etag = head
-            .headers()
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string());
-        let size_bytes = head
-            .headers()
-            .get(CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let etag_or_sig = etag.or_else(|| size_bytes.map(|sz| format!("len:{sz}")));
-        return Ok(ResolvedSource::HttpDirectOru {
-            oru_url: url.clone(),
-            etag_or_sig,
-            size_bytes,
-            fallback_title: fallback_title_from_source(&url),
-        });
     }
 
     let resp = client
@@ -1632,19 +1972,39 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
         .headers()
         .get(ETAG)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string());
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let last_modified = resp
+        .headers()
+        .get(LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let content_len = resp
         .headers()
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
+    let header_sig = etag.or_else(|| match (last_modified, content_len) {
+        (Some(lm), Some(sz)) => Some(format!("lm:{lm}|len:{sz}")),
+        (Some(lm), None) => Some(format!("lm:{lm}")),
+        (None, Some(sz)) => Some(format!("len:{sz}")),
+        (None, None) => None,
+    });
 
-    if content_type.contains("application/zip") || content_type.contains("application/octet-stream") {
+    if content_type.contains("application/zip")
+        || content_type.contains("application/x-zip")
+        || content_type.contains("application/octet-stream")
+    {
+        let is_static_zip = base_no_qs.ends_with(".zip")
+            || content_type.contains("application/zip")
+            || content_type.contains("application/x-zip");
         return Ok(ResolvedSource::HttpDirectOru {
             oru_url: url.clone(),
-            etag_or_sig: etag.or_else(|| content_len.map(|sz| format!("len:{sz}"))),
+            etag_or_sig: header_sig,
             size_bytes: content_len,
             fallback_title: fallback_title_from_source(&url),
+            is_static_zip,
         });
     }
 
@@ -1655,11 +2015,15 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
 
     if bytes.starts_with(b"PK\x03\x04") {
         let sig = sha256_hex(&bytes);
+        let is_static_zip = base_no_qs.ends_with(".zip")
+            || content_type.contains("application/zip")
+            || content_type.contains("application/x-zip");
         return Ok(ResolvedSource::HttpDirectOru {
             oru_url: url.clone(),
             etag_or_sig: Some(sig),
             size_bytes: Some(bytes.len() as u64),
             fallback_title: fallback_title_from_source(&url),
+            is_static_zip,
         });
     }
 
@@ -1805,8 +2169,8 @@ fn resolve_local_source(path: &Path) -> Result<ResolvedSource> {
         if sync_path.is_file() {
             return resolve_local_sync(&sync_path);
         }
-        // Fallback: first `.oru` file inside the folder.
-        let mut candidates: Vec<PathBuf> = std::fs::read_dir(path)?
+        // Fallback: first `.oru` file inside the folder, then `.zip` static site archive.
+        let mut oru_candidates: Vec<PathBuf> = std::fs::read_dir(path)?
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
                 p.is_file()
@@ -1815,12 +2179,25 @@ fn resolve_local_source(path: &Path) -> Result<ResolvedSource> {
                         .is_some_and(|e| e.eq_ignore_ascii_case("oru"))
             })
             .collect();
-        candidates.sort();
-        if let Some(first) = candidates.into_iter().next() {
+        oru_candidates.sort();
+        if let Some(first) = oru_candidates.into_iter().next() {
             return resolve_local_oru(&first);
         }
+        let mut zip_candidates: Vec<PathBuf> = std::fs::read_dir(path)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            })
+            .collect();
+        zip_candidates.sort();
+        if let Some(first) = zip_candidates.into_iter().next() {
+            return resolve_local_zip(&first);
+        }
         return Err(StudioError::Publish(format!(
-            "No oru-feed.json, oru-sync.json, or .oru archive found in {}",
+            "No oru-feed.json, oru-sync.json, .oru, or static site .zip archive found in {}",
             path.display()
         )));
     }
@@ -1832,6 +2209,9 @@ fn resolve_local_source(path: &Path) -> Result<ResolvedSource> {
         .to_ascii_lowercase();
     if name.ends_with(".oru") {
         return resolve_local_oru(path);
+    }
+    if name.ends_with(".zip") {
+        return resolve_local_zip(path);
     }
     if name == "oru-sync.json" {
         return resolve_local_sync(path);
@@ -1946,6 +2326,38 @@ fn resolve_local_oru(oru_path: &Path) -> Result<ResolvedSource> {
         published_at: m.published_at,
         language,
         dir,
+        is_static_zip: false,
+    })
+}
+
+fn resolve_local_zip(zip_path: &Path) -> Result<ResolvedSource> {
+    if OruArchive::open(zip_path).is_ok() {
+        return resolve_local_oru(zip_path);
+    }
+    let file = std::fs::File::open(zip_path)?;
+    ZipArchive::new(file).map_err(|e| {
+        StudioError::Publish(format!(
+            "Not a valid .zip static site archive at {}: {e}",
+            zip_path.display()
+        ))
+    })?;
+    let size_bytes = std::fs::metadata(zip_path)?.len();
+    let sha256 = sha256_file(zip_path)?;
+    let title = fallback_title_from_source(&zip_path.to_string_lossy());
+    let edition = format!("zip-{}", &sha256[..8]);
+    Ok(ResolvedSource::LocalDirectOru {
+        oru_path: zip_path.to_path_buf(),
+        book_id: format!("site-{}", &sha256[..8]),
+        title,
+        author: String::new(),
+        description: String::new(),
+        edition,
+        sha256,
+        size_bytes,
+        published_at: None,
+        language: None,
+        dir: None,
+        is_static_zip: true,
     })
 }
 
@@ -2071,7 +2483,7 @@ async fn receive_http_cas_delta(
         zw.finish()
             .map_err(|e| StudioError::Publish(format!("ZIP finish error: {e}")))?;
 
-        verify_part_and_swap(&part_path, dest_path, expected_book_id)?;
+        verify_part_and_swap(&part_path, dest_path, expected_book_id, None)?;
         Ok(())
     }
     .await;
@@ -2087,6 +2499,7 @@ async fn receive_http_cas_delta(
         downloaded_bytes,
         reused_files,
         reused_bytes,
+        was_static_zip: false,
     })
 }
 
@@ -2095,23 +2508,24 @@ async fn receive_http_full_oru(
     download_url: &str,
     expected_book_id: Option<&str>,
     expected_sha256: Option<&str>,
+    fallback_title: Option<&str>,
     dest_path: &Path,
 ) -> Result<TransferStats> {
     let resp = client
         .get(download_url)
         .send()
         .await
-        .map_err(|e| StudioError::Publish(format!("Failed to download .oru: {e}")))?;
+        .map_err(|e| StudioError::Publish(format!("Failed to download archive: {e}")))?;
     if !resp.status().is_success() {
         return Err(StudioError::Publish(format!(
-            "Remote .oru returned HTTP {}",
+            "Remote archive returned HTTP {}",
             resp.status()
         )));
     }
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| StudioError::Publish(format!("Failed to read .oru body: {e}")))?;
+        .map_err(|e| StudioError::Publish(format!("Failed to read archive body: {e}")))?;
 
     if let Some(expected) = expected_sha256 {
         let actual = sha256_hex(&bytes);
@@ -2124,17 +2538,26 @@ async fn receive_http_full_oru(
 
     let part_path = dest_path.with_extension("oru.part");
     std::fs::write(&part_path, &bytes)?;
-    if let Err(e) = verify_part_and_swap(&part_path, dest_path, expected_book_id) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(e);
-    }
+    let was_static_zip =
+        match verify_part_and_swap(&part_path, dest_path, expected_book_id, fallback_title) {
+            Ok(flag) => flag,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(e);
+            }
+        };
 
     Ok(TransferStats {
-        strategy: "full_download".to_string(),
+        strategy: if was_static_zip {
+            "static_zip_import".to_string()
+        } else {
+            "full_download".to_string()
+        },
         downloaded_files: 1,
         downloaded_bytes: bytes.len() as u64,
         reused_files: 0,
         reused_bytes: 0,
+        was_static_zip,
     })
 }
 
@@ -2218,7 +2641,7 @@ fn receive_local_cas_delta(
         zw.finish()
             .map_err(|e| StudioError::Publish(format!("ZIP finish error: {e}")))?;
 
-        verify_part_and_swap(&part_path, dest_path, expected_book_id)?;
+        verify_part_and_swap(&part_path, dest_path, expected_book_id, None)?;
         Ok(())
     })();
 
@@ -2233,6 +2656,7 @@ fn receive_local_cas_delta(
         downloaded_bytes,
         reused_files,
         reused_bytes,
+        was_static_zip: false,
     })
 }
 
@@ -2240,11 +2664,12 @@ fn receive_local_full_oru(
     src_oru: &Path,
     expected_book_id: Option<&str>,
     expected_sha256: Option<&str>,
+    fallback_title: Option<&str>,
     dest_path: &Path,
 ) -> Result<TransferStats> {
     if !src_oru.is_file() {
         return Err(StudioError::Publish(format!(
-            "Local .oru archive not found: {}",
+            "Local archive not found: {}",
             src_oru.display()
         )));
     }
@@ -2252,22 +2677,31 @@ fn receive_local_full_oru(
         let actual = sha256_file(src_oru)?;
         if actual != expected.to_ascii_lowercase() {
             return Err(StudioError::Publish(format!(
-                "Local .oru SHA-256 mismatch: expected {expected}, got {actual}"
+                "Local archive SHA-256 mismatch: expected {expected}, got {actual}"
             )));
         }
     }
     let part_path = dest_path.with_extension("oru.part");
     let size = std::fs::copy(src_oru, &part_path)?;
-    if let Err(e) = verify_part_and_swap(&part_path, dest_path, expected_book_id) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(e);
-    }
+    let was_static_zip =
+        match verify_part_and_swap(&part_path, dest_path, expected_book_id, fallback_title) {
+            Ok(flag) => flag,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(e);
+            }
+        };
     Ok(TransferStats {
-        strategy: "local_copy".to_string(),
+        strategy: if was_static_zip {
+            "local_static_zip_import".to_string()
+        } else {
+            "local_copy".to_string()
+        },
         downloaded_files: 1,
         downloaded_bytes: size,
         reused_files: 0,
         reused_bytes: 0,
+        was_static_zip,
     })
 }
 
@@ -2295,19 +2729,42 @@ fn verify_part_and_swap(
     part_path: &Path,
     dest_path: &Path,
     expected_book_id: Option<&str>,
-) -> Result<()> {
-    let arc = OruArchive::open(part_path)?;
-    if let Some(exp_id) = expected_book_id {
-        if !book_ids_compatible(&arc.manifest().id, exp_id) {
-            return Err(StudioError::Publish(format!(
-                "Archive manifest.id '{}' does not match feed item '{exp_id}'",
-                arc.manifest().id
-            )));
+    fallback_title: Option<&str>,
+) -> Result<bool> {
+    match OruArchive::open(part_path) {
+        Ok(arc) => {
+            if let Some(exp_id) = expected_book_id {
+                if !book_ids_compatible(&arc.manifest().id, exp_id) {
+                    return Err(StudioError::Publish(format!(
+                        "Archive manifest.id '{}' does not match feed item '{exp_id}'",
+                        arc.manifest().id
+                    )));
+                }
+            }
+            drop(arc);
+            std::fs::rename(part_path, dest_path)?;
+            Ok(false)
+        }
+        Err(open_err) => {
+            if expected_book_id.is_some() {
+                return Err(open_err.into());
+            }
+            let converted_part = dest_path.with_extension("oru.converted.part");
+            let conv_res = import_archive_to_oru(part_path, &converted_part, fallback_title, None);
+            let _ = std::fs::remove_file(part_path);
+            conv_res.map_err(|conv_err| {
+                let _ = std::fs::remove_file(&converted_part);
+                StudioError::Publish(format!(
+                    "Archive is neither a valid .oru book nor a static website .zip: {conv_err}"
+                ))
+            })?;
+            let _ = OruArchive::open(&converted_part).inspect_err(|_| {
+                let _ = std::fs::remove_file(&converted_part);
+            })?;
+            std::fs::rename(&converted_part, dest_path)?;
+            Ok(true)
         }
     }
-    drop(arc);
-    std::fs::rename(part_path, dest_path)?;
-    Ok(())
 }
 
 fn index_local_oru_by_sha256(existing_oru: Option<&Path>) -> HashMap<String, Vec<u8>> {
@@ -2337,13 +2794,18 @@ fn index_local_oru_by_sha256(existing_oru: Option<&Path>) -> HashMap<String, Vec
 }
 
 fn fallback_title_from_source(source: &str) -> String {
-    source
+    let clean = source.split(['?', '#']).next().unwrap_or(source);
+    let last = clean
         .trim_end_matches('/')
         .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty() && *s != "oru-feed.json" && *s != "oru-sync.json")
-        .unwrap_or("Subscribed Book")
-        .trim_end_matches(".oru")
+        .unwrap_or("Subscribed Book");
+    last.strip_suffix(".oru")
+        .or_else(|| last.strip_suffix(".ORU"))
+        .or_else(|| last.strip_suffix(".zip"))
+        .or_else(|| last.strip_suffix(".ZIP"))
+        .unwrap_or(last)
         .to_string()
 }
 

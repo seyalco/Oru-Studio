@@ -42,8 +42,9 @@ use subscriptions::{
     add_subscription, check_all_subscriptions, check_subscription, get_subscription,
     list_subscriptions, mark_subscription_read, preview_subscription, receive_subscription,
     received_oru_path, remove_subscription, run_auto_updates, update_subscription_settings,
-    update_subscription_storage, AddSubscriptionRequest, MarkReadRequest,
-    PreviewSubscriptionRequest, UpdateSubscriptionSettingsRequest, UpdateSubscriptionStorageRequest,
+    update_subscription_storage, upload_static_site_archive, AddSubscriptionRequest,
+    MarkReadRequest, PreviewSubscriptionRequest, UpdateSubscriptionSettingsRequest,
+    UpdateSubscriptionStorageRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Notify, RwLock, Semaphore};
@@ -299,6 +300,14 @@ fn build_app_router(state: StudioState) -> Router {
         .route(
             "/api/subscriptions/preview",
             post(api_preview_subscription),
+        )
+        .route(
+            "/api/subscriptions/upload",
+            post(api_upload_static_site).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/subscriptions/{id}/download-oru",
+            get(api_download_subscription_oru),
         )
         .route(
             "/api/settings/network",
@@ -3046,6 +3055,113 @@ async fn api_test_network_settings(
         )
             .into_response(),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct UploadStaticSiteQuery {
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    replace_id: Option<String>,
+}
+
+async fn api_upload_static_site(
+    State(st): State<StudioState>,
+    Query(q): Query<UploadStaticSiteQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let filename = q
+        .filename
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "static-site.zip".to_string());
+    let title = q.title;
+    let author = q.author;
+    let description = q.description;
+    let replace_id = q.replace_id;
+
+    let res = tokio::task::spawn_blocking(move || {
+        upload_static_site_archive(
+            &ws,
+            &filename,
+            &body,
+            title.as_deref(),
+            author.as_deref(),
+            description.as_deref(),
+            replace_id.as_deref(),
+        )
+    })
+    .await;
+
+    match res {
+        Ok(Ok(sub)) => {
+            st.archive_cache
+                .write()
+                .await
+                .remove(&format!("received:{}", sub.id));
+            (StatusCode::CREATED, Json(sub)).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("upload worker failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_download_subscription_oru(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Ok(sub) = get_subscription(&st.workspace_dir, &id) else {
+        return (StatusCode::NOT_FOUND, "subscription not found").into_response();
+    };
+    let Ok(oru_path) = received_oru_path(&st.workspace_dir, &sub.id) else {
+        return (StatusCode::BAD_REQUEST, "invalid subscription id").into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(&oru_path).await else {
+        return (StatusCode::NOT_FOUND, "offline .oru archive not installed yet").into_response();
+    };
+    let safe_base: String = sub
+        .book_id
+        .chars()
+        .chain(if sub.book_id.is_empty() {
+            sub.id.chars().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        })
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    let filename = if safe_base.is_empty() {
+        format!("{}.oru", sub.id)
+    } else {
+        format!("{safe_base}.oru")
+    };
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.oru+zip"),
+    );
+    if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, cd);
+    }
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    (StatusCode::OK, h, bytes).into_response()
 }
 
 async fn api_add_subscription(
@@ -6229,6 +6345,273 @@ Rendered identically in Studio and compiled .oru!
         assert_eq!(off["saved"], false);
         let gone = client.get(format!("{base}/api/saved/media/{media_name}")).send().await.unwrap();
         assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn make_test_static_site_zip(title: &str, heading: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("dist/index.html", opts).unwrap();
+            let html = format!(
+                r#"<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><title>{title}</title><meta name="description" content="My offline static site"><meta name="author" content="Site Author"><link rel="stylesheet" href="/assets/app.css"></head><body><h1>{heading}</h1><a href="/about/">About</a></body></html>"#
+            );
+            zw.write_all(html.as_bytes()).unwrap();
+
+            zw.start_file("dist/about/index.html", opts).unwrap();
+            zw.write_all(
+                b"<!doctype html><html><head><title>About</title></head><body><p>About page</p></body></html>",
+            )
+            .unwrap();
+
+            zw.start_file("dist/assets/app.css", opts).unwrap();
+            zw.write_all(b"@font-face { src: url('/fonts/main.woff2'); } body { color: #eee; }")
+                .unwrap();
+
+            zw.start_file("dist/fonts/main.woff2", opts).unwrap();
+            zw.write_all(b"WOFF2DUMMY").unwrap();
+
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[tokio::test]
+    async fn static_site_zip_upload_replace_and_http_subscription_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        let state = StudioState::new(ws.to_path_buf(), 0);
+        let app = build_app_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. Direct upload of a wrapped static website `.zip` (Netlify Drop style).
+        let zip_v1 = make_test_static_site_zip("Portfolio V1", "Hello Static V1");
+        let upload_resp = client
+            .post(format!(
+                "{base}/api/subscriptions/upload?filename=my-portfolio.zip&author=Seyal"
+            ))
+            .header("content-type", "application/octet-stream")
+            .body(zip_v1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(upload_resp.status(), StatusCode::CREATED);
+        let uploaded: serde_json::Value = upload_resp.json().await.unwrap();
+        let sub_id = uploaded["id"].as_str().unwrap().to_string();
+        assert_eq!(uploaded["source_kind"], "upload");
+        assert_eq!(uploaded["site_kind"], "static_zip");
+        assert_eq!(uploaded["title"], "Portfolio V1");
+        assert_eq!(uploaded["author"], "Seyal");
+        assert_eq!(uploaded["pinned_offline"], true);
+
+        // Viewer info & served HTML + rewritten CSS work seamlessly.
+        let info: serde_json::Value = client
+            .get(format!("{base}/api/received-viewer/{sub_id}/info"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(info["manifest"]["title"], "Portfolio V1");
+        let index_html = client
+            .get(format!("{base}/received-viewer/{sub_id}/site/index.html"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(index_html.contains("Hello Static V1"));
+        assert!(index_html.contains(r#"href="./assets/app.css""#));
+        let css_body = client
+            .get(format!("{base}/received-viewer/{sub_id}/site/assets/app.css"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(css_body.contains(r#"url("../fonts/main.woff2")"#));
+
+        // Export/download compiled `.oru` succeeds and is a valid `.oru` archive.
+        let dl_resp = client
+            .get(format!("{base}/api/subscriptions/{sub_id}/download-oru"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        let exported_oru_bytes = dl_resp.bytes().await.unwrap();
+        assert!(exported_oru_bytes.starts_with(b"PK\x03\x04"));
+
+        // `check-all` succeeds cleanly without erroring on `upload://` entries.
+        let checked_all: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/check-all"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let checked_entry = checked_all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == sub_id)
+            .unwrap();
+        assert!(checked_entry["last_error"].is_null());
+
+        // 2. Re-upload replacement (`replace_id`) updates content in place & evicts viewer cache.
+        let zip_v2 = make_test_static_site_zip("Portfolio V2", "Hello Static V2 Updated");
+        let replace_resp = client
+            .post(format!(
+                "{base}/api/subscriptions/upload?filename=my-portfolio-v2.zip&replace_id={sub_id}"
+            ))
+            .header("content-type", "application/octet-stream")
+            .body(zip_v2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replace_resp.status(), StatusCode::CREATED);
+        let replaced: serde_json::Value = replace_resp.json().await.unwrap();
+        assert_eq!(replaced["id"], sub_id);
+        assert_eq!(replaced["title"], "Portfolio V2");
+        let index_v2 = client
+            .get(format!("{base}/received-viewer/{sub_id}/site/index.html"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(index_v2.contains("Hello Static V2 Updated"));
+
+        // 3. Uploading a native `.oru` file directly works as a passthrough (`site_kind == "oru"`).
+        let native_resp = client
+            .post(format!(
+                "{base}/api/subscriptions/upload?filename=exported-book.oru"
+            ))
+            .header("content-type", "application/octet-stream")
+            .body(exported_oru_bytes)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(native_resp.status(), StatusCode::CREATED);
+        let native_sub: serde_json::Value = native_resp.json().await.unwrap();
+        assert_eq!(native_sub["source_kind"], "upload");
+        assert_eq!(native_sub["site_kind"], "oru");
+
+        // 4. Remote HTTP `.zip` subscription with HEAD ETag update detection + auto-conversion.
+        let zip_remote_state = Arc::new(Mutex::new((
+            "\"etag-v1\"".to_string(),
+            make_test_static_site_zip("Remote Docs V1", "Remote Zip V1"),
+        )));
+        let remote_state_get = zip_remote_state.clone();
+        let remote_router = Router::new().route(
+            "/releases/docs-site.zip",
+            get({
+                let st = remote_state_get.clone();
+                move || {
+                    let (etag, bytes) = st.lock().unwrap().clone();
+                    async move {
+                        let mut h = HeaderMap::new();
+                        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+                        h.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+                        h.insert(
+                            header::CONTENT_LENGTH,
+                            HeaderValue::from_str(&bytes.len().to_string()).unwrap(),
+                        );
+                        (StatusCode::OK, h, bytes)
+                    }
+                }
+            }),
+        );
+        let remote_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote_addr = remote_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(remote_listener, remote_router).await.unwrap() });
+        let remote_zip_url = format!("http://{remote_addr}/releases/docs-site.zip");
+
+        // Preview recognizes `.zip` static site without downloading the whole body.
+        let preview: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/preview"))
+            .json(&json!({ "source": remote_zip_url }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preview["site_kind"], "static_zip");
+        assert_eq!(preview["title"], "docs-site");
+
+        // Subscribe + receive immediately converts `.zip` -> `.oru`.
+        let sub_resp = client
+            .post(format!("{base}/api/subscriptions"))
+            .json(&json!({ "source": remote_zip_url, "receive_now": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sub_resp.status(), StatusCode::CREATED);
+        let remote_sub: serde_json::Value = sub_resp.json().await.unwrap();
+        let remote_sub_id = remote_sub["id"].as_str().unwrap().to_string();
+        assert_eq!(remote_sub["site_kind"], "static_zip");
+        assert_eq!(remote_sub["title"], "Remote Docs V1");
+        assert_eq!(remote_sub["has_update"], false);
+
+        let remote_html_v1 = client
+            .get(format!("{base}/received-viewer/{remote_sub_id}/site/index.html"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(remote_html_v1.contains("Remote Zip V1"));
+
+        // Publish v2 on the remote server with a new ETag -> check detects update -> receive installs v2!
+        {
+            let mut guard = zip_remote_state.lock().unwrap();
+            *guard = (
+                "\"etag-v2\"".to_string(),
+                make_test_static_site_zip("Remote Docs V2", "Remote Zip V2"),
+            );
+        }
+        let checked: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/{remote_sub_id}/check"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(checked["has_update"], true);
+
+        let received_v2: serde_json::Value = client
+            .post(format!("{base}/api/subscriptions/{remote_sub_id}/receive"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(received_v2["updated"], true);
+        assert_eq!(received_v2["subscription"]["title"], "Remote Docs V2");
+        assert_eq!(received_v2["subscription"]["has_update"], false);
+        let remote_html_v2 = client
+            .get(format!("{base}/received-viewer/{remote_sub_id}/site/index.html"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(remote_html_v2.contains("Remote Zip V2"));
     }
 
 }

@@ -93,3 +93,11 @@ Level-2 publishers may include an optional `interactions` block inside `oru-feed
 - Sync caches `feed-cache.json` with the full article content and media selected under the user's `SyncPolicy` (images/audio/video/attachments with per-file size limits). Core text/structure is always cached; rejected media is recorded as `OmittedAsset` metadata and shown as a one-click placeholder.
 - Storage settings (`.oru-received/storage-settings.json`) include per-type download rules, per-site and total cache quotas, `keep_media_ttl` auto-cleanup, and background sync cadence. Pinned subscriptions are never auto-cleaned; core text is always preserved.
 
+## Direct Static Website Hosting & `.zip` Archive Subscriptions
+
+Users who already built a static website (Astro, Vite, Hugo, Next static export, or plain HTML/CSS/JS) can also bring it straight into Oru Studio without configuring a feed:
+
+- **Direct Upload (`📦 Upload Static Site (.zip / .oru)`):** Drag-and-drop any compiled static website `.zip` or native `.oru` archive directly inside **Offline Library**. `oru-maker-core` automatically unwraps redundant top-level folders (such as `dist/`), rewrites root-absolute HTML and CSS asset URLs to offline-safe relative paths, infers `<title>` / `<meta>` / `lang` / `dir`, and installs it as a first-class offline `.oru` book with full Viewer, Saved Messages (`🔖 Save page`), QR Wi-Fi sharing, Storage Rules, in-place **Replace `.zip` / `.oru`**, and **Export `.oru`**.
+- **Remote or Local `.zip` Subscription Link:** Paste any HTTPS, LAN, or local `.zip` archive link into **Subscribe by Link**. Oru Studio checks `HEAD` (`ETag` / `Last-Modified` / `Content-Length`) or local SHA-256 to detect new builds, and converts updated `.zip` releases into offline `.oru` books automatically on sync.
+
+

@@ -16,8 +16,8 @@ pub use feed::{
     FeedVerifyReport,
 };
 pub use packager::{
-    build_single_html, inspect_oru, pack_astro_project, pack_dist_directory, unpack_oru,
-    InspectReport, PackOptions, PackResult, SingleHtmlResult,
+    build_single_html, import_archive_to_oru, inspect_oru, pack_astro_project, pack_dist_directory,
+    unpack_oru, ImportedArchiveResult, InspectReport, PackOptions, PackResult, SingleHtmlResult,
 };
 pub use scaffold::{scaffold_template, TemplateKind};
 pub use sync::{export_sync_tree, SyncExportReport};

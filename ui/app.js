@@ -38,6 +38,7 @@ import {
   openQuickPublishModal,
   openReceivedBookInViewer,
   openSavedBookPage,
+  openUploadStaticSitePanel,
   populateForms,
   refreshLanStatus,
   refreshReleaseInfo,
@@ -404,6 +405,7 @@ const sharedCallbacks = {
   openQuickPublishModal,
   openReceivedBookInViewer,
   openSavedBookPage,
+  openUploadStaticSitePanel,
   refreshSubscriptions,
   checkAllSubscriptionsNow,
   /** Ctrl+K shortcut: jump straight to the Journal's upcoming queue. */

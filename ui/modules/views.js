@@ -327,7 +327,7 @@ async function openSubStorageModal(subId) {
       subLine.textContent = `${formatBytes(info.breakdown?.total_bytes || 0)} used${quota ? ` of ${formatBytes(quota)}` : ' · unlimited'} · ${info.feed_item_count || 0} cached posts`;
     }
     if (usage) usage.innerHTML = renderStorageBreakdownHtml(info.breakdown || {}) +
-      `<div class="sub">${escapeHtml(info.site_kind === 'rss_site' ? '📰 RSS site' : '📖 Oru site')}${info.pinned_offline ? ' · 📌 pinned offline' : ''}</div>`;
+      `<div class="sub">${escapeHtml(info.site_kind === 'static_zip' ? '📦 Static site' : info.site_kind === 'rss_site' ? '📰 RSS site' : '📖 Oru site')}${info.pinned_offline ? ' · 📌 pinned offline' : ''}</div>`;
     const useGlobal = document.getElementById('subUseGlobalRules');
     const overrideFields = document.getElementById('subOverrideFields');
     const override = info.policy_override;
@@ -2043,6 +2043,9 @@ function buildStatusChipInfo(sub, syncInfo) {
   if (sub?.has_update) {
     return { cls: 'status-update', label: 'Update available' };
   }
+  if (sub?.source_kind === 'upload') {
+    return { cls: 'status-synced', label: 'Hosted offline' };
+  }
   return { cls: 'status-synced', label: 'Synced' };
 }
 
@@ -2059,6 +2062,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   const autoWrap = document.getElementById('viewerAutoUpdateWrap');
   const autoChk = document.getElementById('viewerAutoUpdateCheck');
   const shareBtn = document.getElementById('viewerShareSubBtn');
+  const dlOruLink = document.getElementById('viewerDownloadOruLink');
   const liveLink = document.getElementById('viewerLiveSiteLink');
   const rebuildBtn = document.getElementById('rebuildViewerBtn');
   const quickPubBtn = document.getElementById('viewerQuickPublishBtn');
@@ -2066,6 +2070,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   const moreStorageBtn = document.getElementById('viewerMoreStorageBtn');
   const menuDivider = document.getElementById('viewerMenuDivider');
 
+  const isUploaded = Boolean(isReadOnly && sub?.source_kind === 'upload');
   const hasSource = !isReadOnly && state.book?.has_astro_source !== false;
   const hasFeed = Boolean(isReadOnly && sub && (sub.rss_feed_url || sub.site_kind === 'rss_site'));
   const isSyncing = Boolean(sub && subSyncState.has(sub.id));
@@ -2101,12 +2106,17 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   if (rebuildBtn) rebuildBtn.hidden = isReadOnly;
   if (quickPubBtn) quickPubBtn.hidden = !hasSource;
   if (shareBtn) shareBtn.hidden = !(isReadOnly && sub);
-  if (moreCheckBtn) moreCheckBtn.hidden = !isReadOnly;
+  if (dlOruLink) {
+    const canExport = Boolean(isReadOnly && sub?.installed_edition);
+    dlOruLink.hidden = !canExport;
+    if (canExport) dlOruLink.href = `/api/subscriptions/${encodeURIComponent(sub.id)}/download-oru`;
+  }
+  if (moreCheckBtn) moreCheckBtn.hidden = !isReadOnly || isUploaded;
   if (moreStorageBtn) moreStorageBtn.hidden = !isReadOnly;
   if (menuDivider) menuDivider.hidden = !isReadOnly;
 
   if (updBtn) {
-    const canDownload = Boolean(isReadOnly && sub && !isSyncing && (sub.has_update || !sub.installed_edition || sub.last_error));
+    const canDownload = Boolean(isReadOnly && sub && !isUploaded && !isSyncing && (sub.has_update || !sub.installed_edition || sub.last_error));
     updBtn.hidden = !canDownload;
     updBtn.disabled = isSyncing;
     const primaryAction = Boolean(sub?.has_update || !sub?.installed_edition);
@@ -2123,7 +2133,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
     }
   }
   if (autoWrap && autoChk) {
-    autoWrap.hidden = !(isReadOnly && sub);
+    autoWrap.hidden = !(isReadOnly && sub) || isUploaded;
     autoChk.checked = Boolean(sub?.auto_update);
   }
   if (liveLink) {
@@ -2574,6 +2584,57 @@ function renderLanStatus(st) {
 
 let inlinePreviewSeq = 0;
 let inlinePreviewTimer = null;
+let selectedStaticArchiveFile = null;
+let pendingReplaceSubId = null;
+
+function setReceivedTopTab(tab) {
+  const isUpload = tab === 'upload';
+  const subBtn = document.getElementById('receivedTabSubscribe');
+  const upBtn = document.getElementById('receivedTabUpload');
+  const subForm = document.getElementById('addSubscriptionForm');
+  const upForm = document.getElementById('uploadStaticSiteForm');
+  if (subBtn) {
+    subBtn.classList.toggle('active', !isUpload);
+    subBtn.setAttribute('aria-selected', String(!isUpload));
+  }
+  if (upBtn) {
+    upBtn.classList.toggle('active', isUpload);
+    upBtn.setAttribute('aria-selected', String(isUpload));
+  }
+  if (subForm) subForm.hidden = isUpload;
+  if (upForm) upForm.hidden = !isUpload;
+}
+
+export function openUploadStaticSitePanel() {
+  callbacks.switchMode?.('received');
+  setReceivedTopTab('upload');
+  setTimeout(() => {
+    document.getElementById('staticDropZone')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    document.getElementById('staticDropZone')?.focus();
+  }, 50);
+}
+
+async function uploadStaticSiteFile(file, opts = {}) {
+  const qs = new URLSearchParams();
+  qs.set('filename', file.name || 'static-site.zip');
+  if (opts.title) qs.set('title', opts.title);
+  if (opts.author) qs.set('author', opts.author);
+  if (opts.description) qs.set('description', opts.description);
+  if (opts.replaceId) qs.set('replace_id', opts.replaceId);
+
+  const res = await fetch(`/api/subscriptions/upload?${qs.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: file,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch {}
+  if (!res.ok) {
+    throw new Error(data?.error || text || `Upload failed (HTTP ${res.status})`);
+  }
+  return data;
+}
 
 async function fetchInlineSubPreview(rawUrl) {
   const box = document.getElementById('subInlinePreview');
@@ -2669,6 +2730,144 @@ function initSubscriptionsView() {
   });
   addAndReceiveBtn?.addEventListener('click', () => submitSubscription(true));
   checkAllBtn?.addEventListener('click', checkAllSubscriptionsNow);
+
+  // Top tab switcher: Subscribe by Link vs Upload Static Site (.zip / .oru)
+  document.getElementById('receivedTabSubscribe')?.addEventListener('click', () => setReceivedTopTab('subscribe'));
+  document.getElementById('receivedTabUpload')?.addEventListener('click', () => setReceivedTopTab('upload'));
+
+  // Direct Static Website Archive Upload (.zip / .oru)
+  const uploadForm = document.getElementById('uploadStaticSiteForm');
+  const dropZone = document.getElementById('staticDropZone');
+  const fileInput = document.getElementById('staticArchiveInput');
+  const browseBtn = document.getElementById('staticBrowseBtn');
+  const fileChip = document.getElementById('staticFileChip');
+  const fileChipLabel = document.getElementById('staticFileChipLabel');
+  const clearFileBtn = document.getElementById('staticClearFileBtn');
+  const uploadSubmitBtn = document.getElementById('staticUploadSubmitBtn');
+  const uploadStatus = document.getElementById('staticUploadStatus');
+  const uploadProgress = document.getElementById('staticUploadProgress');
+  const uploadProgressLabel = document.getElementById('staticUploadProgressLabel');
+
+  const setSelectedStaticFile = (file) => {
+    selectedStaticArchiveFile = file || null;
+    if (fileChip && fileChipLabel) {
+      if (selectedStaticArchiveFile) {
+        fileChip.hidden = false;
+        fileChipLabel.textContent = `📦 ${selectedStaticArchiveFile.name} (${formatBytes(selectedStaticArchiveFile.size)})`;
+      } else {
+        fileChip.hidden = true;
+        fileChipLabel.textContent = '';
+      }
+    }
+    if (uploadStatus) uploadStatus.textContent = '';
+  };
+
+  browseBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    fileInput?.click();
+  });
+  dropZone?.addEventListener('click', (ev) => {
+    if (ev.target.closest('button')) return;
+    fileInput?.click();
+  });
+  dropZone?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      fileInput?.click();
+    }
+  });
+  dropZone?.addEventListener('dragover', (ev) => {
+    ev.preventDefault();
+    dropZone.classList.add('is-dragover');
+  });
+  dropZone?.addEventListener('dragleave', () => {
+    dropZone.classList.remove('is-dragover');
+  });
+  dropZone?.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    dropZone.classList.remove('is-dragover');
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) setSelectedStaticFile(file);
+  });
+  fileInput?.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (file) setSelectedStaticFile(file);
+  });
+  clearFileBtn?.addEventListener('click', () => {
+    if (fileInput) fileInput.value = '';
+    setSelectedStaticFile(null);
+  });
+
+  uploadForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!selectedStaticArchiveFile) {
+      if (uploadStatus) uploadStatus.textContent = 'Select or drop a .zip static website or .oru archive first.';
+      fileInput?.click();
+      return;
+    }
+    const title = document.getElementById('staticTitleInput')?.value?.trim() || '';
+    const author = document.getElementById('staticAuthorInput')?.value?.trim() || '';
+    const description = document.getElementById('staticDescInput')?.value?.trim() || '';
+    const openAfter = Boolean(document.getElementById('staticOpenAfterImport')?.checked);
+
+    if (uploadSubmitBtn) uploadSubmitBtn.disabled = true;
+    if (uploadProgress) uploadProgress.hidden = false;
+    if (uploadProgressLabel) {
+      uploadProgressLabel.textContent = `Importing ${selectedStaticArchiveFile.name} (${formatBytes(selectedStaticArchiveFile.size)})…`;
+    }
+    if (uploadStatus) uploadStatus.textContent = '';
+
+    try {
+      const sub = await uploadStaticSiteFile(selectedStaticArchiveFile, { title, author, description });
+      uploadForm.reset();
+      const openChk = document.getElementById('staticOpenAfterImport');
+      if (openChk) openChk.checked = true;
+      if (fileInput) fileInput.value = '';
+      setSelectedStaticFile(null);
+      justUpdatedIds.add(sub.id);
+      setTimeout(() => { justUpdatedIds.delete(sub.id); }, 1800);
+      await refreshSubscriptions({ silent: true });
+      if (uploadStatus) uploadStatus.textContent = `✅ Imported "${sub.title}"`;
+      showToast(`✅ Imported "${sub.title}" into Offline Library`);
+      if (openAfter) {
+        await openReceivedBookInViewer(sub.id, 'book');
+      }
+    } catch (err) {
+      if (uploadStatus) uploadStatus.textContent = `⚠️ ${err.message}`;
+      showToast(`Import failed: ${err.message}`);
+    } finally {
+      if (uploadSubmitBtn) uploadSubmitBtn.disabled = false;
+      if (uploadProgress) uploadProgress.hidden = true;
+    }
+  });
+
+  // In-place Replace (.zip / .oru) for existing uploaded static site cards
+  const replaceInput = document.getElementById('replaceStaticArchiveInput');
+  replaceInput?.addEventListener('change', async () => {
+    const file = replaceInput.files?.[0];
+    const targetId = pendingReplaceSubId;
+    replaceInput.value = '';
+    pendingReplaceSubId = null;
+    if (!file || !targetId) return;
+
+    subSyncState.set(targetId, {
+      phase: 'downloading',
+      label: `Uploading & converting ${file.name} (${formatBytes(file.size)})…`,
+    });
+    renderSubscriptions();
+    try {
+      const updated = await uploadStaticSiteFile(file, { replaceId: targetId });
+      subSyncState.delete(targetId);
+      justUpdatedIds.add(targetId);
+      setTimeout(() => { justUpdatedIds.delete(targetId); }, 1800);
+      await refreshSubscriptions({ silent: true });
+      showToast(`✅ Replaced "${updated.title}" with ${file.name}`);
+    } catch (err) {
+      subSyncState.delete(targetId);
+      await refreshSubscriptions({ silent: true });
+      showToast(`Replace failed: ${err.message}`);
+    }
+  });
 }
 
 export async function refreshSubscriptions({ silent = false } = {}) {
@@ -2692,7 +2891,9 @@ export async function checkAllSubscriptionsNow() {
     btn.textContent = '⏳ Checking…';
   }
   for (const s of state.subscriptions || []) {
-    subSyncState.set(s.id, { phase: 'checking', label: 'Checking for updates…' });
+    if (s.source_kind !== 'upload') {
+      subSyncState.set(s.id, { phase: 'checking', label: 'Checking for updates…' });
+    }
   }
   renderSubscriptions();
   try {
@@ -2793,6 +2994,7 @@ function updateReceivedRailBadge() {
 }
 
 function sourceTransportLabel(kind) {
+  if (kind === 'upload') return '📦 Uploaded archive';
   if (kind === 'lan') return '📡 Local Wi-Fi';
   if (kind === 'local') return '📁 Local folder';
   return '🌐 Internet';
@@ -2835,10 +3037,18 @@ function renderSubscriptions() {
       ? `<span class="edition-chip" title="Edition v${escapeHtml(editionLabel)}">v${escapeHtml(editionLabel)}</span>`
       : '';
 
+    const isUploaded = sub.source_kind === 'upload';
+    const isStaticZip = sub.site_kind === 'static_zip';
     const syncedAt = sub.installed_at || sub.last_checked_at;
     const secondaryParts = [];
     if (sub.author) secondaryParts.push(`By ${sub.author}`);
-    if (isInstalled) {
+    if (isUploaded) {
+      secondaryParts.push(
+        syncedAt
+          ? `Hosted offline · imported ${formatRelativeTime(syncedAt)}`
+          : 'Hosted offline'
+      );
+    } else if (isInstalled) {
       secondaryParts.push(
         syncedAt
           ? `Offline copy · last synced ${formatRelativeTime(syncedAt)}`
@@ -2853,7 +3063,14 @@ function renderSubscriptions() {
       : sub.available_size_bytes
         ? `~${formatBytes(sub.available_size_bytes)}`
         : '';
-    const kindLabel = sub.site_kind === 'rss_site' ? '📰 RSS feed' : '📖 Oru edition';
+    const kindLabel = isStaticZip
+      ? '📦 Static site (.zip)'
+      : sub.site_kind === 'rss_site'
+        ? '📰 RSS feed'
+        : '📖 Oru edition';
+    const typeBadge = isUploaded || isStaticZip
+      ? `<span class="static-site-pill" title="Static website archive converted into an offline .oru book — ready to read offline or share over Wi-Fi.">${isUploaded ? '📦 Hosted Site' : '📦 Static Site'}</span>`
+      : '<span class="sub-badge" title="Offline copy — updates arrive as new editions; subscribers cannot edit the original site.">☁️ Subscription</span>';
     const hasFeed = Boolean(sub.rss_feed_url || sub.site_kind === 'rss_site');
 
     const card = document.createElement('article');
@@ -2871,6 +3088,8 @@ function renderSubscriptions() {
         ? `⬇ Download${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}`
         : `⬇ Receive update${sub.available_edition ? ` (v${escapeHtml(sub.available_edition)})` : ''}`;
 
+    const exportOruHref = `/api/subscriptions/${encodeURIComponent(sub.id)}/download-oru`;
+
     card.innerHTML = `
       <div class="sub-card-head">
         <div class="sub-card-identity">
@@ -2883,7 +3102,7 @@ function renderSubscriptions() {
           <div class="sub-card-heading">
             <div class="sub-title-row">
               <strong dir="auto">${escapeHtml(sub.title || 'Subscription')}</strong>
-              <span class="sub-badge" title="Offline copy — updates arrive as new editions; subscribers cannot edit the original site.">☁️ Subscription</span>
+              ${typeBadge}
               ${langChip}
               ${editionChip}
               <span class="status-chip ${status.cls}"><i class="status-dot"></i>${escapeHtml(status.label)}</span>
@@ -2892,7 +3111,7 @@ function renderSubscriptions() {
             <div class="sub-secondary-line">${escapeHtml(secondaryParts.join(' · '))}</div>
           </div>
         </div>
-        <button type="button" class="tiny-btn danger sub-del-btn" title="Unsubscribe &amp; remove local copy" aria-label="Unsubscribe from ${escapeHtml(sub.title || 'subscription')}">🗑</button>
+        <button type="button" class="tiny-btn danger sub-del-btn" title="${isUploaded ? 'Remove hosted site &amp; delete local copy' : 'Unsubscribe &amp; remove local copy'}" aria-label="Remove ${escapeHtml(sub.title || 'subscription')}">🗑</button>
       </div>
 
       ${isSyncing ? `
@@ -2910,33 +3129,40 @@ function renderSubscriptions() {
       ` : ''}
 
       <div class="sub-meta-row">
-        <span class="sub-meta-item">🕒 ${syncedAt ? `Last synced ${escapeHtml(formatRelativeTime(syncedAt))}` : 'Never synced'}</span>
+        <span class="sub-meta-item">🕒 ${syncedAt ? `${isUploaded ? 'Imported' : 'Last synced'} ${escapeHtml(formatRelativeTime(syncedAt))}` : 'Never synced'}</span>
         <span class="sub-meta-item">${kindLabel}</span>
         <span class="sub-meta-item">${sourceTransportLabel(sub.source_kind)}</span>
         ${sizeText ? `<span class="sub-meta-item">💾 ${escapeHtml(sizeText)}</span>` : ''}
-        <label class="check-row" style="font-size:0.75rem;margin-inline-start:auto;">
-          <input type="checkbox" class="sub-auto-toggle" ${sub.auto_update ? 'checked' : ''} />
-          <span>Auto-update: <strong>${sub.auto_update ? 'On' : 'Off'}</strong></span>
-        </label>
+        ${isUploaded
+          ? `<span class="sub-meta-item" style="margin-inline-start:auto;">${sub.pinned_offline ? '📌 Pinned offline' : '💾 Local archive'}</span>`
+          : `<label class="check-row" style="font-size:0.75rem;margin-inline-start:auto;">
+              <input type="checkbox" class="sub-auto-toggle" ${sub.auto_update ? 'checked' : ''} />
+              <span>Auto-update: <strong>${sub.auto_update ? 'On' : 'Off'}</strong></span>
+            </label>`}
       </div>
 
       <div class="sub-card-actions">
         <div class="row-gap" style="flex-wrap:wrap;">
           ${isInstalled ? `<button type="button" class="${sub.has_update ? 'ghost-btn' : 'primary-btn'} compact-btn sub-read-btn">📖 Open book</button>` : ''}
-          ${(sub.has_update || !isInstalled)
-            ? `<button type="button" class="primary-btn compact-btn sub-receive-btn" ${isSyncing ? 'disabled' : ''}>${receiveBtnLabel}</button>`
-            : `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''}>${isSyncing ? '⏳ Checking…' : '🔄 Check for updates'}</button>`}
-          ${isInstalled && sub.has_update
+          ${isUploaded
+            ? `<button type="button" class="ghost-btn compact-btn sub-replace-btn" ${isSyncing ? 'disabled' : ''}>🔄 Replace .zip / .oru</button>`
+            : (sub.has_update || !isInstalled)
+              ? `<button type="button" class="primary-btn compact-btn sub-receive-btn" ${isSyncing ? 'disabled' : ''}>${receiveBtnLabel}</button>`
+              : `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''}>${isSyncing ? '⏳ Checking…' : '🔄 Check for updates'}</button>`}
+          ${!isUploaded && isInstalled && sub.has_update
             ? `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''} title="Re-check feed metadata">🔄 Re-check</button>`
             : ''}
           ${isInstalled && hasFeed
             ? `<button type="button" class="ghost-btn compact-btn sub-feed-btn">📰 Feed</button>`
             : ''}
+          ${isInstalled && (isUploaded || isStaticZip)
+            ? `<a class="ghost-btn compact-btn" href="${exportOruHref}" download title="Download compiled .oru archive">⬇ Export .oru</a>`
+            : ''}
           ${sub.site_url
             ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.site_url)}" target="_blank" rel="noopener noreferrer">🌐 Live site</a>`
             : ''}
           <button type="button" class="ghost-btn compact-btn sub-rules-btn" title="Download &amp; cache rules for this site">⚙️ Rules</button>
-          <button type="button" class="ghost-btn compact-btn sub-share-btn" title="Share subscription via QR" aria-label="Share ${escapeHtml(sub.title || 'subscription')} via QR">📱 Share</button>
+          <button type="button" class="ghost-btn compact-btn sub-share-btn" title="Share over Wi-Fi QR" aria-label="Share ${escapeHtml(sub.title || 'subscription')} via QR">📱 Share</button>
         </div>
       </div>
 
@@ -2947,7 +3173,7 @@ function renderSubscriptions() {
           ${sub.available_changelog ? `<div><strong>What’s new:</strong> <span dir="auto">${escapeHtml(sub.available_changelog)}</span></div>` : ''}
           ${sub.last_sync_summary ? `<div class="sub-details-note" title="Incremental sync reuses unchanged files automatically">${escapeHtml(sub.last_sync_summary)}</div>` : ''}
           <div class="sub-card-source" dir="ltr">${escapeHtml(sub.source)}</div>
-          <div class="sub-details-note">Updates arrive as new offline editions; the original site is never modified.</div>
+          <div class="sub-details-note">${isUploaded ? 'Hosted locally as an offline .oru book. Use Replace .zip / .oru to publish a new build, or Share to send it to your phone over Wi-Fi.' : 'Updates arrive as new offline editions; the original site is never modified.'}</div>
         </div>
       </details>
     `;
@@ -2955,6 +3181,10 @@ function renderSubscriptions() {
     wireAvatarFallbacks(card);
     card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id));
     card.querySelector('.sub-feed-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id, 'feed'));
+    card.querySelector('.sub-replace-btn')?.addEventListener('click', () => {
+      pendingReplaceSubId = sub.id;
+      document.getElementById('replaceStaticArchiveInput')?.click();
+    });
     card.querySelector('.sub-share-btn')?.addEventListener('click', () => {
       openShareQrModal({ kind: 'received', id: sub.id, title: sub.title });
     });
@@ -2994,15 +3224,17 @@ function renderSubscriptions() {
     });
     card.querySelector('.sub-del-btn')?.addEventListener('click', async () => {
       const ok = await showConfirmDialog(
-        'Unsubscribe?',
-        `Remove "${sub.title}" and delete its local offline copy? You can subscribe again anytime.`,
-        'Unsubscribe',
+        isUploaded ? 'Remove Hosted Static Site?' : 'Unsubscribe?',
+        isUploaded
+          ? `Remove "${sub.title}" and delete its local offline .oru copy?`
+          : `Remove "${sub.title}" and delete its local offline copy? You can subscribe again anytime.`,
+        isUploaded ? 'Remove' : 'Unsubscribe',
         true
       );
       if (!ok) return;
       await api(`/api/subscriptions/${encodeURIComponent(sub.id)}`, { method: 'DELETE' });
       await refreshSubscriptions({ silent: true });
-      showToast(`Unsubscribed from ${sub.title}`);
+      showToast(isUploaded ? `Removed ${sub.title}` : `Unsubscribed from ${sub.title}`);
     });
 
     list.appendChild(card);

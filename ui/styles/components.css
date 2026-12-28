@@ -2668,3 +2668,66 @@ dialog.palette-dlg { padding: 0; inline-size: min(38rem, 94vw); overflow: hidden
 .feed-save-btn.is-saved { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .storage-chip.saved-storage-chip { border-color: var(--border-strong); color: var(--fg-soft); }
 .starred-note-card { background: var(--surface-2); }
+
+/* STATIC SITE UPLOAD DROPZONE & PILLS */
+.static-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.45rem;
+  padding: 1.4rem 1rem;
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.static-dropzone:hover,
+.static-dropzone:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.static-dropzone.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.static-dropzone-icon {
+  font-size: 2rem;
+  line-height: 1;
+}
+.static-file-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.5rem 0.72rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.static-site-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 650;
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  white-space: nowrap;
+}
+[data-theme='light'] .static-site-pill {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(4, 120, 87, 0.28);
+}

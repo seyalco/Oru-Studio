@@ -242,10 +242,31 @@ pub fn audit_and_prepare_site(
             }
         } else if rel_posix.ends_with(".css") {
             let css = std::fs::read_to_string(&abs_path)?;
-            for caps in css_url_re.captures_iter(&css) {
-                if let Some(origin) = extract_external_origin(&caps[1]) {
+            let depth = rel_posix.matches('/').count();
+            let prefix_to_root = if depth == 0 {
+                "./".to_string()
+            } else {
+                "../".repeat(depth)
+            };
+            let mut css_changed = false;
+            let rewritten_css = css_url_re.replace_all(&css, |caps: &regex::Captures| {
+                let raw_val = &caps[1];
+                if let Some(origin) = extract_external_origin(raw_val) {
                     detected_external_origins.insert(origin);
+                    return caps[0].to_string();
                 }
+                if raw_val.starts_with('/') && !raw_val.starts_with("//") {
+                    let stripped = raw_val.trim_start_matches('/');
+                    let (target_rel, suffix) = split_path_suffix(stripped);
+                    if let Some(resolved_file) = normalize_target_in_site(target_rel, &site_files) {
+                        css_changed = true;
+                        return format!(r#"url("{prefix_to_root}{resolved_file}{suffix}")"#);
+                    }
+                }
+                caps[0].to_string()
+            });
+            if css_changed {
+                std::fs::write(&abs_path, rewritten_css.as_ref())?;
             }
         }
     }
