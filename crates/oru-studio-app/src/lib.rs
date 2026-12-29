@@ -40,10 +40,12 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subscriptions::{
-    add_subscription, check_all_subscriptions, check_subscription, get_subscription,
-    list_subscriptions, mark_subscription_read, preview_subscription, receive_subscription,
-    received_oru_path, remove_subscription, run_auto_updates, update_subscription_settings,
-    update_subscription_storage, upload_static_site_archive, AddSubscriptionRequest,
+    add_subscription, check_all_subscriptions, check_subscription, create_static_site_folder,
+    delete_static_site_file, export_static_site_zip, get_subscription, list_static_site_files,
+    list_subscriptions, mark_subscription_read, preview_subscription, put_static_site_file,
+    read_static_site_file, receive_subscription, received_oru_path, remove_subscription,
+    run_auto_updates, update_subscription_settings, update_subscription_storage,
+    upload_static_site_archive, AddSubscriptionRequest, CreateStaticSiteFolderRequest,
     MarkReadRequest, PreviewSubscriptionRequest, UpdateSubscriptionSettingsRequest,
     UpdateSubscriptionStorageRequest,
 };
@@ -260,6 +262,10 @@ fn build_app_router(state: StudioState) -> Router {
             "/api/media/{slug}/{filename}/open-external",
             post(api_open_media_external),
         )
+        .route(
+            "/api/media/{slug}/{filename}/reveal",
+            post(api_reveal_media),
+        )
         .route("/media/{slug}/{filename}", get(serve_raw_media))
         .route("/api/books/{slug}/publish", post(api_publish_book))
         .route("/api/books/{slug}/release-info", get(api_book_release_info))
@@ -310,6 +316,23 @@ fn build_app_router(state: StudioState) -> Router {
         .route(
             "/api/subscriptions/{id}/download-oru",
             get(api_download_subscription_oru),
+        )
+        // Folder-based Static Site Builder (no ZIP / no PC / no Astro required)
+        .route("/api/static-sites", post(api_create_static_site_folder))
+        .route(
+            "/api/static-sites/{id}/files",
+            get(api_list_static_site_files),
+        )
+        .route(
+            "/api/static-sites/{id}/file",
+            get(api_read_static_site_file)
+                .put(api_put_static_site_file)
+                .delete(api_delete_static_site_file)
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/static-sites/{id}/download-zip",
+            get(api_download_static_site_zip),
         )
         .route(
             "/api/settings/network",
@@ -1363,7 +1386,47 @@ async fn api_open_media_external(
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "media not found" }))).into_response();
     }
     open_browser(&path.to_string_lossy());
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    (StatusCode::OK, Json(json!({ "ok": true, "path": path.to_string_lossy() }))).into_response()
+}
+
+/// Reveals a local media file in the OS file manager (for easy drag/import into TTS, audio, or
+/// video apps) and returns its absolute local path on disk.
+async fn api_reveal_media(
+    State(st): State<StudioState>,
+    AxumPath((slug, filename)): AxumPath<(String, String)>,
+) -> Response {
+    let Ok(slug) = sanitize_slug(&slug) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid slug" }))).into_response();
+    };
+    let Ok(file) = sanitize_media_filename(&filename) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid filename" }))).into_response();
+    };
+    let path = st.workspace_dir.join(&slug).join("public/media").join(&file);
+    if !path.is_file() {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "media not found" }))).into_response();
+    }
+    let abs = path.canonicalize().unwrap_or(path);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(&abs).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", abs.display()))
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        if let Some(parent) = abs.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "path": abs.to_string_lossy() })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -3357,6 +3420,174 @@ async fn api_download_subscription_oru(
         HeaderValue::from_static("nosniff"),
     );
     (StatusCode::OK, h, bytes).into_response()
+}
+
+// ── FOLDER-BASED STATIC SITE BUILDER HANDLERS ───────────────────────────────
+
+#[derive(Deserialize)]
+struct StaticSiteFileQuery {
+    path: String,
+}
+
+async fn api_create_static_site_folder(
+    State(st): State<StudioState>,
+    Json(req): Json<CreateStaticSiteFolderRequest>,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let res = tokio::task::spawn_blocking(move || create_static_site_folder(&ws, &req)).await;
+    match res {
+        Ok(Ok(sub)) => {
+            st.archive_cache
+                .write()
+                .await
+                .remove(&format!("received:{}", sub.id));
+            (StatusCode::CREATED, Json(sub)).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("create site failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_list_static_site_files(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let res = tokio::task::spawn_blocking(move || list_static_site_files(&ws, &id)).await;
+    match res {
+        Ok(Ok(files)) => (StatusCode::OK, Json(json!({ "files": files }))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("list files failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_read_static_site_file(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<StaticSiteFileQuery>,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let rel = q.path.clone();
+    let res = tokio::task::spawn_blocking(move || read_static_site_file(&ws, &id, &rel)).await;
+    match res {
+        Ok(Ok(content)) => (StatusCode::OK, Json(json!({ "path": q.path, "content": content }))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("read file failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_put_static_site_file(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<StaticSiteFileQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let id_clone = id.clone();
+    let rel = q.path.clone();
+    let res = tokio::task::spawn_blocking(move || put_static_site_file(&ws, &id_clone, &rel, &body)).await;
+    match res {
+        Ok(Ok(sub)) => {
+            st.archive_cache
+                .write()
+                .await
+                .remove(&format!("received:{id}"));
+            (StatusCode::OK, Json(sub)).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("save file failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_static_site_file(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<StaticSiteFileQuery>,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let id_clone = id.clone();
+    let rel = q.path.clone();
+    let res = tokio::task::spawn_blocking(move || delete_static_site_file(&ws, &id_clone, &rel)).await;
+    match res {
+        Ok(Ok(sub)) => {
+            st.archive_cache
+                .write()
+                .await
+                .remove(&format!("received:{id}"));
+            (StatusCode::OK, Json(sub)).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("delete file failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_download_static_site_zip(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let ws = st.workspace_dir.clone();
+    let id_clone = id.clone();
+    let res = tokio::task::spawn_blocking(move || export_static_site_zip(&ws, &id_clone)).await;
+    match res {
+        Ok(Ok(bytes)) => {
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+            if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{id}.zip\"")) {
+                h.insert(header::CONTENT_DISPOSITION, cd);
+            }
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("export zip failed: {e}") })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_add_subscription(
@@ -6953,6 +7184,119 @@ Rendered identically in Studio and compiled .oru!
             .unwrap();
         assert_eq!(parsed["format"], "oru_catalog");
         assert_eq!(parsed["entries"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn folder_static_site_builder_and_media_reveal_e2e() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        let state = StudioState::new(ws.to_path_buf(), 0);
+        let app = build_app_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. Create a folder-based static site (zero ZIP / zero Astro / Android friendly!).
+        let created: serde_json::Value = client
+            .post(format!("{base}/api/static-sites"))
+            .json(&json!({
+                "title": "سایت موبایلی من",
+                "author": "Seyal",
+                "language": "fa"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let site_id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["source_kind"], "site_folder");
+        assert_eq!(created["dir"], "rtl");
+
+        // 2. Upload/paste individual AI-generated files (`style.css` + updated `index.html`) — auto-packs `.oru`!
+        let put_css = client
+            .put(format!("{base}/api/static-sites/{site_id}/file?path=css/style.css"))
+            .body("body { background: #101522; }")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_css.status(), StatusCode::OK);
+
+        let put_html = client
+            .put(format!("{base}/api/static-sites/{site_id}/file?path=index.html"))
+            .body(r#"<!doctype html><html lang="fa" dir="rtl"><head><title>سایت جدید</title><link rel="stylesheet" href="/css/style.css"></head><body><h1>ساخته‌شده روی اندروید</h1></body></html>"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_html.status(), StatusCode::OK);
+
+        // 3. List files, read text file back, verify rendered `.oru` viewer + `.zip` export!
+        let files: serde_json::Value = client
+            .get(format!("{base}/api/static-sites/{site_id}/files"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let paths: Vec<&str> = files["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"index.html"));
+        assert!(paths.contains(&"css/style.css"));
+
+        let read_back: serde_json::Value = client
+            .get(format!("{base}/api/static-sites/{site_id}/file?path=css/style.css"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(read_back["content"].as_str().unwrap().contains("#101522"));
+
+        let viewer_html = client
+            .get(format!("{base}/received-viewer/{site_id}/site/index.html"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(viewer_html.contains("ساخته‌شده روی اندروید"));
+        assert!(viewer_html.contains(r#"href="./css/style.css""#));
+
+        let zip_dl = client
+            .get(format!("{base}/api/static-sites/{site_id}/download-zip"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert!(zip_dl.starts_with(b"PK\x03\x04"));
+
+        // 4. Deleting a file repacks cleanly; path traversal is rejected!
+        let bad = client
+            .put(format!("{base}/api/static-sites/{site_id}/file?path=../escape.html"))
+            .body("bad")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        let del = client
+            .delete(format!("{base}/api/static-sites/{site_id}/file?path=css/style.css"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::OK);
     }
 
 }

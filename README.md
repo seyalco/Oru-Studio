@@ -3,6 +3,7 @@
 # Oru Studio
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE)
+[![Website & Guides](https://img.shields.io/badge/Website-Docs_%26_Story-10b981?style=flat-square)](https://seyalco.github.io/Oru-Studio-Site/)
 [![Engine: Oru-Maker-Core](https://img.shields.io/badge/Engine-Oru--Maker--Core-0ea5e9?style=flat-square)](https://github.com/seyalco/Oru-Maker-Core)
 [![Reader: Oru-Viewer](https://img.shields.io/badge/Reader-Oru--Viewer-6366f1?style=flat-square)](https://github.com/seyalco/Oru-Viewer)
 

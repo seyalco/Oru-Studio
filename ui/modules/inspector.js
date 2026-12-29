@@ -1,6 +1,13 @@
 // Right-side Topic Inspector Drawer (Telegram Contact/Channel Info + Obsidian Backlinks).
 
-import { api, escapeHtml, formatRelativeTime, openLightbox } from './api.js';
+import {
+  api,
+  buildMediaContextActions,
+  escapeHtml,
+  formatRelativeTime,
+  openLightbox,
+  shareMediaFile,
+} from './api.js';
 import { getActiveEntry, state } from './state.js';
 
 let callbacks = {};
@@ -234,14 +241,22 @@ export async function renderInspector() {
         card.className = 'insp-item';
         card.style.cursor = 'default';
         card.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>🎙️ ${escapeHtml(v.name)}</strong>
-            <button type="button" class="tiny-btn">Jump</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;">
+            <strong style="min-width:0;overflow:hidden;text-overflow:ellipsis;">🎙️ ${escapeHtml(v.name)}</strong>
+            <div class="row-gap" style="gap:0.25rem;">
+              <button type="button" class="tiny-btn insp-share-btn" title="Share to TTS / External App">📤</button>
+              <button type="button" class="tiny-btn insp-jump-btn">Jump</button>
+            </div>
           </div>
           ${v.msg.body ? `<span class="sub">${escapeHtml(v.msg.body.slice(0, 95))}</span>` : ''}
           <audio controls preload="none" src="${src}" style="width:100%;height:32px;margin-top:0.25rem;"></audio>
         `;
-        card.querySelector('button').addEventListener('click', () => callbacks.scrollToMessage(v.msg.id));
+        card.querySelector('.insp-jump-btn').addEventListener('click', () => callbacks.scrollToMessage(v.msg.id));
+        card.querySelector('.insp-share-btn').addEventListener('click', () => void shareMediaFile(bookSlug, filename, v.name));
+        card.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          callbacks.showContextMenu?.(ev.clientX, ev.clientY, buildMediaContextActions(bookSlug, filename, v.name));
+        });
         const audio = card.querySelector('audio');
         audio.addEventListener('ended', () => {
           const nextAudio = body.querySelectorAll('audio')[idx + 1];
@@ -284,6 +299,10 @@ export async function renderInspector() {
         const thumbSrc = /\.svg$/i.test(filename) ? src : `${src}?thumb=1&w=320`;
         tile.innerHTML = `<img src="${thumbSrc}" alt="${escapeHtml(im.name)}" loading="lazy" decoding="async" />`;
         tile.addEventListener('click', () => openLightbox(src));
+        tile.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          callbacks.showContextMenu?.(ev.clientX, ev.clientY, buildMediaContextActions(bookSlug, filename, im.name));
+        });
         grid.appendChild(tile);
       }
       body.appendChild(grid);
@@ -294,6 +313,10 @@ export async function renderInspector() {
       const card = document.createElement('div');
       card.className = 'insp-item';
       card.innerHTML = `<strong>🎬 ${escapeHtml(v.name)}</strong><video controls preload="none" playsinline src="${src}" style="width:100%;border-radius:0.45rem;margin-top:0.3rem;"></video>`;
+      card.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        callbacks.showContextMenu?.(ev.clientX, ev.clientY, buildMediaContextActions(bookSlug, filename, v.name));
+      });
       body.appendChild(card);
     }
     return;

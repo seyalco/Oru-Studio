@@ -421,6 +421,30 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean shareMediaFile(String bookSlug, String filename, String mime) {
+            if (bookSlug == null || filename == null || bookSlug.trim().isEmpty() || filename.trim().isEmpty()) {
+                return false;
+            }
+            final String cleanSlug = bookSlug.trim();
+            final String cleanFile = filename.trim();
+            final String safeMime = (mime != null && !mime.trim().isEmpty()) ? mime.trim() : "*/*";
+            runOnUiThread(() -> {
+                try {
+                    Uri uri = MediaShareProvider.buildUri(cleanSlug, cleanFile);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType(safeMime);
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.putExtra(Intent.EXTRA_TITLE, cleanFile);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(send, "Share " + cleanFile));
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to share media file", e);
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
         public void closeApp() {
             runOnUiThread(() -> {
                 if (nativeLoaded) {

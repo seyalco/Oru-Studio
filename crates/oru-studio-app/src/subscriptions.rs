@@ -25,11 +25,11 @@ use crate::astro_site::{
 };
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
-    normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path, Author,
-    FeedInteractions, FeedRecommendation, OmittedAsset, OruArchive, OruFeed, SyncManifest,
-    SyncPolicy,
+    mime_for_path, normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path,
+    Author, FeedInteractions, FeedRecommendation, LocaleEntry, OmittedAsset, OruArchive, OruFeed,
+    SyncManifest, SyncPolicy,
 };
-use oru_maker_core::{import_archive_to_oru, ManifestOverride};
+use oru_maker_core::{import_archive_to_oru, pack_dist_directory, ManifestOverride, PackOptions};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ pub struct ReceivedSubscription {
     pub id: String,
     /// Original normalized source (HTTP/HTTPS URL or local filesystem path).
     pub source: String,
-    /// `"network"` | `"lan"` | `"local"` | `"upload"`
+    /// `"network"` | `"lan"` | `"local"` | `"upload"` | `"site_folder"`
     pub source_kind: String,
     pub title: String,
     #[serde(default)]
@@ -565,6 +565,10 @@ pub fn remove_subscription(workspace_dir: &Path, id: &str) -> Result<()> {
     if let Ok(oru_path) = received_oru_path(workspace_dir, &clean) {
         let _ = std::fs::remove_file(oru_path);
     }
+    let folder = static_site_folder_dir(workspace_dir, &clean);
+    if folder.is_dir() {
+        let _ = std::fs::remove_dir_all(folder);
+    }
     Ok(())
 }
 
@@ -881,7 +885,7 @@ pub async fn add_subscription(
 pub async fn check_subscription(workspace_dir: &Path, id: &str) -> Result<ReceivedSubscription> {
     let clean = sanitize_sub_id(id)?;
     let existing = get_subscription(workspace_dir, &clean)?;
-    if existing.source_kind == "upload" {
+    if existing.source_kind == "upload" || existing.source_kind == "site_folder" {
         return Ok(existing);
     }
     let source = existing.source;
@@ -1035,9 +1039,9 @@ pub async fn refresh_subscription_feed(
 pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<ReceiveReport> {
     let clean = sanitize_sub_id(id)?;
     let existing_sub = get_subscription(workspace_dir, &clean)?;
-    if existing_sub.source_kind == "upload" {
+    if existing_sub.source_kind == "upload" || existing_sub.source_kind == "site_folder" {
         return Err(StudioError::Publish(
-            "Uploaded static sites have no remote link — use Replace .zip / .oru to upload a new version."
+            "Local static sites have no remote link — edit files or use Replace .zip / .oru to update."
                 .into(),
         ));
     }
@@ -1389,7 +1393,7 @@ pub async fn receive_subscription(workspace_dir: &Path, id: &str) -> Result<Rece
 pub async fn run_auto_updates(workspace_dir: &Path) -> Vec<String> {
     let opted_in: Vec<String> = list_subscriptions(workspace_dir)
         .into_iter()
-        .filter(|s| s.auto_update && s.source_kind != "upload")
+        .filter(|s| s.auto_update && s.source_kind != "upload" && s.source_kind != "site_folder")
         .map(|s| s.id)
         .collect();
 
@@ -1663,6 +1667,488 @@ pub fn upload_static_site_archive(
 
     save_registry(workspace_dir, &reg)?;
     Ok(snap)
+}
+
+// ── FOLDER-BASED STATIC SITE BUILDER (NO ZIP / NO PC / NO ASTRO REQUIRED) ───
+
+const STATIC_SITES_SUBDIR: &str = "static-sites";
+
+pub fn static_site_folder_dir(workspace_dir: &Path, id: &str) -> PathBuf {
+    received_root(workspace_dir)
+        .join(STATIC_SITES_SUBDIR)
+        .join(id)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StaticSiteFileEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub mime: String,
+    pub is_text: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct CreateStaticSiteFolderRequest {
+    pub title: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub starter_html: Option<String>,
+}
+
+fn sanitize_site_rel_path(raw: &str) -> Result<String> {
+    let cleaned = raw
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
+    validate_archive_path(&cleaned)?;
+    if cleaned.eq_ignore_ascii_case("oru.manifest.json")
+        || cleaned.starts_with(".oru-")
+        || cleaned.len() > 240
+    {
+        return Err(StudioError::InvalidName(format!(
+            "reserved or invalid site file path '{raw}'"
+        )));
+    }
+    Ok(cleaned)
+}
+
+fn is_editable_text_path(rel_path: &str) -> bool {
+    let low = rel_path.to_ascii_lowercase();
+    [
+        ".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg", ".txt", ".md", ".xml", ".csv",
+        ".webmanifest",
+    ]
+    .iter()
+    .any(|ext| low.ends_with(ext))
+}
+
+fn default_starter_index_html(title: &str, description: &str, lang: &str, dir: &str) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let t = esc(title);
+    let d = esc(if description.trim().is_empty() {
+        "Built directly inside Oru Studio — edit index.html or drop in AI-generated files anytime."
+    } else {
+        description.trim()
+    });
+    format!(
+        r#"<!doctype html>
+<html lang="{lang}" dir="{dir}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{t}</title>
+  <meta name="description" content="{d}" />
+  <style>
+    :root {{ color-scheme: dark light; }}
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, 'Vazirmatn', sans-serif;
+      background: #0b0f19;
+      color: #edf2f7;
+      display: grid;
+      place-items: center;
+      padding: 2rem;
+    }}
+    main {{
+      max-width: 42rem;
+      background: #131a2a;
+      border: 1px solid #26314a;
+      border-radius: 1rem;
+      padding: 2rem;
+      line-height: 1.8;
+    }}
+    h1 {{ margin-top: 0; color: #818cf8; }}
+    code {{ background: #1e293b; padding: 0.15rem 0.4rem; border-radius: 0.35rem; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{t}</h1>
+    <p>{d}</p>
+    <p>Upload or paste your own <code>index.html</code>, CSS, JS, and images right inside Oru Studio — on Android or Desktop — and Oru Studio automatically packs this folder into a standalone offline <code>.oru</code> book.</p>
+  </main>
+</body>
+</html>
+"#
+    )
+}
+
+/// Creates a new editable folder-based static site (no ZIP, no Astro, no PC needed!) and packs
+/// its initial `.oru` book immediately.
+pub fn create_static_site_folder(
+    workspace_dir: &Path,
+    req: &CreateStaticSiteFolderRequest,
+) -> Result<ReceivedSubscription> {
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(StudioError::InvalidName(
+            "Site title cannot be empty".into(),
+        ));
+    }
+    let author = req.author.as_deref().unwrap_or("").trim().to_string();
+    let description = req.description.as_deref().unwrap_or("").trim().to_string();
+    let lang = req
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("en")
+        .to_ascii_lowercase();
+    let dir = if is_rtl_language(&lang) { "rtl" } else { "ltr" }.to_string();
+
+    let mut reg = load_registry(workspace_dir);
+    let seed = format!("folder:{title}:{}", now_rfc3339());
+    let mut id = format!("site-{}", &sha256_hex(seed.as_bytes())[..12]);
+    let mut counter = 1u32;
+    while reg.subscriptions.iter().any(|s| s.id == id) {
+        id = format!(
+            "site-{}",
+            &sha256_hex(format!("{seed}:{counter}").as_bytes())[..12]
+        );
+        counter += 1;
+    }
+
+    let folder = static_site_folder_dir(workspace_dir, &id);
+    std::fs::create_dir_all(&folder)?;
+    let html = req
+        .starter_html
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| default_starter_index_html(title, &description, &lang, &dir));
+    std::fs::write(folder.join("index.html"), html.as_bytes())?;
+
+    let now = now_rfc3339();
+    let sub = ReceivedSubscription {
+        id: id.clone(),
+        source: format!("site-folder://{id}"),
+        source_kind: "site_folder".to_string(),
+        title: title.to_string(),
+        author,
+        description,
+        book_id: id.clone(),
+        installed_edition: None,
+        installed_sha256: None,
+        installed_size_bytes: 0,
+        installed_at: None,
+        available_edition: None,
+        available_sha256: None,
+        available_changelog: None,
+        available_size_bytes: None,
+        available_published_at: Some(now.clone()),
+        has_update: false,
+        auto_update: false,
+        last_checked_at: Some(now.clone()),
+        last_sync_strategy: Some("site_folder_pack".to_string()),
+        last_sync_summary: None,
+        last_error: None,
+        oru_filename: format!("{id}.oru"),
+        added_at: now,
+        site_kind: "static_zip".to_string(),
+        site_url: None,
+        rss_feed_url: None,
+        language: Some(lang),
+        dir: Some(dir),
+        favicon_url: None,
+        sync_policy: None,
+        max_cache_bytes: None,
+        pinned_offline: true,
+        unread_count: 0,
+        last_read_item_id: None,
+        last_read_at: None,
+        interactions: None,
+        sync_manifest_url: None,
+        sync_objects_base: None,
+        tags: Vec::new(),
+        recommends: Vec::new(),
+    };
+    reg.subscriptions.push(sub);
+    save_registry(workspace_dir, &reg)?;
+
+    repack_static_site_folder(workspace_dir, &id)
+}
+
+/// Packs `<workspace>/.oru-received/static-sites/<id>/` via `oru-maker-core` into an offline `.oru`.
+pub fn repack_static_site_folder(
+    workspace_dir: &Path,
+    id: &str,
+) -> Result<ReceivedSubscription> {
+    let clean = sanitize_sub_id(id)?;
+    let folder = static_site_folder_dir(workspace_dir, &clean);
+    if !folder.is_dir() {
+        return Err(StudioError::BookNotFound(format!(
+            "static site folder '{clean}'"
+        )));
+    }
+    let mut reg = load_registry(workspace_dir);
+    let idx = reg
+        .subscriptions
+        .iter()
+        .position(|s| s.id == clean)
+        .ok_or_else(|| StudioError::BookNotFound(format!("subscription '{clean}'")))?;
+
+    let existing = reg.subscriptions[idx].clone();
+    let lang = existing
+        .language
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "en".to_string());
+    let dir = existing
+        .dir
+        .clone()
+        .filter(|s| s == "rtl" || s == "ltr")
+        .unwrap_or_else(|| if is_rtl_language(&lang) { "rtl" } else { "ltr" }.to_string());
+
+    let files = list_static_site_files(workspace_dir, &clean)?;
+    let entry_rel = if files.iter().any(|f| f.path == "index.html") {
+        "index.html".to_string()
+    } else if let Some(first_html) = files
+        .iter()
+        .find(|f| f.path.to_ascii_lowercase().ends_with(".html"))
+    {
+        first_html.path.clone()
+    } else {
+        let starter =
+            default_starter_index_html(&existing.title, &existing.description, &lang, &dir);
+        std::fs::write(folder.join("index.html"), starter.as_bytes())?;
+        "index.html".to_string()
+    };
+
+    let dest_path = received_oru_path(workspace_dir, &clean)?;
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let stage_root = received_root(workspace_dir).join(format!(".pack-stage-{clean}"));
+    if stage_root.exists() {
+        let _ = std::fs::remove_dir_all(&stage_root);
+    }
+    std::fs::create_dir_all(&stage_root)?;
+
+    let mut locales = std::collections::BTreeMap::new();
+    locales.insert(
+        lang.clone(),
+        LocaleEntry {
+            label: lang.to_uppercase(),
+            dir: dir.clone(),
+            entry: format!("site/{entry_rel}"),
+        },
+    );
+    let next_edition = match existing.installed_edition.as_deref() {
+        Some(prev) => {
+            let parts: Vec<&str> = prev.split('.').collect();
+            if parts.len() == 3 {
+                if let Ok(p) = parts[2].parse::<u32>() {
+                    format!("{}.{}.{}", parts[0], parts[1], p + 1)
+                } else {
+                    "0.1.1".to_string()
+                }
+            } else {
+                "0.1.1".to_string()
+            }
+        }
+        None => "0.1.0".to_string(),
+    };
+    let manifest_override = ManifestOverride {
+        id: Some(format!("site.{clean}")),
+        title: Some(existing.title.clone()),
+        description: (!existing.description.trim().is_empty())
+            .then(|| existing.description.clone()),
+        authors: (!existing.author.trim().is_empty()).then(|| {
+            vec![Author {
+                name: existing.author.clone(),
+                url: None,
+            }]
+        }),
+        edition: Some(next_edition.clone()),
+        default_locale: Some(lang.clone()),
+        entry: Some(format!("site/{entry_rel}")),
+        locales: Some(locales),
+        ..Default::default()
+    };
+    std::fs::write(
+        stage_root.join("oru.manifest.json"),
+        serde_json::to_vec_pretty(&manifest_override)?,
+    )?;
+
+    let part_oru = dest_path.with_extension("oru.part");
+    let pack_res = pack_dist_directory(
+        &stage_root,
+        &folder,
+        &PackOptions {
+            project_dir: stage_root.clone(),
+            output_oru: part_oru.clone(),
+            skip_build: true,
+            single_html_out: None,
+            allow_origins: Vec::new(),
+            deterministic_timestamp: None,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&stage_root);
+    let pack = match pack_res {
+        Ok(p) => p,
+        Err(err) => {
+            let _ = std::fs::remove_file(&part_oru);
+            return Err(err.into());
+        }
+    };
+    std::fs::rename(&part_oru, &dest_path)?;
+
+    let installed_size_bytes = std::fs::metadata(&dest_path)?.len();
+    let installed_sha = sha256_file(&dest_path)?;
+    let now = now_rfc3339();
+    let sub = &mut reg.subscriptions[idx];
+    sub.book_id = pack.audit.manifest.id;
+    sub.installed_edition = Some(pack.audit.manifest.edition.clone());
+    sub.installed_sha256 = Some(installed_sha.clone());
+    sub.installed_size_bytes = installed_size_bytes;
+    sub.installed_at = Some(now.clone());
+    sub.available_edition = Some(pack.audit.manifest.edition);
+    sub.available_sha256 = Some(installed_sha);
+    sub.available_size_bytes = Some(installed_size_bytes);
+    sub.available_published_at = Some(now.clone());
+    sub.has_update = false;
+    sub.last_checked_at = Some(now);
+    sub.last_sync_strategy = Some("site_folder_pack".to_string());
+    sub.last_sync_summary = Some(format!(
+        "Packed folder site ({} file{} · {})",
+        pack.audit.file_count,
+        if pack.audit.file_count == 1 { "" } else { "s" },
+        human_bytes(installed_size_bytes)
+    ));
+    sub.last_error = None;
+    let snap = sub.clone();
+    save_registry(workspace_dir, &reg)?;
+    Ok(snap)
+}
+
+pub fn list_static_site_files(
+    workspace_dir: &Path,
+    id: &str,
+) -> Result<Vec<StaticSiteFileEntry>> {
+    let clean = sanitize_sub_id(id)?;
+    let folder = static_site_folder_dir(workspace_dir, &clean);
+    if !folder.is_dir() {
+        return Err(StudioError::BookNotFound(format!(
+            "static site folder '{clean}'"
+        )));
+    }
+    let mut out = Vec::new();
+    fn walk(root: &Path, cur: &Path, out: &mut Vec<StaticSiteFileEntry>) -> Result<()> {
+        for entry in std::fs::read_dir(cur)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out)?;
+            } else if path.is_file() {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let rel_posix = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let size_bytes = entry.metadata()?.len();
+                    out.push(StaticSiteFileEntry {
+                        mime: mime_for_path(&rel_posix).to_string(),
+                        is_text: is_editable_text_path(&rel_posix),
+                        path: rel_posix,
+                        size_bytes,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+    walk(&folder, &folder, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+pub fn read_static_site_file(workspace_dir: &Path, id: &str, rel_path: &str) -> Result<String> {
+    let clean_id = sanitize_sub_id(id)?;
+    let rel = sanitize_site_rel_path(rel_path)?;
+    let full = static_site_folder_dir(workspace_dir, &clean_id).join(&rel);
+    if !full.is_file() {
+        return Err(StudioError::EntryNotFound(format!("file '{rel}'")));
+    }
+    let bytes = std::fs::read(&full)?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err(StudioError::Publish(
+            "File is larger than 2 MB and cannot be edited inline as text.".into(),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| StudioError::Publish("Binary file cannot be opened in the text editor.".into()))
+}
+
+pub fn put_static_site_file(
+    workspace_dir: &Path,
+    id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<ReceivedSubscription> {
+    let clean_id = sanitize_sub_id(id)?;
+    let rel = sanitize_site_rel_path(rel_path)?;
+    let folder = static_site_folder_dir(workspace_dir, &clean_id);
+    if !folder.is_dir() {
+        return Err(StudioError::BookNotFound(format!(
+            "static site folder '{clean_id}'"
+        )));
+    }
+    let target = folder.join(&rel);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&target, bytes)?;
+    repack_static_site_folder(workspace_dir, &clean_id)
+}
+
+pub fn delete_static_site_file(
+    workspace_dir: &Path,
+    id: &str,
+    rel_path: &str,
+) -> Result<ReceivedSubscription> {
+    let clean_id = sanitize_sub_id(id)?;
+    let rel = sanitize_site_rel_path(rel_path)?;
+    let folder = static_site_folder_dir(workspace_dir, &clean_id);
+    let target = folder.join(&rel);
+    if target.is_file() {
+        std::fs::remove_file(&target)?;
+    }
+    repack_static_site_folder(workspace_dir, &clean_id)
+}
+
+pub fn export_static_site_zip(workspace_dir: &Path, id: &str) -> Result<Vec<u8>> {
+    let clean_id = sanitize_sub_id(id)?;
+    let folder = static_site_folder_dir(workspace_dir, &clean_id);
+    let files = list_static_site_files(workspace_dir, &clean_id)?;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for f in files {
+            let data = std::fs::read(folder.join(&f.path))?;
+            zw.start_file(&f.path, opts)
+                .map_err(|e| StudioError::Publish(format!("ZIP write error: {e}")))?;
+            zw.write_all(&data)?;
+        }
+        zw.finish()
+            .map_err(|e| StudioError::Publish(format!("ZIP finish error: {e}")))?;
+    }
+    Ok(cursor.into_inner())
 }
 
 struct TransferStats {

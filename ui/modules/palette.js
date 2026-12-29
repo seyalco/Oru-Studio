@@ -287,7 +287,7 @@ export function openVaultModal() {
         btn.type = 'button';
         btn.className = 'insp-item';
         if (isActiveSub) btn.style.borderColor = 'var(--accent)';
-        const isUploaded = s.source_kind === 'upload';
+        const isUploaded = s.source_kind === 'upload' || s.source_kind === 'site_folder';
         const isStaticZip = s.site_kind === 'static_zip';
         const statusChip = s.last_error
           ? '<span class="status-chip status-error"><i class="status-dot"></i>Needs attention</span>'

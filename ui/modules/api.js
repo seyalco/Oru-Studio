@@ -292,3 +292,153 @@ export function hydrateRichContent(root, { onWikiClick, onChecklistToggle } = {}
     });
   });
 }
+
+export function guessMediaMime(filename) {
+  const low = String(filename || '').toLowerCase();
+  if (low.endsWith('.opus') || low.endsWith('.ogg') || low.endsWith('.oga')) return 'audio/ogg';
+  if (low.endsWith('.mp3')) return 'audio/mpeg';
+  if (low.endsWith('.m4a')) return 'audio/mp4';
+  if (low.endsWith('.wav')) return 'audio/wav';
+  if (low.endsWith('.flac')) return 'audio/flac';
+  if (low.endsWith('.aac')) return 'audio/aac';
+  if (low.endsWith('.webm')) return 'audio/webm';
+  if (low.endsWith('.mp4') || low.endsWith('.m4v')) return 'video/mp4';
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.gif')) return 'image/gif';
+  if (low.endsWith('.svg')) return 'image/svg+xml';
+  if (low.endsWith('.pdf')) return 'application/pdf';
+  return 'application/octet-stream';
+}
+
+/**
+ * Shares a local book media file to an external app (TTS/STT/Whisper, Telegram, Notes, Drive, etc.):
+ * 1. Native Android Share Sheet via `window.OruAndroid.shareMediaFile` (`Intent.ACTION_SEND`)
+ * 2. Standard Web Share API (`navigator.share({ files })`) when supported
+ * 3. Desktop fallback: reveals file in OS File Manager & copies its local path for instant import.
+ */
+export async function shareMediaFile(bookSlug, filename, label = '') {
+  const cleanName = label || filename;
+  const mime = guessMediaMime(filename);
+  const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
+
+  // 1. Native Android Intent.ACTION_SEND via MediaShareProvider
+  if (window.OruAndroid?.shareMediaFile) {
+    try {
+      const ok = window.OruAndroid.shareMediaFile(bookSlug, filename, mime);
+      if (ok) return;
+    } catch {}
+  }
+
+  // 2. Standard Web Share API with File object (modern browsers & mobile WebViews)
+  if (navigator.share && navigator.canShare) {
+    try {
+      const resp = await fetch(src);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        const file = new File([blob], cleanName, { type: blob.type || mime });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: cleanName });
+          return;
+        }
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+
+  // 3. Desktop fallback: reveal file in OS file manager & copy local path for instant drag/paste
+  try {
+    const res = await api(
+      `/api/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}/reveal`,
+      { method: 'POST' }
+    );
+    if (res?.path) {
+      try { await navigator.clipboard?.writeText(res.path); } catch {}
+      showToast(`📁 Opened folder & copied path — drag or paste into your TTS / target app`);
+      return;
+    }
+  } catch {}
+
+  // 4. Final fallback: trigger direct browser download
+  const a = document.createElement('a');
+  a.href = src;
+  a.download = cleanName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast(`⬇ Downloaded ${cleanName}`);
+}
+
+export function buildMediaContextActions(bookSlug, filename, label = '') {
+  const cleanName = label || filename;
+  const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
+  const isAndroid = Boolean(window.OruAndroid?.isAndroid?.());
+  const actions = [
+    {
+      label: '📤 Share to App (TTS / External)…',
+      onClick: () => shareMediaFile(bookSlug, filename, cleanName),
+    },
+  ];
+  if (!isAndroid) {
+    actions.push(
+      {
+        label: '📂 Open with Default App',
+        onClick: async () => {
+          try {
+            await api(
+              `/api/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}/open-external`,
+              { method: 'POST' }
+            );
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      },
+      {
+        label: '📁 Show in File Manager',
+        onClick: async () => {
+          try {
+            const res = await api(
+              `/api/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}/reveal`,
+              { method: 'POST' }
+            );
+            if (res?.path) showToast(`📁 Revealed: ${res.path}`);
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      },
+      {
+        label: '📋 Copy Local File Path',
+        onClick: async () => {
+          try {
+            const res = await api(
+              `/api/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}/reveal`,
+              { method: 'POST' }
+            );
+            if (res?.path) {
+              await navigator.clipboard?.writeText(res.path);
+              showToast('📋 Copied local file path');
+            }
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      }
+    );
+  }
+  actions.push({
+    label: '⬇ Download File',
+    onClick: () => {
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = cleanName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    },
+  });
+  return actions;
+}

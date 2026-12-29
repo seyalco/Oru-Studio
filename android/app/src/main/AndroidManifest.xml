@@ -37,5 +37,11 @@
                 <data android:scheme="oru" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name=".MediaShareProvider"
+            android:authorities="net.seyalcraft.orustudio.media"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -5,6 +5,7 @@
 import {
   api,
   arrayBufferToBase64,
+  buildMediaContextActions,
   escapeHtml,
   effectiveAt,
   formatCountdown,
@@ -18,6 +19,7 @@ import {
   isUpcoming,
   localDayKey,
   openLightbox,
+  shareMediaFile,
   showConfirmDialog,
   showToast,
 } from './api.js';
@@ -709,7 +711,7 @@ export async function scrollToMessage(msgId) {
   setTimeout(() => el.classList.remove('flash-highlight'), 1500);
 }
 
-function buildVoicePlayer(src, name, durationMs) {
+function buildVoicePlayer(src, name, durationMs, bookSlug = null, filename = null) {
   const wrap = document.createElement('div');
   wrap.className = 'voice-card';
   const audio = document.createElement('audio');
@@ -822,6 +824,20 @@ function buildVoicePlayer(src, name, durationMs) {
     speedBtn.textContent = `${speeds[speedIdx]}x`;
   });
 
+  if (bookSlug && filename) {
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'voice-speed-btn';
+    shareBtn.title = 'Share voice memo to TTS or external app (right-click for more)';
+    shareBtn.setAttribute('aria-label', `Share ${name}`);
+    shareBtn.textContent = '📤';
+    shareBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void shareMediaFile(bookSlug, filename, name);
+    });
+    wrap.appendChild(shareBtn);
+  }
+
   wrap.appendChild(audio);
   return wrap;
 }
@@ -891,10 +907,10 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
   const filename = mediaUrl.replace(/^media\//, '');
   const src = `/media/${encodeURIComponent(bookSlug)}/${encodeURIComponent(filename)}`;
   const label = mediaName || filename;
+  let node;
   if (kind === 'voice' || /\.(opus|mp3|m4a|ogg|oga|wav|flac|aac)$/i.test(filename)) {
-    return buildVoicePlayer(src, label, durationMs);
-  }
-  if (kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(filename)) {
+    node = buildVoicePlayer(src, label, durationMs, bookSlug, filename);
+  } else if (kind === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(filename)) {
     const img = document.createElement('img');
     img.className = 'bubble-media-img';
     // Stream uses fast cached 640px thumbnail; Lightbox opens full-res original!
@@ -906,18 +922,24 @@ function renderMediaBlock(bookSlug, kind, mediaUrl, mediaName, durationMs) {
       ev.stopPropagation();
       openLightbox(src);
     });
-    return img;
+    node = img;
+  } else if (kind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(filename)) {
+    node = buildVideoFacade(bookSlug, filename, src, label);
+  } else {
+    const pill = document.createElement('a');
+    pill.className = 'staged-chip';
+    pill.href = src;
+    pill.download = label;
+    pill.style.textDecoration = 'none';
+    pill.textContent = `📎 ${label}`;
+    node = pill;
   }
-  if (kind === 'video' || /\.(mp4|mov|webm|mkv)$/i.test(filename)) {
-    return buildVideoFacade(bookSlug, filename, src, label);
-  }
-  const pill = document.createElement('a');
-  pill.className = 'staged-chip';
-  pill.href = src;
-  pill.download = label;
-  pill.style.textDecoration = 'none';
-  pill.textContent = `📎 ${label}`;
-  return pill;
+  node.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    callbacks.showContextMenu?.(ev.clientX, ev.clientY, buildMediaContextActions(bookSlug, filename, label));
+  });
+  return node;
 }
 
 async function loadOlderMessagesFromServer(entry) {

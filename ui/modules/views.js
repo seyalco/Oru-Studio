@@ -4,6 +4,7 @@
 import {
   api,
   arrayBufferToBase64,
+  buildMediaContextActions,
   escapeHtml,
   formatBytes,
   effectiveAt,
@@ -15,6 +16,7 @@ import {
   isUpcoming,
   localDayKey,
   openLightbox,
+  shareMediaFile,
   showConfirmDialog,
   showToast,
 } from './api.js';
@@ -1167,12 +1169,27 @@ export async function renderMediaVault(opts = {}) {
       ${thumb}
       <div class="vault-card-body">
         <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(m.filename)}">${escapeHtml(m.filename)}</strong>
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.25rem;">
           <span class="sub">${escapeHtml(m.kind)} · ${formatBytes(m.size_bytes)}</span>
-          <a href="${src}" download class="tiny-btn">⬇</a>
+          <div class="row-gap" style="gap:0.25rem;">
+            <button type="button" class="tiny-btn vault-share-btn" title="Share to TTS / External App (right-click for more)">📤</button>
+            <a href="${src}" download class="tiny-btn" title="Download">⬇</a>
+          </div>
         </div>
       </div>
     `;
+    card.querySelector('.vault-share-btn')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void shareMediaFile(bookSlug, m.filename, m.filename);
+    });
+    card.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      callbacks.showContextMenu?.(
+        ev.clientX,
+        ev.clientY,
+        buildMediaContextActions(bookSlug, m.filename, m.filename)
+      );
+    });
     const vidSlot = card.querySelector('.vault-video-slot');
     if (vidSlot) {
       const pImg = vidSlot.querySelector('img');
@@ -2086,8 +2103,8 @@ function buildStatusChipInfo(sub, syncInfo) {
   if (sub?.has_update) {
     return { cls: 'status-update', label: 'Update available' };
   }
-  if (sub?.source_kind === 'upload') {
-    return { cls: 'status-synced', label: 'Hosted offline' };
+  if (sub?.source_kind === 'upload' || sub?.source_kind === 'site_folder') {
+    return { cls: 'status-synced', label: sub.source_kind === 'site_folder' ? 'Editable site' : 'Hosted offline' };
   }
   return { cls: 'status-synced', label: 'Synced' };
 }
@@ -2113,7 +2130,7 @@ function setViewerToolbarMode(isReadOnly, sub = null) {
   const moreStorageBtn = document.getElementById('viewerMoreStorageBtn');
   const menuDivider = document.getElementById('viewerMenuDivider');
 
-  const isUploaded = Boolean(isReadOnly && sub?.source_kind === 'upload');
+  const isUploaded = Boolean(isReadOnly && (sub?.source_kind === 'upload' || sub?.source_kind === 'site_folder'));
   const hasSource = !isReadOnly && state.book?.has_astro_source !== false;
   const hasFeed = Boolean(isReadOnly && sub && (sub.rss_feed_url || sub.site_kind === 'rss_site'));
   const isSyncing = Boolean(sub && subSyncState.has(sub.id));
@@ -2644,23 +2661,116 @@ let inlinePreviewSeq = 0;
 let inlinePreviewTimer = null;
 let selectedStaticArchiveFile = null;
 let pendingReplaceSubId = null;
+let activeSiteBuilderSubId = null;
 
 function setReceivedTopTab(tab) {
-  const isUpload = tab === 'upload';
-  const subBtn = document.getElementById('receivedTabSubscribe');
-  const upBtn = document.getElementById('receivedTabUpload');
-  const subForm = document.getElementById('addSubscriptionForm');
-  const upForm = document.getElementById('uploadStaticSiteForm');
-  if (subBtn) {
-    subBtn.classList.toggle('active', !isUpload);
-    subBtn.setAttribute('aria-selected', String(!isUpload));
+  const mode = tab === 'upload' || tab === 'builder' ? tab : 'subscribe';
+  const map = [
+    ['subscribe', 'receivedTabSubscribe', 'addSubscriptionForm'],
+    ['upload', 'receivedTabUpload', 'uploadStaticSiteForm'],
+    ['builder', 'receivedTabBuilder', 'createSiteFolderForm'],
+  ];
+  for (const [key, btnId, formId] of map) {
+    const active = mode === key;
+    const btn = document.getElementById(btnId);
+    const form = document.getElementById(formId);
+    if (btn) {
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    if (form) form.hidden = !active;
   }
-  if (upBtn) {
-    upBtn.classList.toggle('active', isUpload);
-    upBtn.setAttribute('aria-selected', String(isUpload));
+}
+
+async function openSiteBuilderModal(subId) {
+  const dlg = document.getElementById('siteBuilderModal');
+  if (!dlg || !subId) return;
+  activeSiteBuilderSubId = subId;
+  const sub = (state.subscriptions || []).find((s) => s.id === subId);
+  const titleEl = document.getElementById('siteBuilderTitle');
+  if (titleEl) titleEl.textContent = `📁 ${sub?.title || 'Static Site'} — File Manager`;
+  const oruLink = document.getElementById('siteBuilderExportOruLink');
+  if (oruLink) oruLink.href = `/api/subscriptions/${encodeURIComponent(subId)}/download-oru`;
+  const zipLink = document.getElementById('siteBuilderExportZipLink');
+  if (zipLink) zipLink.href = `/api/static-sites/${encodeURIComponent(subId)}/download-zip`;
+  const edBox = document.getElementById('siteBuilderEditorBox');
+  if (edBox) edBox.hidden = true;
+  const st = document.getElementById('siteBuilderStatus');
+  if (st) st.textContent = '';
+  if (!dlg.open) dlg.showModal();
+  await refreshSiteBuilderFiles();
+}
+
+async function refreshSiteBuilderFiles() {
+  const listEl = document.getElementById('siteBuilderFileList');
+  if (!listEl || !activeSiteBuilderSubId) return;
+  const subId = activeSiteBuilderSubId;
+  listEl.innerHTML = '<div class="sub">Loading site files…</div>';
+  try {
+    const res = await api(`/api/static-sites/${encodeURIComponent(subId)}/files`);
+    const files = res.files || [];
+    if (!files.length) {
+      listEl.innerHTML = '<div class="sub">No files yet — upload files or click ✨ Paste / New Text File.</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    for (const f of files) {
+      const row = document.createElement('div');
+      row.className = 'insp-item';
+      row.style.cursor = 'default';
+      row.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <div style="min-width:0;flex:1;">
+            <strong dir="ltr">${f.is_text ? '📄' : '🖼️'} ${escapeHtml(f.path)}</strong>
+            <span class="sub"> · ${formatBytes(f.size_bytes)}</span>
+          </div>
+          <div class="row-gap" style="gap:0.3rem;">
+            ${f.is_text ? '<button type="button" class="ghost-btn compact-btn sb-edit-btn">✎ Edit</button>' : ''}
+            <button type="button" class="tiny-btn danger sb-del-btn" title="Delete file">🗑</button>
+          </div>
+        </div>
+      `;
+      row.querySelector('.sb-edit-btn')?.addEventListener('click', async () => {
+        const st = document.getElementById('siteBuilderStatus');
+        if (st) st.textContent = `Loading ${f.path}…`;
+        try {
+          const data = await api(
+            `/api/static-sites/${encodeURIComponent(subId)}/file?path=${encodeURIComponent(f.path)}`
+          );
+          document.getElementById('siteBuilderEditPath').value = f.path;
+          document.getElementById('siteBuilderEditContent').value = data.content || '';
+          document.getElementById('siteBuilderEditorBox').hidden = false;
+          if (st) st.textContent = '';
+          document.getElementById('siteBuilderEditContent')?.focus();
+        } catch (err) {
+          if (st) st.textContent = `⚠️ ${err.message}`;
+        }
+      });
+      row.querySelector('.sb-del-btn')?.addEventListener('click', async () => {
+        const ok = await showConfirmDialog(
+          'Delete Site File?',
+          `Remove "${f.path}" and repack the offline .oru book?`,
+          'Delete',
+          true
+        );
+        if (!ok) return;
+        try {
+          await api(
+            `/api/static-sites/${encodeURIComponent(subId)}/file?path=${encodeURIComponent(f.path)}`,
+            { method: 'DELETE' }
+          );
+          await refreshSiteBuilderFiles();
+          await refreshSubscriptions({ silent: true });
+          showToast(`Deleted ${f.path} & repacked .oru`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    listEl.innerHTML = `<div class="sub" style="color:var(--danger);">⚠️ ${escapeHtml(err.message)}</div>`;
   }
-  if (subForm) subForm.hidden = isUpload;
-  if (upForm) upForm.hidden = !isUpload;
 }
 
 export function openUploadStaticSitePanel() {
@@ -2789,9 +2899,149 @@ function initSubscriptionsView() {
   addAndReceiveBtn?.addEventListener('click', () => submitSubscription(true));
   checkAllBtn?.addEventListener('click', checkAllSubscriptionsNow);
 
-  // Top tab switcher: Subscribe by Link vs Upload Static Site (.zip / .oru)
+  // Top tab switcher: Subscribe by Link vs Upload Static Site (.zip / .oru) vs Build Site (Files / AI)
   document.getElementById('receivedTabSubscribe')?.addEventListener('click', () => setReceivedTopTab('subscribe'));
   document.getElementById('receivedTabUpload')?.addEventListener('click', () => setReceivedTopTab('upload'));
+  document.getElementById('receivedTabBuilder')?.addEventListener('click', () => setReceivedTopTab('builder'));
+
+  // Folder-based Static Site Builder (no ZIP / no PC / no Astro required)
+  const createSiteForm = document.getElementById('createSiteFolderForm');
+  createSiteForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const title = document.getElementById('builderSiteTitle')?.value?.trim() || '';
+    const language = document.getElementById('builderSiteLang')?.value || 'en';
+    const author = document.getElementById('builderSiteAuthor')?.value?.trim() || '';
+    const description = document.getElementById('builderSiteDesc')?.value?.trim() || '';
+    const starter_html = document.getElementById('builderStarterHtml')?.value || '';
+    const st = document.getElementById('createSiteFolderStatus');
+    const btn = document.getElementById('createSiteFolderSubmitBtn');
+    if (!title) return;
+    if (btn) btn.disabled = true;
+    if (st) st.textContent = 'Creating site folder & packing .oru…';
+    try {
+      const sub = await api('/api/static-sites', {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          language,
+          author: author || null,
+          description: description || null,
+          starter_html: starter_html.trim() ? starter_html : null,
+        }),
+      });
+      createSiteForm.reset();
+      await refreshSubscriptions({ silent: true });
+      if (st) st.textContent = `✅ Created "${sub.title}"`;
+      showToast(`✅ Created "${sub.title}" — add or paste files anytime`);
+      await openSiteBuilderModal(sub.id);
+    } catch (err) {
+      if (st) st.textContent = `⚠️ ${err.message}`;
+      showToast(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById('closeSiteBuilderBtn')?.addEventListener('click', () => {
+    document.getElementById('siteBuilderModal')?.close();
+  });
+  document.getElementById('siteBuilderNewFileBtn')?.addEventListener('click', () => {
+    document.getElementById('siteBuilderEditPath').value = '';
+    document.getElementById('siteBuilderEditContent').value = '';
+    document.getElementById('siteBuilderEditorBox').hidden = false;
+    document.getElementById('siteBuilderEditPath')?.focus();
+  });
+  document.getElementById('siteBuilderCancelEditBtn')?.addEventListener('click', () => {
+    document.getElementById('siteBuilderEditorBox').hidden = true;
+  });
+  document.getElementById('siteBuilderSaveTextBtn')?.addEventListener('click', async (ev) => {
+    const subId = activeSiteBuilderSubId;
+    const relPath = document.getElementById('siteBuilderEditPath')?.value?.trim() || '';
+    const content = document.getElementById('siteBuilderEditContent')?.value ?? '';
+    const st = document.getElementById('siteBuilderStatus');
+    if (!subId || !relPath) {
+      if (st) st.textContent = 'Enter a file path such as index.html or style.css.';
+      return;
+    }
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    if (st) st.textContent = `Saving ${relPath} & packing .oru…`;
+    try {
+      const res = await fetch(
+        `/api/static-sites/${encodeURIComponent(subId)}/file?path=${encodeURIComponent(relPath)}`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+          body: content,
+        }
+      );
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.error || `HTTP ${res.status}`);
+      }
+      document.getElementById('siteBuilderEditorBox').hidden = true;
+      await refreshSiteBuilderFiles();
+      await refreshSubscriptions({ silent: true });
+      if (st) st.textContent = `✅ Saved ${relPath} & packed updated .oru`;
+      showToast(`✅ Saved ${relPath} & updated .oru`);
+    } catch (err) {
+      if (st) st.textContent = `⚠️ ${err.message}`;
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  document.getElementById('siteBuilderUploadInput')?.addEventListener('change', async (ev) => {
+    const files = Array.from(ev.currentTarget.files || []);
+    ev.currentTarget.value = '';
+    const subId = activeSiteBuilderSubId;
+    if (!files.length || !subId) return;
+    const prefix = (document.getElementById('siteBuilderPrefixInput')?.value || '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '');
+    const st = document.getElementById('siteBuilderStatus');
+    let okCount = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const rel = prefix ? `${prefix}/${f.name}` : f.name;
+      if (st) st.textContent = `Uploading ${i + 1}/${files.length}: ${rel}…`;
+      try {
+        const res = await fetch(
+          `/api/static-sites/${encodeURIComponent(subId)}/file?path=${encodeURIComponent(rel)}`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/octet-stream' },
+            body: f,
+          }
+        );
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}));
+          throw new Error(j.error || `HTTP ${res.status}`);
+        }
+        okCount += 1;
+      } catch (err) {
+        if (st) st.textContent = `⚠️ Failed on ${rel}: ${err.message}`;
+        showToast(`Upload failed (${rel}): ${err.message}`);
+      }
+    }
+    await refreshSiteBuilderFiles();
+    await refreshSubscriptions({ silent: true });
+    if (okCount > 0) {
+      if (st) st.textContent = `✅ Uploaded ${okCount} file(s) & packed updated .oru`;
+      showToast(`✅ Uploaded ${okCount} file(s) & packed .oru`);
+    }
+  });
+  document.getElementById('siteBuilderOpenViewerBtn')?.addEventListener('click', () => {
+    const subId = activeSiteBuilderSubId;
+    document.getElementById('siteBuilderModal')?.close();
+    if (subId) void openReceivedBookInViewer(subId, 'book');
+  });
+  document.getElementById('siteBuilderShareQrBtn')?.addEventListener('click', () => {
+    const subId = activeSiteBuilderSubId;
+    const sub = (state.subscriptions || []).find((s) => s.id === subId);
+    document.getElementById('siteBuilderModal')?.close();
+    if (subId) openShareQrModal({ kind: 'received', id: subId, title: sub?.title || 'Static Site' });
+  });
 
   // Direct Static Website Archive Upload (.zip / .oru)
   const uploadForm = document.getElementById('uploadStaticSiteForm');
@@ -2949,7 +3199,7 @@ export async function checkAllSubscriptionsNow() {
     btn.textContent = '⏳ Checking…';
   }
   for (const s of state.subscriptions || []) {
-    if (s.source_kind !== 'upload') {
+    if (s.source_kind !== 'upload' && s.source_kind !== 'site_folder') {
       subSyncState.set(s.id, { phase: 'checking', label: 'Checking for updates…' });
     }
   }
@@ -3052,6 +3302,7 @@ function updateReceivedRailBadge() {
 }
 
 function sourceTransportLabel(kind) {
+  if (kind === 'site_folder') return '📁 Editable site folder';
   if (kind === 'upload') return '📦 Uploaded archive';
   if (kind === 'lan') return '📡 Local Wi-Fi';
   if (kind === 'local') return '📁 Local folder';
@@ -3095,7 +3346,8 @@ function renderSubscriptions() {
       ? `<span class="edition-chip" title="Edition v${escapeHtml(editionLabel)}">v${escapeHtml(editionLabel)}</span>`
       : '';
 
-    const isUploaded = sub.source_kind === 'upload';
+    const isSiteFolder = sub.source_kind === 'site_folder';
+    const isUploaded = sub.source_kind === 'upload' || isSiteFolder;
     const isStaticZip = sub.site_kind === 'static_zip';
     const syncedAt = sub.installed_at || sub.last_checked_at;
     const secondaryParts = [];
@@ -3202,11 +3454,16 @@ function renderSubscriptions() {
       <div class="sub-card-actions">
         <div class="row-gap" style="flex-wrap:wrap;">
           ${isInstalled ? `<button type="button" class="${sub.has_update ? 'ghost-btn' : 'primary-btn'} compact-btn sub-read-btn">📖 Open book</button>` : ''}
-          ${isUploaded
-            ? `<button type="button" class="ghost-btn compact-btn sub-replace-btn" ${isSyncing ? 'disabled' : ''}>🔄 Replace .zip / .oru</button>`
-            : (sub.has_update || !isInstalled)
-              ? `<button type="button" class="primary-btn compact-btn sub-receive-btn" ${isSyncing ? 'disabled' : ''}>${receiveBtnLabel}</button>`
-              : `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''}>${isSyncing ? '⏳ Checking…' : '🔄 Check for updates'}</button>`}
+          ${isSiteFolder
+            ? `<button type="button" class="ghost-btn compact-btn sub-edit-files-btn">📁 Edit Files</button>`
+            : isUploaded
+              ? `<button type="button" class="ghost-btn compact-btn sub-replace-btn" ${isSyncing ? 'disabled' : ''}>🔄 Replace .zip / .oru</button>`
+              : (sub.has_update || !isInstalled)
+                ? `<button type="button" class="primary-btn compact-btn sub-receive-btn" ${isSyncing ? 'disabled' : ''}>${receiveBtnLabel}</button>`
+                : `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''}>${isSyncing ? '⏳ Checking…' : '🔄 Check for updates'}</button>`}
+          ${isSiteFolder
+            ? `<a class="ghost-btn compact-btn" href="/api/static-sites/${encodeURIComponent(sub.id)}/download-zip" download title="Export site folder as .zip">⬇ Export .zip</a>`
+            : ''}
           ${!isUploaded && isInstalled && sub.has_update
             ? `<button type="button" class="ghost-btn compact-btn sub-check-btn" ${isSyncing ? 'disabled' : ''} title="Re-check feed metadata">🔄 Re-check</button>`
             : ''}
@@ -3239,6 +3496,7 @@ function renderSubscriptions() {
     wireAvatarFallbacks(card);
     card.querySelector('.sub-read-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id));
     card.querySelector('.sub-feed-btn')?.addEventListener('click', () => openReceivedBookInViewer(sub.id, 'feed'));
+    card.querySelector('.sub-edit-files-btn')?.addEventListener('click', () => void openSiteBuilderModal(sub.id));
     card.querySelector('.sub-replace-btn')?.addEventListener('click', () => {
       pendingReplaceSubId = sub.id;
       document.getElementById('replaceStaticArchiveInput')?.click();
