@@ -12,8 +12,8 @@ use crate::renderer::render_instant_dist;
 use crate::workspace::{bump_patch_edition, load_book, save_book_meta, Result, StudioError};
 use oru_format::OruFeed;
 use oru_maker_core::{
-    export_sync_tree, feed_update, pack_astro_project, pack_dist_directory, subscribe_deep_link,
-    FeedUpdateOptions, PackOptions, PackResult, SyncExportReport,
+    export_sync_tree, feed_set_discovery, feed_update, pack_astro_project, pack_dist_directory,
+    subscribe_deep_link, FeedUpdateOptions, PackOptions, PackResult, SyncExportReport,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -240,6 +240,9 @@ pub fn export_and_publish(
         sync_manifest_url,
         sync_manifest_sha256,
     })?;
+    if !book.meta.tags.is_empty() || !book.meta.recommends.is_empty() {
+        let _ = feed_set_discovery(&fp, &book.meta.tags, &book.meta.recommends);
+    }
     let feed_path = Some(fp);
 
     let subscribe_link = feed_url

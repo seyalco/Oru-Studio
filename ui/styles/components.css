@@ -2731,3 +2731,108 @@ dialog.palette-dlg { padding: 0; inline-size: min(38rem, 94vw); overflow: hidden
   background: rgba(16, 185, 129, 0.12);
   border-color: rgba(4, 120, 87, 0.28);
 }
+
+/* EXPLORE: UNIFIED CALM STREAM, CATALOGS & GLOBAL SEARCH */
+.explore-top-tabs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.explore-transparency-strip {
+  padding: 0.6rem 0.78rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+}
+.explore-stream-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.95rem 1.05rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+.explore-stream-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+.explore-stream-card.is-unread {
+  border-inline-start: 3px solid var(--accent);
+}
+.explore-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.55rem;
+}
+.explore-card-title {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  text-align: start;
+  color: var(--fg);
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.explore-card-title:hover {
+  color: var(--accent);
+}
+.explore-card-summary {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.65;
+  color: var(--fg-soft);
+}
+.explore-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-block-start: 0.4rem;
+  border-block-start: 1px solid var(--border);
+}
+.explore-reason-pill {
+  display: inline-block;
+  margin-block-start: 0.2rem;
+  font-size: 0.74rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+}
+.catalog-entries-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+  gap: 0.75rem;
+}
+.catalog-entry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  padding: 0.82rem 0.9rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.topic-pill.active-tag-pill {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+.global-search-hit {
+  text-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+@media (max-width: 640px) {
+  .explore-top-tabs {
+    grid-template-columns: 1fr;
+  }
+}

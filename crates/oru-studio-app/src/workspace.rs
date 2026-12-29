@@ -2,7 +2,9 @@
 //! Local Media Vault (`public/media/`), and clean AI-ready Markdown export.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use oru_format::{Author, LocaleEntry, Permissions, ReadingMode, SubscriptionHint, TocEntry};
+use oru_format::{
+    Author, FeedRecommendation, LocaleEntry, Permissions, ReadingMode, SubscriptionHint, TocEntry,
+};
 use oru_maker_core::ManifestOverride;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -142,6 +144,12 @@ pub struct StudioBookMeta {
     pub folders: Vec<String>,
     #[serde(default)]
     pub publish: PublishConfig,
+    /// Optional author-declared discovery tags (emitted into `oru-feed.json`).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Optional author Blogroll / Webring recommendations (emitted into `oru-feed.json`).
+    #[serde(default)]
+    pub recommends: Vec<FeedRecommendation>,
     pub updated_at: String,
 }
 
@@ -431,6 +439,8 @@ pub fn create_book(
         allowed_origins: Vec::new(),
         folders: default_folders(),
         publish: PublishConfig::default(),
+        tags: Vec::new(),
+        recommends: Vec::new(),
         updated_at: now.clone(),
     };
 

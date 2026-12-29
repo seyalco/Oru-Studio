@@ -969,6 +969,8 @@ fn compile_entries_to_oru(
             allowed_origins: allowed_origins.clone(),
             folders,
             publish: PublishConfig::default(),
+            tags: Vec::new(),
+            recommends: Vec::new(),
             updated_at: now_rfc3339(),
         },
         path: book_dir.clone(),

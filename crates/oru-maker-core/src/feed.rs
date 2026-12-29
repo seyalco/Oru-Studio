@@ -1,6 +1,8 @@
 use crate::{MakerError, Result};
 use chrono::Utc;
-use oru_format::{sha256_file, FeedAuthor, FeedItem, OruArchive, OruFeed, ORU_FEED_VERSION};
+use oru_format::{
+    sha256_file, FeedAuthor, FeedItem, FeedRecommendation, OruArchive, OruFeed, ORU_FEED_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -59,6 +61,8 @@ pub fn feed_init(opts: &FeedInitOptions) -> Result<OruFeed> {
         updated_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         items: Vec::new(),
         interactions: None,
+        tags: Vec::new(),
+        recommends: Vec::new(),
     };
     feed.validate()?;
     write_json_atomic(&opts.output_path, &feed)?;
@@ -99,6 +103,8 @@ pub fn feed_update(opts: &FeedUpdateOptions) -> Result<OruFeed> {
             updated_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             items: Vec::new(),
             interactions: None,
+            tags: Vec::new(),
+            recommends: Vec::new(),
         }
     };
 
@@ -132,6 +138,33 @@ pub fn feed_update(opts: &FeedUpdateOptions) -> Result<OruFeed> {
     feed.updated_at = now;
     feed.validate()?;
     write_json_atomic(&opts.feed_path, &feed)?;
+    Ok(feed)
+}
+
+/// Updates optional discovery metadata (`tags` and `recommends` Webring) in an existing
+/// `oru-feed.json`, validates it, and writes atomically.
+pub fn feed_set_discovery(
+    feed_path: &Path,
+    tags: &[String],
+    recommends: &[FeedRecommendation],
+) -> Result<OruFeed> {
+    let raw = std::fs::read_to_string(feed_path)?;
+    let mut feed: OruFeed = serde_json::from_str(&raw)?;
+    feed.tags = tags
+        .iter()
+        .map(|t| t.trim().trim_start_matches('#').to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    feed.recommends = recommends
+        .iter()
+        .filter(|r| {
+            !r.title.trim().is_empty()
+                && (r.url.trim().starts_with("https://") || r.url.trim().starts_with("http://"))
+        })
+        .cloned()
+        .collect();
+    feed.validate()?;
+    write_json_atomic(feed_path, &feed)?;
     Ok(feed)
 }
 

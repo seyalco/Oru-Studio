@@ -646,11 +646,54 @@ export function initSecondaryViews(cbs) {
 
   // Publish & Delta Sync forms
   document.getElementById('pubTransport').addEventListener('change', updateTransportVisibility);
+  document.getElementById('copyCatalogCardBtn')?.addEventListener('click', () => {
+    if (!state.book) return;
+    const m = state.book.meta;
+    const baseUrl = (document.getElementById('pubBaseUrl')?.value || m.publish?.public_base_url || '').trim().replace(/\/+$/, '');
+    const tags = (document.getElementById('pubDiscoveryTags')?.value || '')
+      .split(',')
+      .map((s) => s.trim().replace(/^#/, ''))
+      .filter(Boolean);
+    const card = {
+      title: m.title,
+      url: baseUrl ? `${baseUrl}/oru-feed.json` : 'https://YOUR-SITE/oru-feed.json',
+      kind: 'oru',
+      author: m.author || undefined,
+      description: m.description || undefined,
+      language: m.default_locale || 'en',
+      dir: m.default_locale === 'fa' || m.default_locale === 'ar' ? 'rtl' : 'ltr',
+      tags,
+      format: 'book',
+    };
+    navigator.clipboard?.writeText(JSON.stringify(card, null, 2));
+    showToast('📋 Copied catalog entry JSON — paste into any open oru-catalog.json');
+  });
   document.getElementById('publishConfigForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.book) return;
+    const discoveryTags = (document.getElementById('pubDiscoveryTags')?.value || '')
+      .split(',')
+      .map((s) => s.trim().replace(/^#/, ''))
+      .filter(Boolean);
+    const recommends = (document.getElementById('pubRecommends')?.value || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split('|').map((p) => p.trim());
+        if (parts.length >= 2 && /^https?:\/\//i.test(parts[1])) {
+          return { title: parts[0], url: parts[1], tags: [] };
+        }
+        if (/^https?:\/\//i.test(line)) {
+          return { title: line.replace(/^https?:\/\//i, '').replace(/\/.*$/, ''), url: line, tags: [] };
+        }
+        return null;
+      })
+      .filter(Boolean);
     const meta = {
       ...state.book.meta,
+      tags: discoveryTags,
+      recommends,
       publish: {
         public_base_url: document.getElementById('pubBaseUrl').value.trim(),
         transport: document.getElementById('pubTransport').value,
@@ -665,8 +708,8 @@ export function initSecondaryViews(cbs) {
     await api(`/api/books/${encodeURIComponent(meta.slug)}/meta`, { method: 'PUT', body: JSON.stringify(meta) });
     await callbacks.reloadCurrentBook({ preserveScroll: true });
     await refreshReleaseInfo();
-    document.getElementById('publishLog').textContent = '✓ Sync settings saved.';
-    showToast('Sync settings saved');
+    document.getElementById('publishLog').textContent = '✓ Sync & discovery settings saved.';
+    showToast('Sync & discovery settings saved');
   });
 
   document.getElementById('publishRunForm').addEventListener('submit', async (e) => {
@@ -2210,7 +2253,7 @@ export async function loadOrCompileViewer() {
   await compileAndLoadViewer();
 }
 
-export async function openReceivedBookInViewer(subId, initialMode = null) {
+export async function openReceivedBookInViewer(subId, initialMode = null, opts = {}) {
   state.viewerTarget = { kind: 'received', id: subId };
   callbacks.switchMode('viewer', { preserveViewerTarget: true });
   try {
@@ -2219,8 +2262,17 @@ export async function openReceivedBookInViewer(subId, initialMode = null) {
     const hasFeed = Boolean(sub && (sub.rss_feed_url || sub.site_kind === 'rss_site'));
     const preferred = initialMode || savedViewerTabFor(subId) || (hasFeed ? 'feed' : 'book');
     activeViewerDisplayMode = preferred === 'feed' && hasFeed ? 'feed' : 'book';
+    if (opts?.articleId) {
+      feedViewState.subId = subId;
+      feedViewState.articleId = opts.articleId;
+    } else {
+      feedViewState.articleId = null;
+    }
     setViewerToolbarMode(true, sub);
     applyViewerMetadata(info);
+    if (opts?.archivePath && activeViewerDisplayMode === 'book') {
+      loadViewerPath(opts.archivePath);
+    }
     await setViewerDisplayMode(activeViewerDisplayMode, { persist: Boolean(initialMode) });
     if (activeViewerDisplayMode === 'feed') {
       // Opening the Feed marks all currently cached items as read (Telegram-channel style).
@@ -2455,6 +2507,12 @@ export function populateForms() {
   document.getElementById('pubDeltaSync').checked = p.delta_sync !== false;
   document.getElementById('pubUploadFullOru').checked = p.upload_full_oru !== false;
   document.getElementById('pubAutoBump').checked = p.auto_bump_edition !== false;
+  const discTags = document.getElementById('pubDiscoveryTags');
+  if (discTags) discTags.value = (m.tags || []).join(', ');
+  const discRecs = document.getElementById('pubRecommends');
+  if (discRecs) {
+    discRecs.value = (m.recommends || []).map((r) => `${r.title} | ${r.url}`).join('\n');
+  }
   updateTransportVisibility();
 }
 

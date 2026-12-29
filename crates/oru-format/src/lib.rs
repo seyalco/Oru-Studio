@@ -2,6 +2,7 @@
 //! and Content Security Policy (CSP) generation shared between Oru Maker and Oru Viewer.
 
 pub mod archive;
+pub mod catalog;
 pub mod csp;
 pub mod feed;
 pub mod manifest;
@@ -11,8 +12,11 @@ pub use archive::{
     mime_for_path, parse_http_range_header, sniff_media_mime, CompressionClass, EntryMeta,
     EntryPayload, OruArchive, RangeSlice, DEFAULT_MAX_DEFLATE_BYTES,
 };
+pub use catalog::{CatalogEntry, OruCatalog, ORU_CATALOG_VERSION};
 pub use csp::{build_book_csp, inject_guest_bridge_html, is_valid_https_origin};
-pub use feed::{FeedAuthor, FeedInteractions, FeedItem, OruFeed, ORU_FEED_VERSION};
+pub use feed::{
+    FeedAuthor, FeedInteractions, FeedItem, FeedRecommendation, OruFeed, ORU_FEED_VERSION,
+};
 pub use manifest::{
     Author, GeneratorInfo, LocaleEntry, Manifest, Permissions, ReadingMode, SearchConfig,
     SubscriptionHint, TocEntry, ORU_FORMAT_VERSION,

@@ -36,6 +36,18 @@
 
 ## M4 — Native Desktop Installers & One-Click Viewer Handoff
 
-- [ ] Native `.deb`, `.rpm`, `.dmg`, and Windows `.exe` desktop installers with desktop/Start Menu launchers and automatic default-browser or Tauri window opening.
-- [ ] "Open in Oru Viewer" direct handoff button after exporting `.oru`.
+- [x] Native `.deb`, `.rpm`, `.dmg`, and Windows `.exe` desktop installers with desktop/Start Menu launchers and automatic native window opening.
+- [x] Built-in Oru Viewer, Offline Library subscriptions (Level-2 `.oru`, Level-1 RSS, static `.zip` / `.oru` hosting), Telegram-style Data & Storage controls, and cache-immortal `🔖 Saved` archive.
 - [ ] Switch `Cargo.toml` to published `oru-maker-core` crate on crates.io.
+
+---
+
+## M5 — Calm Decentralized Discovery, Unified Stream & Global Search
+
+See the full 5-phase specification in **[docs/explore-roadmap.md](explore-roadmap.md)**:
+
+- [x] **Phase 1:** Unified Calm Reading Stream with 6 transparent on-device Lenses (`Chronological`, `Deep Reads`, `Short Notes`, `Media & Audio`, `Quiet Gems`, `For You (Local)`).
+- [x] **Phase 2:** Instant Global Offline Search across authored notebooks, cached feeds, installed `.oru` books, and `🔖 Saved`.
+- [x] **Phase 3:** Decentralized Static Catalogs (`oru-catalog.json`) & Author Webring (`recommends` in `oru-feed.json`).
+- [x] **Phase 4:** Shareable Subscription Packs (`.oru-pack.json` / OPML) & Author Discovery Profile in Publish Center.
+- [ ] **Phase 5:** Optional `Ed25519` catalog/feed signatures & opt-in Open Community Search Indexers.

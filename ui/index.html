@@ -22,6 +22,7 @@
           <button class="rail-btn" data-mode="journal" data-author-only="1" type="button" title="Daily Journal &amp; Calendar">📅</button>
           <button class="rail-btn" data-mode="media" data-author-only="1" type="button" title="Media &amp; Voice Vault">🗂️</button>
           <button class="rail-btn" data-mode="viewer" type="button" title="Read .oru Book &amp; Feed">📖</button>
+          <button id="railExploreBtn" class="rail-btn" data-mode="explore" type="button" title="Explore — Unified Stream, Catalogs &amp; Global Search">🧭</button>
           <button id="railReceivedBtn" class="rail-btn" data-mode="received" type="button" title="Subscriptions &amp; Offline Library">📥<span id="receivedUpdateDot" class="rail-badge-dot" hidden></span></button>
           <button id="railSavedBtn" class="rail-btn" data-mode="saved" type="button" title="Saved — Personal Bookmarks &amp; Clippings">🔖<span id="savedCountBadge" class="rail-badge-dot has-count" hidden></span></button>
           <button class="rail-btn" data-mode="publish" data-author-only="1" type="button" title="Publish Releases, Delta Sync &amp; Mobile LAN">☁️</button>
@@ -403,6 +404,127 @@
           </div>
         </section>
 
+        <!-- VIEW 4A: EXPLORE — UNIFIED CALM STREAM, DECENTRALIZED CATALOGS & GLOBAL SEARCH -->
+        <section id="mode-explore" class="mode-view scroll-mode">
+          <div class="center-panel explore-layout">
+            <div class="card stack">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                <div>
+                  <h2 style="margin:0;">🧭 Explore &amp; Calm Stream</h2>
+                  <div class="sub">Pull, never Push — read across all followed sites with transparent on-device Lenses, discover independent writers via open static catalogs &amp; Webrings, or search your entire offline universe.</div>
+                </div>
+                <span class="static-site-pill" title="Zero tracking, zero paid ranking (w₂ = 0)">🌿 Calm Web · w₂ = 0</span>
+              </div>
+
+              <div id="exploreTopTabs" class="share-transport-switch explore-top-tabs" role="tablist" aria-label="Explore sections">
+                <button class="share-transport-btn active" type="button" role="tab" aria-selected="true" data-etab="stream">🏠 Unified Stream</button>
+                <button class="share-transport-btn" type="button" role="tab" aria-selected="false" data-etab="catalogs">🧭 Catalogs &amp; Webring</button>
+                <button class="share-transport-btn" type="button" role="tab" aria-selected="false" data-etab="search">🔎 Global Search</button>
+              </div>
+            </div>
+
+            <!-- TAB 1: UNIFIED CALM READING STREAM & TRANSPARENT LOCAL LENSES -->
+            <div id="exploreTabStream" class="stack">
+              <div class="card stack">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                  <div id="exploreLensBar" class="feed-filter-chips" role="group" aria-label="Choose reading lens"></div>
+                  <div class="row-gap">
+                    <span id="exploreStreamMeta" class="sub"></span>
+                    <button id="exploreStreamRefreshBtn" class="ghost-btn compact-btn" type="button" title="Refresh unified stream">🔄</button>
+                  </div>
+                </div>
+
+                <div id="exploreLensTransparency" class="explore-transparency-strip" hidden></div>
+
+                <div class="saved-toolbar">
+                  <input id="exploreStreamSearch" type="search" dir="auto" placeholder="Filter stream by title, topic or source…" aria-label="Filter unified stream" />
+                  <select id="exploreStreamSourceFilter" aria-label="Filter by followed site" style="inline-size:auto;min-inline-size:10rem;">
+                    <option value="">All followed sites</option>
+                  </select>
+                  <label class="check-row" style="font-size:0.78rem;white-space:nowrap;">
+                    <input id="exploreUnreadOnlyCheck" type="checkbox" />
+                    <span>Unread only</span>
+                  </label>
+                </div>
+
+                <div id="exploreStreamTags" class="feed-tags"></div>
+              </div>
+
+              <div id="exploreStreamList" class="stack"></div>
+            </div>
+
+            <!-- TAB 2: DECENTRALIZED CATALOGS, AUTHOR WEBRING & SHAREABLE PACKS -->
+            <div id="exploreTabCatalogs" class="stack" hidden>
+              <div id="exploreWebringSection" class="card stack" hidden>
+                <div>
+                  <h3 style="margin:0;">🤝 Recommended by Authors You Follow</h3>
+                  <div class="sub">Independent sites &amp; books recommended in the <code>recommends</code> Webring of sites in your library.</div>
+                </div>
+                <div id="exploreWebringList" class="stack"></div>
+              </div>
+
+              <form id="addCatalogForm" class="card stack">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                  <div>
+                    <h3 style="margin:0;">📚 Open Static Catalogs &amp; Reading Shelves</h3>
+                    <div class="sub">Subscribe to any community or personal <code>oru-catalog.json</code> URL, or export/import your own reading shelf.</div>
+                  </div>
+                  <div class="row-gap" style="flex-wrap:wrap;">
+                    <button id="openPackImportBtn" class="ghost-btn compact-btn" type="button">📥 Import Pack / OPML</button>
+                    <a class="ghost-btn compact-btn" href="/api/explore/packs/export?format=oru" download="oru-catalog.json">📤 Export Catalog JSON</a>
+                    <a class="ghost-btn compact-btn" href="/api/explore/packs/export?format=opml" download="oru-subscriptions.opml">📤 Export OPML</a>
+                  </div>
+                </div>
+
+                <div class="sub-input-row">
+                  <label style="flex:1;min-width:0;">
+                    <span>Add Static Catalog URL (<code>oru-catalog.json</code>) or local file path</span>
+                    <input id="catalogSourceInput" type="text" dir="ltr" required placeholder="https://example.org/oru-catalog.json" />
+                  </label>
+                  <button class="primary-btn compact-btn" type="submit">➕ Add Catalog</button>
+                </div>
+                <div id="catalogFormStatus" class="sub"></div>
+
+                <div class="saved-toolbar">
+                  <input id="catalogFilterInput" type="search" dir="auto" placeholder="Filter catalog sites by topic, tag, or author…" aria-label="Filter catalog entries" />
+                  <select id="catalogLangFilter" aria-label="Filter catalog by language" style="inline-size:auto;min-inline-size:8rem;">
+                    <option value="">All languages</option>
+                    <option value="fa">Persian (FA)</option>
+                    <option value="en">English (EN)</option>
+                    <option value="ar">Arabic (AR)</option>
+                  </select>
+                </div>
+              </form>
+
+              <div id="exploreCatalogsList" class="stack"></div>
+            </div>
+
+            <!-- TAB 3: UNIFIED OFFLINE SEARCH -->
+            <div id="exploreTabSearch" class="stack" hidden>
+              <div class="card stack">
+                <input id="globalSearchInput" type="search" dir="auto" placeholder="Search authored Notebooks, cached Feeds, installed .oru Books &amp; Saved…" aria-label="Global offline search" />
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                  <div id="globalSearchScopeBar" class="feed-filter-chips" role="group" aria-label="Search scope">
+                    <button type="button" class="cat-pill active" data-gscope="all">✨ All</button>
+                    <button type="button" class="cat-pill" data-gscope="notebooks">💬 Notebooks</button>
+                    <button type="button" class="cat-pill" data-gscope="feeds">📰 Feeds</button>
+                    <button type="button" class="cat-pill" data-gscope="books">📖 .oru Books</button>
+                    <button type="button" class="cat-pill" data-gscope="saved">🔖 Saved</button>
+                  </div>
+                  <span id="globalSearchCounts" class="sub"></span>
+                </div>
+              </div>
+              <div id="globalSearchResults" class="stack">
+                <div class="feed-empty-state">
+                  <div style="font-size:2rem;">🔎</div>
+                  <strong>Search your entire offline universe</strong>
+                  <span class="sub">Instantly searches authored Notebooks, cached Feeds, installed .oru Books (including <code>search-index.json</code>), and your 🔖 Saved archive — 100% offline.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- VIEW 4B: SUBSCRIPTIONS & OFFLINE LIBRARY -->
         <section id="mode-received" class="mode-view scroll-mode">
           <div class="center-panel">
@@ -643,7 +765,24 @@
               <label class="check-row"><input id="pubUploadFullOru" type="checkbox" checked /> Also upload monolithic `.oru` archive</label>
               <label class="check-row"><input id="pubAutoBump" type="checkbox" checked /> Auto-increment edition version on release (`0.1.0` → `0.1.1`)</label>
 
-              <div><button class="ghost-btn" type="submit">Save Sync Settings</button></div>
+              <div class="sub-link-box" style="margin-block-start:0.25rem;">
+                <strong>🧭 Discovery &amp; Author Webring (emitted into <code>oru-feed.json</code>)</strong>
+                <span class="sub">Help readers discover your book in open catalogs and surface independent writers you recommend in their Explore tab.</span>
+                <label>
+                  <span>Discovery Tags (comma-separated)</span>
+                  <input id="pubDiscoveryTags" type="text" dir="auto" placeholder="essays, rust, design, persian" />
+                </label>
+                <label>
+                  <span>Recommended Sites / Blogroll (one per line: <code>Title | https://url</code>)</span>
+                  <textarea id="pubRecommends" rows="3" dir="ltr" placeholder="Seyal Writes | https://en.seyalcraft.net"></textarea>
+                </label>
+                <div class="row-gap" style="flex-wrap:wrap;">
+                  <button id="copyCatalogCardBtn" class="ghost-btn compact-btn" type="button">📋 Copy Catalog Entry JSON</button>
+                  <span class="sub">Paste into any open <code>oru-catalog.json</code> repo to list your book.</span>
+                </div>
+              </div>
+
+              <div><button class="ghost-btn" type="submit">Save Sync &amp; Discovery Settings</button></div>
             </form>
 
             <div class="card stack">
@@ -1114,6 +1253,32 @@
           <button id="qpSubmitBtn" class="primary-btn" type="submit">🚀 Publish New Release</button>
         </div>
       </form>
+    </dialog>
+
+    <!-- 1e. IMPORT READING SHELF PACK / OPML MODAL -->
+    <dialog id="packImportModal" class="modal-dlg">
+      <div class="stack">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+          <h3 style="margin:0;">📥 Import Reading Shelf (<code>oru-catalog.json</code> / OPML)</h3>
+          <button id="closePackImportBtn" class="tiny-btn" type="button" aria-label="Close import modal">✕</button>
+        </div>
+        <p class="muted" style="margin:0;">
+          Import a shared <code>.oru-pack.json</code>, <code>oru-catalog.json</code>, or standard RSS <code>.opml</code> file to preview and subscribe to multiple independent sites at once.
+        </p>
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <label class="ghost-btn compact-btn" style="cursor:pointer;">
+            📁 Choose .json / .opml file
+            <input id="packImportFileInput" type="file" accept=".json,.opml,.xml,application/json,text/xml" hidden />
+          </label>
+          <button id="packParseBtn" class="ghost-btn compact-btn" type="button">🔍 Preview entries</button>
+        </div>
+        <textarea id="packImportTextarea" rows="5" dir="ltr" placeholder="Or paste oru-catalog.json or OPML XML here…"></textarea>
+        <div id="packImportStatus" class="sub"></div>
+        <div id="packImportPreview" class="stack" style="max-block-size:16rem;overflow:auto;" hidden></div>
+        <div class="row-gap" style="justify-content:flex-end;">
+          <button id="packSubscribeSelectedBtn" class="primary-btn" type="button" hidden>⬇ Subscribe to Selected</button>
+        </div>
+      </div>
     </dialog>
 
     <!-- 2. NEW BOOK MODAL -->

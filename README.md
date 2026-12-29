@@ -79,7 +79,8 @@ cargo build --release --bin oru-studio
 | :--- | :--- |
 | **[docs/story.md](docs/story.md)** | Why Oru Studio exists as a zero-friction personal book & archive studio |
 | **[docs/architecture.md](docs/architecture.md)** | Managed workspace layout, Local Media Vault vs External Embeds, Dual Build Engine, and `Oru-Maker-Core` integration |
-| **[docs/oru-compatible-sites.md](docs/oru-compatible-sites.md)** | Open 2-level specification for making any Astro / static website subscribable in Oru Studio (Native `.oru` feed + RSS/Atom Read-Only Reader) and explicit non-CMS scope boundary |
+| **[docs/oru-compatible-sites.md](docs/oru-compatible-sites.md)** | Open 2-level specification for making any Astro / static website subscribable in Oru Studio (Native `.oru` feed + RSS/Atom Read-Only Reader + static `.zip` hosting) |
+| **[docs/explore-roadmap.md](docs/explore-roadmap.md)** | Phased roadmap for Calm Decentralized Discovery, Transparent Local Lenses, Unified Offline Search, Static Catalogs (`oru-catalog.json`), and Author Webrings |
 | **[docs/roadmap.md](docs/roadmap.md)** | Phased implementation and standalone desktop packaging roadmap (`M0`–`M5`) |
 | **[docs/foundation/](docs/foundation/README.md)** | Architectural Decision Records (`001`–`005`) |
 | **[AGENTS.md](AGENTS.md)** | Contributor & AI agent rules and ecosystem boundaries |

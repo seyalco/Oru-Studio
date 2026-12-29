@@ -12,8 +12,8 @@ pub use audit::{
     audit_and_prepare_site, AuditDiagnostic, AuditReport, AuditSeverity, ManifestOverride,
 };
 pub use feed::{
-    feed_init, feed_update, feed_verify, subscribe_deep_link, FeedInitOptions, FeedUpdateOptions,
-    FeedVerifyReport,
+    feed_init, feed_set_discovery, feed_update, feed_verify, subscribe_deep_link, FeedInitOptions,
+    FeedUpdateOptions, FeedVerifyReport,
 };
 pub use packager::{
     build_single_html, import_archive_to_oru, inspect_oru, pack_astro_project, pack_dist_directory,

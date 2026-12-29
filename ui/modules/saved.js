@@ -645,6 +645,16 @@ export async function toggleSavedBookPage(payload) {
   return res;
 }
 
+export async function openSavedItemById(id) {
+  if (!id) return;
+  callbacks.switchMode?.('saved');
+  if (!findItem(id)) {
+    await refreshSaved({ silent: true });
+  }
+  readerItemId = id;
+  renderSavedView();
+}
+
 export function initSaved(cbs) {
   callbacks = cbs;
 

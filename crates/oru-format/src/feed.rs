@@ -24,6 +24,25 @@ pub struct OruFeed {
     /// Optional reader interaction contract (likes/comments/auth) — additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interactions: Option<FeedInteractions>,
+    /// Optional author-declared discovery tags (e.g. `["rust", "philosophy", "persian"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Optional author Blogroll / Webring — independent sites & `.oru` books recommended by this author.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommends: Vec<FeedRecommendation>,
+}
+
+/// An independent website or `.oru` book recommended by an author inside `oru-feed.json` (Webring / Blogroll).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FeedRecommendation {
+    pub title: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Optional reader-interaction service metadata advertised in `oru-feed.json`.
@@ -142,6 +161,19 @@ impl OruFeed {
                         )));
                     }
                 }
+            }
+        }
+        for rec in &self.recommends {
+            if rec.title.trim().is_empty() {
+                return Err(FormatError::InvalidFeed(
+                    "recommendation title must not be empty".to_string(),
+                ));
+            }
+            let u = rec.url.trim();
+            if !(u.starts_with("https://") || u.starts_with("http://")) {
+                return Err(FormatError::InvalidFeed(format!(
+                    "recommendation url '{u}' must use https:// or http://"
+                )));
             }
         }
         for item in &self.items {

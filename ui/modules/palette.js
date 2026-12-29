@@ -1049,6 +1049,9 @@ async function renderPaletteResults() {
     { icon: '🗂️', title: 'Open Media & Voice Vault', sub: 'Browse all voice memos, photos & files', run: () => callbacks.switchMode('media') },
     { icon: '📖', title: 'Preview Compiled .oru Book', sub: 'Build & inspect inside Built-in Oru Viewer', run: () => callbacks.switchMode('viewer') },
     { icon: '🚀', title: 'Publish New Read-Only Release', sub: 'Build & release a new version for local/network subscribers', run: () => callbacks.openQuickPublishModal() },
+    { icon: '🧭', title: 'Explore & Calm Unified Stream', sub: 'Read across all followed sites with transparent local Lenses (w₂ = 0)', run: () => callbacks.openExploreTab?.('stream') },
+    { icon: '🌐', title: 'Browse Open Catalogs & Author Webring', sub: 'Discover independent websites, .oru books & import/export reading shelves', run: () => callbacks.openExploreTab?.('catalogs') },
+    { icon: '🔎', title: 'Global Offline Search', sub: 'Search across Notebooks, Feeds, installed .oru Books & Saved', run: () => callbacks.openExploreTab?.('search') },
     { icon: '📥', title: 'Subscriptions & Offline Library', sub: 'Follow websites & books, check for updates, or read offline copies', run: () => callbacks.switchMode('received') },
     { icon: '📦', title: 'Upload Static Site (.zip / .oru)', sub: 'Host & read a compiled static website archive offline', run: () => callbacks.openUploadStaticSitePanel?.() },
     { icon: '🔖', title: 'Open Saved', sub: 'Personal bookmark & clipping archive — offline articles, quotes, book pages & memos', run: () => callbacks.switchMode('saved') },
@@ -1082,19 +1085,40 @@ async function renderPaletteResults() {
         rows.push({ ...c, badge: 'Command' });
       }
     }
-    if (state.book) {
-      try {
-        const hits = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/search?q=${encodeURIComponent(q)}`);
-        for (const h of hits) {
-          rows.push({
-            icon: h.entry_icon || '📓',
-            title: h.kind === 'topic' ? h.entry_title : `${h.entry_title}`,
-            sub: h.snippet || h.folder || '',
-            badge: h.kind === 'topic' ? 'Topic' : 'Note',
-            run: () => callbacks.jumpToTopic(h.entry_slug, h.message_id),
-          });
-        }
-      } catch {}
+    try {
+      const gres = await api(`/api/search/global?q=${encodeURIComponent(q)}&limit=24`);
+      for (const h of gres.results || []) {
+        const badge =
+          h.scope === 'notebook'
+            ? 'Notebook'
+            : h.scope === 'feed'
+              ? 'Feed'
+              : h.scope === 'book'
+                ? '.oru Book'
+                : 'Saved';
+        rows.push({
+          icon: h.icon || '📄',
+          title: h.title,
+          sub: `${h.subtitle}${h.snippet ? ` — ${h.snippet}` : ''}`,
+          badge,
+          run: () => callbacks.openGlobalSearchHit?.(h),
+        });
+      }
+    } catch {
+      if (state.book) {
+        try {
+          const hits = await api(`/api/books/${encodeURIComponent(state.book.meta.slug)}/search?q=${encodeURIComponent(q)}`);
+          for (const h of hits) {
+            rows.push({
+              icon: h.entry_icon || '📓',
+              title: h.entry_title,
+              sub: h.snippet || h.folder || '',
+              badge: h.kind === 'topic' ? 'Topic' : 'Note',
+              run: () => callbacks.jumpToTopic(h.entry_slug, h.message_id),
+            });
+          }
+        } catch {}
+      }
     }
   }
 

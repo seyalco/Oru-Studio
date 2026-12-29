@@ -46,7 +46,14 @@ import {
   renderJournalView,
   renderMediaVault,
 } from './modules/views.js';
-import { initSaved, refreshSaved, renderSavedView } from './modules/saved.js';
+import { initSaved, openSavedItemById, refreshSaved, renderSavedView } from './modules/saved.js';
+import {
+  initExplore,
+  openExploreTab,
+  openGlobalSearchHit,
+  refreshExploreDirectory,
+  refreshUnifiedStream,
+} from './modules/explore.js';
 
 function applyLang(lang) {
   state.lang = lang === 'fa' ? 'fa' : 'en';
@@ -90,7 +97,7 @@ function reportFatal(message, err) {
 }
 
 function switchMode(mode, opts = {}) {
-  if (mode !== 'viewer' && mode !== 'received' && state.viewerTarget?.kind === 'received') {
+  if (mode !== 'viewer' && mode !== 'received' && mode !== 'explore' && state.viewerTarget?.kind === 'received') {
     state.viewerTarget = state.book ? { kind: 'authored', slug: state.book.meta.slug } : null;
   }
   syncRailContext();
@@ -114,6 +121,10 @@ function switchMode(mode, opts = {}) {
     }
   }
   if (mode === 'received') refreshSubscriptions();
+  if (mode === 'explore') {
+    void refreshUnifiedStream();
+    void refreshExploreDirectory();
+  }
   if (mode === 'saved') {
     renderSavedView();
     void refreshSaved({ silent: true });
@@ -405,7 +416,10 @@ const sharedCallbacks = {
   openQuickPublishModal,
   openReceivedBookInViewer,
   openSavedBookPage,
+  openSavedItemById,
   openUploadStaticSitePanel,
+  openExploreTab,
+  openGlobalSearchHit,
   refreshSubscriptions,
   checkAllSubscriptionsNow,
   /** Ctrl+K shortcut: jump straight to the Journal's upcoming queue. */
@@ -423,6 +437,7 @@ try {
   initStreamAndComposer(sharedCallbacks);
   initSecondaryViews(sharedCallbacks);
   initSaved(sharedCallbacks);
+  initExplore(sharedCallbacks);
 
   applyLang(state.lang);
   applyTheme(state.theme);

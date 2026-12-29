@@ -4,6 +4,7 @@
 mod astro_site;
 mod cache;
 mod desktop_window;
+mod explore;
 mod interactions;
 mod lan;
 mod network;
@@ -71,6 +72,7 @@ const STUDIO_MOD_TEXTMAKER: &str = include_str!("../../../ui/modules/textmaker.j
 const STUDIO_MOD_STREAM: &str = include_str!("../../../ui/modules/stream.js");
 const STUDIO_MOD_VIEWS: &str = include_str!("../../../ui/modules/views.js");
 const STUDIO_MOD_SAVED: &str = include_str!("../../../ui/modules/saved.js");
+const STUDIO_MOD_EXPLORE: &str = include_str!("../../../ui/modules/explore.js");
 
 // Branding assets served to the embedded UI (transparent PNGs under branding/).
 const STUDIO_FAVICON: &[u8] = include_bytes!("../../../branding/icons/oru-studio-64.png");
@@ -332,6 +334,18 @@ fn build_app_router(state: StudioState) -> Router {
             patch(api_patch_saved).delete(api_delete_saved),
         )
         .route("/api/saved/{id}/promote", post(api_promote_saved))
+        // Calm Discovery: Unified Stream & Lenses, Global Offline Search, Decentralized Catalogs & Packs
+        .route("/api/explore/stream", get(api_explore_stream))
+        .route("/api/search/global", get(api_global_search))
+        .route("/api/explore/directory", get(api_explore_directory))
+        .route("/api/explore/catalogs", post(api_add_catalog))
+        .route(
+            "/api/explore/catalogs/{id}/refresh",
+            post(api_refresh_catalog),
+        )
+        .route("/api/explore/catalogs/{id}", delete(api_delete_catalog))
+        .route("/api/explore/packs/export", get(api_export_pack))
+        .route("/api/explore/packs/parse", post(api_parse_pack))
         .route(
             "/api/subscriptions/{id}/storage",
             get(api_get_subscription_storage).put(api_put_subscription_storage),
@@ -660,6 +674,7 @@ async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
         "stream.js" => STUDIO_MOD_STREAM,
         "views.js" => STUDIO_MOD_VIEWS,
         "saved.js" => STUDIO_MOD_SAVED,
+        "explore.js" => STUDIO_MOD_EXPLORE,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
     (
@@ -1987,6 +2002,8 @@ async fn serve_published_received_feed(
         cover_url: None,
         updated_at: now.clone(),
         interactions: None,
+        tags: sub.tags.clone(),
+        recommends: sub.recommends.clone(),
         items: vec![oru_format::FeedItem {
             id: manifest.id,
             title: manifest.title,
@@ -3005,6 +3022,184 @@ async fn api_saved_media(
         .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+// ── CALM DISCOVERY, UNIFIED STREAM, GLOBAL SEARCH & CATALOGS ────────────────
+
+async fn api_explore_stream(
+    State(st): State<StudioState>,
+    Query(q): Query<explore::StreamQuery>,
+) -> impl IntoResponse {
+    let ws = st.workspace_dir.clone();
+    let res = tokio::task::spawn_blocking(move || explore::build_unified_stream(&ws, &q))
+        .await
+        .unwrap_or_else(|_| explore::UnifiedStreamResponse {
+            lens: "chronological".to_string(),
+            total: 0,
+            unread_total: 0,
+            items: Vec::new(),
+            tags: Vec::new(),
+            sources: Vec::new(),
+            languages: Vec::new(),
+            interest_tags: Vec::new(),
+        });
+    Json(res)
+}
+
+async fn api_global_search(
+    State(st): State<StudioState>,
+    Query(q): Query<explore::GlobalSearchQuery>,
+) -> impl IntoResponse {
+    let ws = st.workspace_dir.clone();
+    let res = tokio::task::spawn_blocking(move || explore::unified_search(&ws, &q))
+        .await
+        .unwrap_or_else(|_| explore::GlobalSearchResponse {
+            query: String::new(),
+            scope: "all".to_string(),
+            total: 0,
+            counts: explore::GlobalSearchCounts::default(),
+            results: Vec::new(),
+        });
+    Json(res)
+}
+
+async fn api_explore_directory(State(st): State<StudioState>) -> impl IntoResponse {
+    let ws = st.workspace_dir.clone();
+    let res = tokio::task::spawn_blocking(move || explore::list_explore_directory(&ws))
+        .await
+        .unwrap_or_else(|_| explore::ExploreDirectoryResponse {
+            catalogs: Vec::new(),
+            webring: Vec::new(),
+        });
+    Json(res)
+}
+
+#[derive(Deserialize)]
+struct AddCatalogRequest {
+    source: String,
+}
+
+async fn api_add_catalog(
+    State(st): State<StudioState>,
+    Json(req): Json<AddCatalogRequest>,
+) -> Response {
+    match explore::add_catalog(&st.workspace_dir, &req.source).await {
+        Ok(cat) => (StatusCode::CREATED, Json(cat)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_refresh_catalog(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match explore::refresh_catalog(&st.workspace_dir, &id).await {
+        Ok(cat) => (StatusCode::OK, Json(cat)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_catalog(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match explore::remove_catalog(&st.workspace_dir, &id) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ExportPackQuery {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    curator: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+async fn api_export_pack(
+    State(st): State<StudioState>,
+    Query(q): Query<ExportPackQuery>,
+) -> Response {
+    let fmt = q
+        .format
+        .as_deref()
+        .unwrap_or("oru")
+        .trim()
+        .to_ascii_lowercase();
+    if fmt == "opml" {
+        let xml = explore::export_opml(&st.workspace_dir, q.title.as_deref());
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/x-opml+xml; charset=utf-8"),
+        );
+        h.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=\"oru-subscriptions.opml\""),
+        );
+        return (StatusCode::OK, h, xml).into_response();
+    }
+    let cat = explore::export_personal_catalog(
+        &st.workspace_dir,
+        q.title.as_deref(),
+        q.curator.as_deref(),
+        q.description.as_deref(),
+    );
+    match serde_json::to_vec_pretty(&cat) {
+        Ok(bytes) => {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            );
+            h.insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"oru-catalog.json\""),
+            );
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ParsePackRequest {
+    content: String,
+}
+
+async fn api_parse_pack(
+    State(st): State<StudioState>,
+    Json(req): Json<ParsePackRequest>,
+) -> Response {
+    match explore::parse_import_pack(&st.workspace_dir, &req.content) {
+        Ok(parsed) => (StatusCode::OK, Json(parsed)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_list_subscriptions(State(st): State<StudioState>) -> impl IntoResponse {
@@ -6612,6 +6807,152 @@ Rendered identically in Studio and compiled .oru!
             .await
             .unwrap();
         assert!(remote_html_v2.contains("Remote Zip V2"));
+    }
+
+    #[tokio::test]
+    async fn explore_unified_stream_global_search_catalogs_and_packs_e2e() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        let state = StudioState::new(ws.to_path_buf(), 0);
+        let app = build_app_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. Seed a personal notebook + upload a static site so global search spans scopes.
+        let book = create_book(ws, "Architecture Notes", Some("arch-notes"), Some("Author"), Some("en")).unwrap();
+        seed_entry(ws, &book.meta.slug, "notes");
+        let zip_bytes = make_test_static_site_zip("Calm Web Guide", "Decentralized Reading Guide");
+        let up = client
+            .post(format!("{base}/api/subscriptions/upload?filename=calm-web.zip"))
+            .header("content-type", "application/octet-stream")
+            .body(zip_bytes)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status(), StatusCode::CREATED);
+
+        // 2. Unified stream includes the uploaded offline static site under Deep Reads.
+        let stream: serde_json::Value = client
+            .get(format!("{base}/api/explore/stream?lens=deep"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(stream["lens"], "deep");
+        assert!(stream["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["title"] == "Calm Web Guide"));
+
+        // 3. Global offline search finds the uploaded `.oru` book AND notebook.
+        let gsearch: serde_json::Value = client
+            .get(format!("{base}/api/search/global?q=Calm"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(gsearch["counts"]["books"].as_u64().unwrap() >= 1);
+
+        // 4. Explore directory ships with the starter catalog; adding a static HTTP `oru-catalog.json` works.
+        let dir0: serde_json::Value = client
+            .get(format!("{base}/api/explore/directory"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!dir0["catalogs"].as_array().unwrap().is_empty());
+
+        let remote_cat = json!({
+            "oru_catalog_version": "1.0",
+            "catalog_id": "indie-test-shelf",
+            "title": "Indie Tech & Design",
+            "description": "Curated static blogs",
+            "icon": "🌿",
+            "updated_at": "2026-12-29T00:00:00Z",
+            "entries": [{
+                "title": "Example Independent Blog",
+                "url": "https://indie.example.org",
+                "kind": "oru",
+                "language": "en",
+                "dir": "ltr",
+                "tags": ["design", "indieweb"]
+            }]
+        });
+        let cat_body = serde_json::to_vec(&remote_cat).unwrap();
+        let cat_router = Router::new().route(
+            "/oru-catalog.json",
+            get(move || {
+                let b = cat_body.clone();
+                async move { ([(header::CONTENT_TYPE, "application/json")], b) }
+            }),
+        );
+        let cat_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cat_addr = cat_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(cat_listener, cat_router).await.unwrap() });
+        let cat_url = format!("http://{cat_addr}/oru-catalog.json");
+
+        let add_cat = client
+            .post(format!("{base}/api/explore/catalogs"))
+            .json(&json!({ "source": cat_url }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(add_cat.status(), StatusCode::CREATED);
+        let added_cat: serde_json::Value = add_cat.json().await.unwrap();
+        let cat_id = added_cat["id"].as_str().unwrap().to_string();
+
+        let dir1: serde_json::Value = client
+            .get(format!("{base}/api/explore/directory"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(dir1["catalogs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == cat_id && c["title"] == "Indie Tech & Design"));
+
+        // 5. Pack export (JSON + OPML) & pack parse work seamlessly.
+        let exp_json = client
+            .get(format!("{base}/api/explore/packs/export?format=oru"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(exp_json.status(), StatusCode::OK);
+        let exp_opml = client
+            .get(format!("{base}/api/explore/packs/export?format=opml"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(exp_opml.contains("<opml version=\"2.0\">"));
+
+        let parsed: serde_json::Value = client
+            .post(format!("{base}/api/explore/packs/parse"))
+            .json(&json!({ "content": serde_json::to_string(&remote_cat).unwrap() }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(parsed["format"], "oru_catalog");
+        assert_eq!(parsed["entries"].as_array().unwrap().len(), 1);
     }
 
 }

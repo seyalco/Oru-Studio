@@ -26,7 +26,8 @@ use crate::astro_site::{
 use crate::workspace::{now_rfc3339, Result, StudioError};
 use oru_format::{
     normalize_public_download_url, sha256_file, sha256_hex, validate_archive_path, Author,
-    FeedInteractions, OmittedAsset, OruArchive, OruFeed, SyncManifest, SyncPolicy,
+    FeedInteractions, FeedRecommendation, OmittedAsset, OruArchive, OruFeed, SyncManifest,
+    SyncPolicy,
 };
 use oru_maker_core::{import_archive_to_oru, ManifestOverride};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED};
@@ -132,6 +133,12 @@ pub struct ReceivedSubscription {
     /// Optional `objects_base` from the sync manifest (defaults to `objects`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_objects_base: Option<String>,
+    /// Optional author-declared discovery tags (from `oru-feed.json`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Optional author Blogroll / Webring recommendations (from `oru-feed.json`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommends: Vec<FeedRecommendation>,
 }
 
 fn default_site_kind() -> String {
@@ -248,6 +255,8 @@ enum ResolvedSource {
         dir: Option<String>,
         favicon_url: Option<String>,
         interactions: Option<FeedInteractions>,
+        tags: Vec<String>,
+        recommends: Vec<FeedRecommendation>,
     },
     HttpSync {
         sync_url: String,
@@ -278,6 +287,8 @@ enum ResolvedSource {
         language: Option<String>,
         dir: Option<String>,
         favicon_url: Option<String>,
+        tags: Vec<String>,
+        recommends: Vec<FeedRecommendation>,
     },
     LocalSync {
         base_dir: PathBuf,
@@ -853,6 +864,8 @@ pub async fn add_subscription(
         interactions: None,
         sync_manifest_url: None,
         sync_objects_base: None,
+        tags: Vec::new(),
+        recommends: Vec::new(),
     };
     apply_resolved_metadata(&mut sub, &resolved);
     reg.subscriptions.push(sub.clone());
@@ -1641,6 +1654,8 @@ pub fn upload_static_site_archive(
             interactions: None,
             sync_manifest_url: None,
             sync_objects_base: None,
+            tags: Vec::new(),
+            recommends: Vec::new(),
         };
         reg.subscriptions.push(sub.clone());
         sub
@@ -1678,10 +1693,18 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             favicon_url,
             interactions,
             sync_manifest_url,
+            tags,
+            recommends,
             ..
         } => {
             if interactions.is_some() {
                 sub.interactions = interactions.clone();
+            }
+            if !tags.is_empty() {
+                sub.tags = tags.clone();
+            }
+            if !recommends.is_empty() {
+                sub.recommends = recommends.clone();
             }
             if sync_manifest_url.is_some() {
                 sub.sync_manifest_url = sync_manifest_url.clone();
@@ -1731,8 +1754,16 @@ fn apply_resolved_metadata(sub: &mut ReceivedSubscription, resolved: &ResolvedSo
             language,
             dir,
             favicon_url,
+            tags,
+            recommends,
             ..
         } => {
+            if !tags.is_empty() {
+                sub.tags = tags.clone();
+            }
+            if !recommends.is_empty() {
+                sub.recommends = recommends.clone();
+            }
             sub.book_id = book_id.clone();
             sub.title = title.clone();
             if !author.is_empty() {
@@ -2071,6 +2102,8 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
             dir,
             favicon_url: feed.cover_url.clone(),
             interactions: feed.interactions.clone(),
+            tags: feed.tags.clone(),
+            recommends: feed.recommends.clone(),
         });
     }
 
@@ -2137,6 +2170,8 @@ async fn resolve_http_source(workspace_dir: &Path, raw_url: &str) -> Result<Reso
                                         dir,
                                         favicon_url: html_favicon.or_else(|| feed.cover_url.clone()),
                                         interactions: feed.interactions.clone(),
+                                        tags: feed.tags.clone(),
+                                        recommends: feed.recommends.clone(),
                                     });
                                 }
                             }
@@ -2282,6 +2317,8 @@ fn resolve_local_feed(feed_path: &Path) -> Result<ResolvedSource> {
         language,
         dir,
         favicon_url: feed.cover_url.clone(),
+        tags: feed.tags.clone(),
+        recommends: feed.recommends.clone(),
     })
 }
 
