@@ -538,10 +538,10 @@ fn gc_saved_media(workspace_dir: &Path) -> Vec<String> {
                 continue;
             }
             let name = ent.file_name().to_string_lossy().to_string();
-            if name.ends_with(".tmp") || !referenced.contains(&name) {
-                if std::fs::remove_file(&path).is_ok() {
-                    removed.push(name);
-                }
+            if (name.ends_with(".tmp") || !referenced.contains(&name))
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed.push(name);
             }
         }
     }
@@ -764,10 +764,10 @@ fn build_saved_item(
         let explicit_note = req.note.as_deref().map(str::trim).unwrap_or("");
         if !explicit_note.is_empty() {
             item.note = explicit_note.to_string();
-        } else if existing.is_none() || item.note.trim().is_empty() {
-            if !existing_note.trim().is_empty() {
-                item.note = existing_note.trim().to_string();
-            }
+        } else if (existing.is_none() || item.note.trim().is_empty())
+            && !existing_note.trim().is_empty()
+        {
+            item.note = existing_note.trim().to_string();
         }
         // Initial tags from the post if user did not specify any and this is a new save.
         if req.tags.is_none() && existing.is_none() {
@@ -784,36 +784,34 @@ fn build_saved_item(
     }
 
     // Memo / quote without Feed snapshot: synthesize safe offline HTML.
-    if item.kind == "memo" || (item.kind == "quote" && item.content_html.trim().is_empty()) {
-        if item.content_html.trim().is_empty() {
-            let text = if item.kind == "quote" {
-                item.quote_text
-                    .clone()
-                    .or_else(|| req.summary.clone())
-                    .unwrap_or_default()
+    if (item.kind == "memo" || item.kind == "quote") && item.content_html.trim().is_empty() {
+        let text = if item.kind == "quote" {
+            item.quote_text
+                .clone()
+                .or_else(|| req.summary.clone())
+                .unwrap_or_default()
+        } else {
+            req.summary
+                .clone()
+                .or_else(|| req.content_html.clone())
+                .or_else(|| req.quote_text.clone())
+                .or_else(|| req.note.clone())
+                .unwrap_or_default()
+        };
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            if item.kind == "quote" {
+                item.content_html = format!(
+                    "<blockquote><p>{}</p></blockquote>",
+                    html_escape(trimmed)
+                );
             } else {
-                req.summary
-                    .clone()
-                    .or_else(|| req.content_html.clone())
-                    .or_else(|| req.quote_text.clone())
-                    .or_else(|| req.note.clone())
-                    .unwrap_or_default()
-            };
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                if item.kind == "quote" {
-                    item.content_html = format!(
-                        "<blockquote><p>{}</p></blockquote>",
-                        html_escape(trimmed)
-                    );
-                } else {
-                    let slug_map = HashMap::new();
-                    item.content_html =
-                        crate::renderer::render_markdown_for_studio(trimmed, "saved", &slug_map);
-                }
-                if item.summary.trim().is_empty() {
-                    item.summary = trimmed.chars().take(280).collect();
-                }
+                let slug_map = HashMap::new();
+                item.content_html =
+                    crate::renderer::render_markdown_for_studio(trimmed, "saved", &slug_map);
+            }
+            if item.summary.trim().is_empty() {
+                item.summary = trimmed.chars().take(280).collect();
             }
         }
     }

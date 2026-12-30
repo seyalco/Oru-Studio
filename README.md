@@ -5,7 +5,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE)
 [![Website & Guides](https://img.shields.io/badge/Website-Docs_%26_Story-10b981?style=flat-square)](https://seyalco.github.io/Oru-Studio-Site/)
 [![Engine: Oru-Maker-Core](https://img.shields.io/badge/Engine-Oru--Maker--Core-0ea5e9?style=flat-square)](https://github.com/seyalco/Oru-Maker-Core)
-[![Reader: Oru-Viewer](https://img.shields.io/badge/Reader-Oru--Viewer-6366f1?style=flat-square)](https://github.com/seyalco/Oru-Viewer)
+[![Viewer Core: Oru-Viewer-Core](https://img.shields.io/badge/Viewer_Core-Oru--Viewer--Core-6366f1?style=flat-square)](https://github.com/seyalco/Oru-Viewer-Core)
 
 > **Zero-friction standalone desktop studio and hackable base Astro book template for creating rich offline `.oru` interactive books, courses, serialized novels, and personal knowledge archives.**
 
@@ -33,7 +33,7 @@ flowchart LR
     C -->|Packs deterministic| O[".oru Archive (HTML + Local Voice/Image/Video Media)"]
     C -->|Optional handout| H["Standalone .html"]
     C -->|Optional feed| F["oru-feed.json (Static Host)"]
-    O --> V["Oru Viewer (Desktop & Mobile Reader)"]
+    O --> V["Oru Viewer Core (Built-in & Reusable Reader Engine)"]
     F -->|SHA-256 Verified Updates| V
 ```
 

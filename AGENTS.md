@@ -4,7 +4,7 @@
 
 **Strict Ecosystem Boundaries:**
 - **Packaging, offline auditing, deterministic `.oru` ZIP generation, `--single-html`, and `oru-feed.json` publishing** belong strictly to **`oru-maker-core`** (synced with **[Oru-Maker-Core](https://github.com/seyalco/Oru-Maker-Core)**). Never duplicate ZIP packing or format-validation logic inside Studio HTTP/UI handlers.
-- **Reading, library sync, and BYOK AI translation** belong exclusively to **[Oru-Viewer](https://github.com/seyalco/Oru-Viewer)**.
+- **The reusable viewer engine, zero-extract protocol core, and BYOK AI translation core** live in **[Oru-Viewer-Core](https://github.com/seyalco/Oru-Viewer-Core)** (with **Oru Studio** as its flagship end-user application).
 - **Zero cloud lock-in:** Never require Cloudflare R2, S3, D1, Workers, or remote accounts to create, store media in, preview, or export a book.
 
 Before changing workspace layout, base template structure, media handling, or build pipelines, read **[docs/foundation/](docs/foundation/README.md)** and **[docs/architecture.md](docs/architecture.md)**.

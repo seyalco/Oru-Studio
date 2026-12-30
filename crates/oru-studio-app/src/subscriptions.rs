@@ -2884,6 +2884,7 @@ fn resolve_local_zip(zip_path: &Path) -> Result<ResolvedSource> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn receive_http_cas_delta(
     client: &Client,
     sync_manifest_url: &str,

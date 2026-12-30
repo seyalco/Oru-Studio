@@ -37,7 +37,7 @@ fn default_sync_policy() -> SyncPolicy {
 }
 fn default_sync_interval() -> u32 { 30 }
 fn default_max_total_cache() -> Option<u64> { Some(5 * GB) }
-fn default_site_cache() -> Option<u64> { Some(1 * GB) }
+fn default_site_cache() -> Option<u64> { Some(GB) }
 fn default_keep_ttl() -> Option<u64> { Some(30 * 24 * 60 * 60) }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1367,9 +1367,9 @@ mod tests {
             zw.start_file("site/index.html", opts_d).unwrap();
             zw.write_all(b"<h1>Core text survives</h1>").unwrap();
             zw.start_file("site/media/photo.jpg", opts_s).unwrap();
-            zw.write_all(&vec![1u8; 100]).unwrap();
+            zw.write_all(&[1u8; 100]).unwrap();
             zw.start_file("site/media/voice.ogg", opts_s).unwrap();
-            zw.write_all(&vec![2u8; 300]).unwrap();
+            zw.write_all(&[2u8; 300]).unwrap();
             zw.finish().unwrap();
         }
         let make_sub = |id: &str, pinned: bool, quota: Option<u64>| serde_json::json!({

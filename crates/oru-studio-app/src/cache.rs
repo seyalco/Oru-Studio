@@ -415,6 +415,7 @@ impl WorkspaceCache {
         Ok(book.backlinks.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn entry_messages_page(
         &self,
         workspace_dir: &Path,

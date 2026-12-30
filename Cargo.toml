@@ -7,12 +7,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/seyalco/Oru-Studio"
-homepage = "https://github.com/seyalco/Oru-Studio"
-authors = ["Seyal Zavira <seyal@seyalcraft.net>"]
 
 [workspace.dependencies]
 oru-format = { path = "crates/oru-format" }
