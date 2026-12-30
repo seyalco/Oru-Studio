@@ -14,6 +14,7 @@
 use std::path::Path;
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum NativeWindowOutcome {
     /// Native desktop window opened and was closed cleanly by the user.
     ClosedByUser,
