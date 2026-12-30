@@ -5,7 +5,9 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -59,7 +61,13 @@ public class MainActivity extends Activity {
     private static final int BG_DARK = Color.parseColor("#0B0F19");
     private static final int FG_PRIMARY = Color.parseColor("#EDF2F7");
     private static final int FG_MUTED = Color.parseColor("#8B9BB4");
+    private static final int BG_LIGHT = Color.parseColor("#F5F2EB");
+    private static final int BAR_LIGHT = Color.parseColor("#EBE5D9");
+    private static final int FG_LIGHT_PRIMARY = Color.parseColor("#18181B");
+    private static final int FG_LIGHT_MUTED = Color.parseColor("#6B665D");
     private static final int ACCENT = Color.parseColor("#6366F1");
+    private static final String PREFS_NAME = "oru_studio_prefs";
+    private static final String PREF_THEME = "theme";
 
     private static volatile boolean nativeLoaded;
     private static volatile String nativeLoadError;
@@ -91,19 +99,22 @@ public class MainActivity extends Activity {
     private volatile boolean pageReady;
     private volatile String pendingDeepLink;
     private volatile boolean immersiveFullscreen;
+    private volatile boolean lightThemeActive;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         captureDeepLinkIntent(getIntent());
-        configureSystemBars();
+        lightThemeActive = resolveInitialLightTheme();
+        configureSystemBars(lightThemeActive);
         requestNeededPermissions();
 
+        int bg = lightThemeActive ? BG_LIGHT : BG_DARK;
         rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(BG_DARK);
+        rootLayout.setBackgroundColor(bg);
 
         web = new WebView(this);
-        web.setBackgroundColor(BG_DARK);
+        web.setBackgroundColor(bg);
         rootLayout.addView(web, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -148,12 +159,45 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean resolveInitialLightTheme() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String saved = prefs.getString(PREF_THEME, null);
+        if ("light".equals(saved)) return true;
+        if ("dark".equals(saved)) return false;
+        int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return nightMask != Configuration.UI_MODE_NIGHT_YES;
+    }
+
     @SuppressWarnings("deprecation")
-    private void configureSystemBars() {
+    private void configureSystemBars(boolean isLight) {
+        lightThemeActive = isLight;
         Window window = getWindow();
+        if (window == null) return;
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(BG_DARK);
-        window.setNavigationBarColor(BG_DARK);
+        int barColor = isLight ? BAR_LIGHT : BG_DARK;
+        window.setStatusBarColor(barColor);
+        window.setNavigationBarColor(barColor);
+        if (rootLayout != null) rootLayout.setBackgroundColor(isLight ? BG_LIGHT : BG_DARK);
+        if (web != null) web.setBackgroundColor(isLight ? BG_LIGHT : BG_DARK);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ctrl = window.getInsetsController();
+            if (ctrl != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(isLight ? mask : 0, mask);
+            }
+        } else if (!immersiveFullscreen) {
+            View decor = window.getDecorView();
+            int flags = 0;
+            if (isLight) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            }
+            decor.setSystemUiVisibility(flags);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -190,7 +234,7 @@ public class MainActivity extends Activity {
                                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
             } else {
-                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                configureSystemBars(lightThemeActive);
             }
         }
     }
@@ -207,7 +251,7 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackgroundColor(BG_DARK);
+        box.setBackgroundColor(lightThemeActive ? BG_LIGHT : BG_DARK);
         int pad = dp(32);
         box.setPadding(pad, pad, pad, pad);
 
@@ -219,7 +263,7 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
-        title.setTextColor(FG_PRIMARY);
+        title.setTextColor(lightThemeActive ? FG_LIGHT_PRIMARY : FG_PRIMARY);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setGravity(Gravity.CENTER);
@@ -236,7 +280,7 @@ public class MainActivity extends Activity {
 
         splashStatus = new TextView(this);
         splashStatus.setText("Starting your offline notebook…");
-        splashStatus.setTextColor(FG_MUTED);
+        splashStatus.setTextColor(lightThemeActive ? FG_LIGHT_MUTED : FG_MUTED);
         splashStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         splashStatus.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
@@ -482,6 +526,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setFullscreen(boolean enabled) {
             runOnUiThread(() -> applyImmersiveFullscreen(enabled));
+        }
+
+        @JavascriptInterface
+        public void setTheme(String theme) {
+            final boolean isLight = "light".equalsIgnoreCase(theme);
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_THEME, isLight ? "light" : "dark")
+                    .apply();
+            runOnUiThread(() -> configureSystemBars(isLight));
         }
 
         @JavascriptInterface

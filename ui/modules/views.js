@@ -556,10 +556,11 @@ export function initSecondaryViews(cbs) {
   // Always push Studio's active Dark / Warm Paper theme into the embedded .oru book on every navigation!
   document.getElementById('builtinViewerFrame')?.addEventListener('load', () => {
     const vf = document.getElementById('builtinViewerFrame');
+    const effectiveTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
     try {
-      vf?.contentDocument?.documentElement?.setAttribute('data-theme', state.theme);
+      vf?.contentDocument?.documentElement?.setAttribute('data-theme', effectiveTheme);
     } catch {}
-    vf?.contentWindow?.postMessage({ type: 'oru:theme', theme: state.theme }, '*');
+    vf?.contentWindow?.postMessage({ type: 'oru:theme', theme: effectiveTheme }, '*');
     updateViewerSavePageButton();
   });
 

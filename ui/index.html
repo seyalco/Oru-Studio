@@ -7,6 +7,17 @@
     <title>Oru Studio — Personal Topic Wiki, Diary &amp; .oru Publisher</title>
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/logo.png" />
+    <script>
+      (function () {
+        try {
+          var p = localStorage.getItem('oru-studio-theme') || 'system';
+          var t = (p === 'light' || p === 'dark') ? p : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          document.documentElement.setAttribute('data-theme', t);
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', t === 'light' ? '#ebe5d9' : '#0b0f19');
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -890,6 +901,14 @@
             <div class="card stack">
               <h2>⚙️ Studio Preferences</h2>
               <div class="row-2">
+                <label>
+                  <span>Appearance Theme</span>
+                  <select id="uiThemeSelect">
+                    <option value="system">💻 Follow System (Auto)</option>
+                    <option value="light">☀️ Warm Paper Light</option>
+                    <option value="dark">🌙 Midnight Dark</option>
+                  </select>
+                </label>
                 <label>
                   <span>Interface Language (English default until v1.0)</span>
                   <select id="uiLangSelect">

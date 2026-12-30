@@ -12,7 +12,7 @@
   flex: 0 0 3.75rem;
   background: var(--rail-bg);
   color: var(--rail-fg);
-  border-inline-end: 1px solid rgba(255, 255, 255, 0.06);
+  border-inline-end: 1px solid var(--rail-border);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -43,7 +43,7 @@
   justify-content: center;
   transition: background 0.15s ease, transform 0.14s ease;
 }
-.rail-brand-btn:hover { background: rgba(255, 255, 255, 0.08); transform: scale(1.05); }
+.rail-brand-btn:hover { background: var(--rail-hover); transform: scale(1.05); }
 .rail-brand-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rail-brand {
   inline-size: 2.25rem;
@@ -51,9 +51,9 @@
   display: block;
   user-select: none;
   -webkit-user-drag: none;
-  filter: drop-shadow(0 3px 7px rgba(0, 0, 0, 0.4));
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.22));
 }
-.rail-divider { inline-size: 1.75rem; block-size: 1px; background: rgba(255, 255, 255, 0.1); margin-block: 0.15rem; }
+.rail-divider { inline-size: 1.75rem; block-size: 1px; background: var(--rail-border); margin-block: 0.15rem; }
 .rail-btn {
   position: relative;
   inline-size: 2.55rem;
@@ -69,7 +69,7 @@
   justify-content: center;
   transition: background 0.15s ease, color 0.15s ease;
 }
-.rail-btn:hover { background: rgba(255, 255, 255, 0.08); color: #e2e8f0; }
+.rail-btn:hover { background: var(--rail-hover); color: var(--rail-hover-fg); }
 .rail-btn.active {
   background: var(--accent);
   color: #fff;
@@ -336,6 +336,17 @@
   opacity: 0.98;
   background: rgba(15, 23, 42, 0.94);
   transform: scale(1.03);
+}
+:root:not([data-theme="dark"]) .fullscreen-exit-btn {
+  background: rgba(255, 253, 249, 0.85);
+  color: #18181b;
+  border-color: rgba(24, 24, 27, 0.18);
+  box-shadow: 0 6px 18px rgba(24, 24, 27, 0.14);
+}
+:root:not([data-theme="dark"]) .fullscreen-exit-btn:hover,
+:root:not([data-theme="dark"]) .fullscreen-exit-btn:focus-visible,
+:root:not([data-theme="dark"]) .fullscreen-exit-btn:active {
+  background: #fffdf9;
 }
 body.is-fullscreen .nav-rail,
 body.is-fullscreen .viewer-toolbar,

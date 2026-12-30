@@ -64,18 +64,49 @@ function applyLang(lang) {
   if (sel) sel.value = state.lang;
 }
 
+const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+function resolveEffectiveTheme(pref) {
+  if (pref === 'light' || pref === 'dark') return pref;
+  return systemDarkQuery.matches ? 'dark' : 'light';
+}
+
 function applyTheme(t) {
-  state.theme = t === 'light' ? 'light' : 'dark';
-  localStorage.setItem('oru-studio-theme', state.theme);
-  document.documentElement.setAttribute('data-theme', state.theme);
+  const pref = t === 'light' || t === 'dark' || t === 'system' ? t : 'system';
+  state.theme = pref;
+  localStorage.setItem('oru-studio-theme', pref);
+  const resolved = resolveEffectiveTheme(pref);
+  document.documentElement.setAttribute('data-theme', resolved);
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', resolved === 'light' ? '#ebe5d9' : '#0b0f19');
+
+  const toggleBtn = document.getElementById('themeToggle');
+  if (toggleBtn) {
+    toggleBtn.textContent = resolved === 'dark' ? '☀️' : '🌙';
+    toggleBtn.title = resolved === 'dark' ? 'Switch to Warm Paper Light Theme' : 'Switch to Midnight Dark Theme';
+  }
+  const sel = document.getElementById('uiThemeSelect');
+  if (sel) sel.value = pref;
+
+  try {
+    if (window.OruAndroid && typeof window.OruAndroid.setTheme === 'function') {
+      window.OruAndroid.setTheme(resolved);
+    }
+  } catch {}
+
   const vf = document.getElementById('builtinViewerFrame');
   try {
-    vf?.contentDocument?.documentElement?.setAttribute('data-theme', state.theme);
+    vf?.contentDocument?.documentElement?.setAttribute('data-theme', resolved);
   } catch {}
   if (vf?.contentWindow) {
-    vf.contentWindow.postMessage({ type: 'oru:theme', theme: state.theme }, '*');
+    vf.contentWindow.postMessage({ type: 'oru:theme', theme: resolved }, '*');
   }
 }
+
+systemDarkQuery.addEventListener?.('change', () => {
+  if (state.theme === 'system') applyTheme('system');
+});
 
 function syncRailContext() {
   const isReadOnlyContext = state.viewerTarget?.kind === 'received';
@@ -434,9 +465,13 @@ document.addEventListener('fullscreenchange', () => {
 document.querySelectorAll('.rail-btn[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => switchMode(btn.dataset.mode));
 });
-document.getElementById('themeToggle').addEventListener('click', () =>
-  applyTheme(state.theme === 'dark' ? 'light' : 'dark')
-);
+document.getElementById('themeToggle')?.addEventListener('click', () => {
+  const cur = resolveEffectiveTheme(state.theme);
+  applyTheme(cur === 'dark' ? 'light' : 'dark');
+});
+document.getElementById('uiThemeSelect')?.addEventListener('change', (e) => {
+  applyTheme(e.target.value);
+});
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'F11') {

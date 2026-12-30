@@ -301,7 +301,7 @@ export const TM_COMPONENTS = [
 
 export const state = {
   lang: localStorage.getItem('oru-studio-lang') || 'en',
-  theme: localStorage.getItem('oru-studio-theme') || 'dark',
+  theme: localStorage.getItem('oru-studio-theme') || 'system',
   sendShortcut: localStorage.getItem('oru-studio-send-shortcut') || 'enter', // 'enter' | 'ctrl-enter'
   editMode: localStorage.getItem('oru-studio-edit-mode') || 'instant', // 'instant' | 'textmaker'
   activeMode: 'notebook',

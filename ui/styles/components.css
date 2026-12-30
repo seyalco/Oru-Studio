@@ -2756,7 +2756,46 @@ dialog.palette-dlg { padding: 0; inline-size: min(38rem, 94vw); overflow: hidden
 .explore-stream-card:hover {
   border-color: var(--border-strong);
   transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--shadow-md);
+}
+
+/* WARM PAPER LIGHT THEME CONTRAST & HARMONY POLISH */
+:root:not([data-theme="dark"]) .author-source-pill {
+  color: #047857;
+  background: rgba(5, 150, 105, 0.11);
+  border-color: rgba(4, 120, 87, 0.3);
+}
+:root:not([data-theme="dark"]) .rss-site-pill {
+  color: #0369a1;
+  background: rgba(3, 105, 161, 0.1);
+  border-color: rgba(3, 105, 161, 0.28);
+}
+:root:not([data-theme="dark"]) .schedule-status.is-past {
+  color: #b45309;
+  background: rgba(180, 83, 9, 0.12);
+}
+:root:not([data-theme="dark"]) .feed-react-row .is-liked {
+  color: #be123c;
+  background: rgba(190, 18, 60, 0.1);
+  border-color: rgba(190, 18, 60, 0.35);
+}
+:root:not([data-theme="dark"]) .log-pre {
+  background: var(--surface-2);
+  color: var(--fg);
+  border: 1px solid var(--border);
+}
+:root:not([data-theme="dark"]) .msg-bubble {
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
+}
+:root:not([data-theme="dark"]) .msg-audio-player {
+  background: var(--surface-2);
+}
+:root:not([data-theme="dark"]) .toast {
+  background: #18181b;
+  color: #fffdf9;
+}
+:root:not([data-theme="dark"]) .sub-card.has-update {
+  box-shadow: 0 0 0 1px rgba(180, 83, 9, 0.28), var(--shadow-sm);
 }
 .explore-stream-card.is-unread {
   border-inline-start: 3px solid var(--accent);
