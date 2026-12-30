@@ -105,18 +105,37 @@ pub fn pack_astro_project(opts: &PackOptions) -> Result<PackResult> {
     pack_dist_directory(&info.root, &dist_dir, opts)
 }
 
+/// Creates a unique staging directory inside a guaranteed-writable location.
+/// Prefers `preferred_parent` (e.g. next to the destination `.oru` inside the app workspace)
+/// so Android and sandboxed hosts never fail with `EACCES` on `/data/local/tmp`, falling back
+/// to `std::env::temp_dir()`.
+fn create_staging_dir(preferred_parent: Option<&Path>, prefix: &str) -> Result<PathBuf> {
+    let unique = format!(
+        ".{prefix}-{}-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        STAGING_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    if let Some(parent) = preferred_parent.filter(|p| !p.as_os_str().is_empty()) {
+        if std::fs::create_dir_all(parent).is_ok() {
+            let candidate = parent.join(&unique);
+            if std::fs::create_dir_all(&candidate).is_ok() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let fallback = std::env::temp_dir().join(&unique);
+    std::fs::create_dir_all(&fallback)?;
+    Ok(fallback)
+}
+
 /// Audits and packages an already-compiled static directory into a deterministic `.oru` archive.
 pub fn pack_dist_directory(
     project_root: &Path,
     dist_dir: &Path,
     opts: &PackOptions,
 ) -> Result<PackResult> {
-    let staging = std::env::temp_dir().join(format!(
-        "oru-maker-stage-{}-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
-        STAGING_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let staging = create_staging_dir(opts.output_oru.parent(), "oru-maker-stage")?;
     let staged_site = staging.join("site");
     let res = (|| -> Result<PackResult> {
         let mut audit =
@@ -541,12 +560,7 @@ pub fn import_archive_to_oru(
         None
     };
 
-    let staging = std::env::temp_dir().join(format!(
-        "oru-static-zip-{}-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
-        STAGING_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let staging = create_staging_dir(output_oru.parent(), "oru-static-zip")?;
     let staging_dist = staging.join("dist");
 
     let res = (|| -> Result<ImportedArchiveResult> {

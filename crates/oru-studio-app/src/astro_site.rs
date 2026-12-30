@@ -873,14 +873,23 @@ fn compile_entries_to_oru(
     dest_path: &Path,
 ) -> Result<usize> {
     let unique = format!(
-        "oru-rss-{}-{}",
+        ".oru-rss-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    let temp_root = std::env::temp_dir().join(unique);
+    let temp_root = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|parent| {
+            std::fs::create_dir_all(parent).ok()?;
+            let cand = parent.join(&unique);
+            std::fs::create_dir_all(&cand).ok()?;
+            Some(cand)
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join(&unique));
     let _guard = TempDirGuard(temp_root.clone());
     let book_dir = temp_root.join("rss-book");
     std::fs::create_dir_all(book_dir.join("public"))?;

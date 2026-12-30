@@ -378,8 +378,16 @@ public class MainActivity extends Activity {
                     errLog.delete();
                 }
 
+                File tmpDir = new File(getCacheDir(), "tmp");
+                if (!tmpDir.isDirectory() && !tmpDir.mkdirs()) {
+                    throw new IllegalStateException("Could not create temp directory: " + tmpDir);
+                }
+
                 Os.setenv("ORU_WORKSPACE_DIR", ws.getAbsolutePath(), true);
                 Os.setenv("ORU_ERROR_LOG", errLog.getAbsolutePath(), true);
+                Os.setenv("TMPDIR", tmpDir.getAbsolutePath(), true);
+                Os.setenv("TEMP", tmpDir.getAbsolutePath(), true);
+                Os.setenv("TMP", tmpDir.getAbsolutePath(), true);
 
                 int boundPort = nativeStartServer(PORT);
                 if (boundPort <= 0) {
