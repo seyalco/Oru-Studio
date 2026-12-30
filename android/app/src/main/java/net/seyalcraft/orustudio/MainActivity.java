@@ -106,7 +106,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         captureDeepLinkIntent(getIntent());
         lightThemeActive = resolveInitialLightTheme();
-        configureSystemBars(lightThemeActive);
         requestNeededPermissions();
 
         int bg = lightThemeActive ? BG_LIGHT : BG_DARK;
@@ -125,6 +124,10 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         setContentView(rootLayout);
+        installFullscreenRevealListener();
+        // Configure system bar colors & light/dark icon contrast ONLY after setContentView()
+        // so PhoneWindow's DecorView & WindowInsetsController are safely initialized on Android 11+.
+        rootLayout.post(() -> configureSystemBars(lightThemeActive));
         configureWebView(web);
         bootEmbeddedRuntime();
     }
@@ -160,82 +163,131 @@ public class MainActivity extends Activity {
     }
 
     private boolean resolveInitialLightTheme() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String saved = prefs.getString(PREF_THEME, null);
-        if ("light".equals(saved)) return true;
-        if ("dark".equals(saved)) return false;
-        int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        return nightMask != Configuration.UI_MODE_NIGHT_YES;
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String saved = prefs.getString(PREF_THEME, null);
+            if ("light".equals(saved)) return true;
+            if ("dark".equals(saved)) return false;
+            int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return nightMask != Configuration.UI_MODE_NIGHT_YES;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to resolve initial theme; defaulting to dark", t);
+            return false;
+        }
+    }
+
+    private void notifyWebRevealFullscreenExit() {
+        if (!immersiveFullscreen || !pageReady || web == null) return;
+        runOnUiThread(() -> {
+            if (web != null) {
+                web.evaluateJavascript(
+                        "(function(){try{if(window.__oruRevealFullscreenExit)window.__oruRevealFullscreenExit();}catch(e){}})()",
+                        null);
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void installFullscreenRevealListener() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && rootLayout != null) {
+                rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+                    if (immersiveFullscreen && insets.isVisible(WindowInsets.Type.statusBars())) {
+                        notifyWebRevealFullscreenExit();
+                    }
+                    return v.onApplyWindowInsets(insets);
+                });
+            } else {
+                Window window = getWindow();
+                if (window != null) {
+                    window.getDecorView().setOnSystemUiVisibilityChangeListener(visibility -> {
+                        if (immersiveFullscreen && (visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
+                            notifyWebRevealFullscreenExit();
+                        }
+                    });
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not attach fullscreen reveal listener", t);
+        }
     }
 
     @SuppressWarnings("deprecation")
     private void configureSystemBars(boolean isLight) {
         lightThemeActive = isLight;
-        Window window = getWindow();
-        if (window == null) return;
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        int barColor = isLight ? BAR_LIGHT : BG_DARK;
-        window.setStatusBarColor(barColor);
-        window.setNavigationBarColor(barColor);
-        if (rootLayout != null) rootLayout.setBackgroundColor(isLight ? BG_LIGHT : BG_DARK);
-        if (web != null) web.setBackgroundColor(isLight ? BG_LIGHT : BG_DARK);
+        try {
+            Window window = getWindow();
+            if (window == null) return;
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            int barColor = isLight ? BAR_LIGHT : BG_DARK;
+            window.setStatusBarColor(barColor);
+            window.setNavigationBarColor(barColor);
+            if (rootLayout != null) rootLayout.setBackgroundColor(isLight ? BG_LIGHT : BG_DARK);
+            if (web != null) web.setBackgroundColor(isLight ? BG_LIGHT : BG_DARK);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController ctrl = window.getInsetsController();
-            if (ctrl != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                ctrl.setSystemBarsAppearance(isLight ? mask : 0, mask);
-            }
-        } else if (!immersiveFullscreen) {
-            View decor = window.getDecorView();
-            int flags = 0;
-            if (isLight) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = window.getInsetsController();
+                if (ctrl != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    ctrl.setSystemBarsAppearance(isLight ? mask : 0, mask);
                 }
+            } else if (!immersiveFullscreen) {
+                View decor = window.getDecorView();
+                int flags = 0;
+                if (isLight) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                decor.setSystemUiVisibility(flags);
             }
-            decor.setSystemUiVisibility(flags);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to update system bar appearance", t);
         }
     }
 
     @SuppressWarnings("deprecation")
     private void applyImmersiveFullscreen(boolean enabled) {
         immersiveFullscreen = enabled;
-        Window window = getWindow();
-        if (window == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams lp = window.getAttributes();
-            lp.layoutInDisplayCutoutMode = enabled
-                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
-            window.setAttributes(lp);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController ctrl = window.getInsetsController();
-            if (ctrl != null) {
+        try {
+            Window window = getWindow();
+            if (window == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                lp.layoutInDisplayCutoutMode = enabled
+                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                window.setAttributes(lp);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = window.getInsetsController();
+                if (ctrl != null) {
+                    if (enabled) {
+                        ctrl.setSystemBarsBehavior(
+                                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    } else {
+                        ctrl.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    }
+                }
+            } else {
+                View decor = window.getDecorView();
                 if (enabled) {
-                    ctrl.setSystemBarsBehavior(
-                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    decor.setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
                 } else {
-                    ctrl.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    configureSystemBars(lightThemeActive);
                 }
             }
-        } else {
-            View decor = window.getDecorView();
-            if (enabled) {
-                decor.setSystemUiVisibility(
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                                | View.SYSTEM_UI_FLAG_FULLSCREEN
-                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-            } else {
-                configureSystemBars(lightThemeActive);
-            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to toggle immersive fullscreen", t);
         }
     }
 

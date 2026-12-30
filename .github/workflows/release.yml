@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.7.3)'
+        description: 'Release version (e.g. 0.7.4)'
         required: true
-        default: '0.7.3'
+        default: '0.7.4'
 
 permissions:
   contents: write

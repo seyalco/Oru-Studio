@@ -414,12 +414,44 @@ async function jumpToTopic(slug, msgId = null) {
 
 // Distraction-Free Fullscreen / Immersive Reading Mode (Android system bars + Desktop Fullscreen + Chrome-free CSS)
 let isAppFullscreen = false;
+let fsRevealTimer = null;
+
+function hideFullscreenExitPill() {
+  clearTimeout(fsRevealTimer);
+  fsRevealTimer = null;
+  document.getElementById('fullscreenExitBtn')?.classList.remove('is-revealed');
+}
+
+function revealFullscreenExitPill(durationMs = 3500) {
+  if (!isAppFullscreen) return;
+  const exitBtn = document.getElementById('fullscreenExitBtn');
+  if (!exitBtn) return;
+  exitBtn.hidden = false;
+  exitBtn.classList.add('is-revealed');
+  clearTimeout(fsRevealTimer);
+  if (durationMs > 0) {
+    fsRevealTimer = setTimeout(() => {
+      exitBtn.classList.remove('is-revealed');
+    }, durationMs);
+  }
+}
+
+window.__oruRevealFullscreenExit = () => revealFullscreenExitPill(3500);
+
 function setFullscreenMode(enabled, { syncBrowser = true } = {}) {
   const on = Boolean(enabled);
   isAppFullscreen = on;
   document.body.classList.toggle('is-fullscreen', on);
+  const edgeZone = document.getElementById('fullscreenEdgeZone');
+  if (edgeZone) edgeZone.hidden = !on;
   const exitBtn = document.getElementById('fullscreenExitBtn');
-  if (exitBtn) exitBtn.hidden = !on;
+  if (exitBtn) {
+    exitBtn.hidden = !on;
+    exitBtn.classList.remove('is-revealed');
+  }
+  clearTimeout(fsRevealTimer);
+  fsRevealTimer = null;
+
   const railFsBtn = document.getElementById('railFullscreenBtn');
   if (railFsBtn) {
     railFsBtn.classList.toggle('active', on);
@@ -429,6 +461,12 @@ function setFullscreenMode(enabled, { syncBrowser = true } = {}) {
   if (viewerFsBtn) {
     viewerFsBtn.textContent = on ? '✕ Exit Fullscreen' : '⛶ Fullscreen';
     viewerFsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  if (on) {
+    const isAndroid = Boolean(window.OruAndroid && window.OruAndroid.isAndroid?.());
+    showToast(isAndroid
+      ? 'Fullscreen — swipe down from top or press Back to exit'
+      : 'Fullscreen — move cursor to top edge or press Esc to exit');
   }
   // Native Android immersive status/nav bar hiding
   try {
@@ -451,6 +489,53 @@ function setFullscreenMode(enabled, { syncBrowser = true } = {}) {
 function toggleFullscreenMode() {
   setFullscreenMode(!isAppFullscreen);
 }
+
+// Reveal exit pill ONLY when pulling down from top edge (touch) or hovering top edge (desktop)
+(() => {
+  const edgeZone = document.getElementById('fullscreenEdgeZone');
+  const exitBtn = document.getElementById('fullscreenExitBtn');
+  let touchStartY = null;
+  if (edgeZone) {
+    edgeZone.addEventListener('mouseenter', () => revealFullscreenExitPill(3000));
+    edgeZone.addEventListener('touchstart', (e) => {
+      touchStartY = e.touches?.[0]?.clientY ?? 0;
+    }, { passive: true });
+    edgeZone.addEventListener('touchmove', (e) => {
+      if (touchStartY == null) return;
+      const y = e.touches?.[0]?.clientY ?? 0;
+      if (y - touchStartY >= 18) {
+        touchStartY = null;
+        revealFullscreenExitPill(3500);
+      }
+    }, { passive: true });
+    edgeZone.addEventListener('touchend', () => { touchStartY = null; }, { passive: true });
+    edgeZone.addEventListener('click', () => revealFullscreenExitPill(3500));
+  }
+  if (exitBtn) {
+    exitBtn.addEventListener('mouseenter', () => clearTimeout(fsRevealTimer));
+    exitBtn.addEventListener('mouseleave', () => {
+      if (isAppFullscreen) {
+        fsRevealTimer = setTimeout(hideFullscreenExitPill, 1500);
+      }
+    });
+  }
+  // Also catch top-edge downward swipe anywhere on the main document (e.g. Feed / Notebook fullscreen)
+  let docStartY = null;
+  document.addEventListener('touchstart', (e) => {
+    if (!isAppFullscreen) return;
+    const y = e.touches?.[0]?.clientY ?? 999;
+    docStartY = y <= 56 ? y : null;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!isAppFullscreen || docStartY == null) return;
+    const y = e.touches?.[0]?.clientY ?? 0;
+    if (y - docStartY >= 24) {
+      docStartY = null;
+      revealFullscreenExitPill(3500);
+    }
+  }, { passive: true });
+  document.addEventListener('touchend', () => { docStartY = null; }, { passive: true });
+})();
 
 document.getElementById('viewerFullscreenBtn')?.addEventListener('click', toggleFullscreenMode);
 document.getElementById('railFullscreenBtn')?.addEventListener('click', toggleFullscreenMode);
