@@ -76,6 +76,7 @@ jobs:
         with:
           name: release-linux
           path: dist-release/*
+          retention-days: 1
 
   macos-bundle:
     name: macOS App Bundle (.zip)
@@ -119,6 +120,7 @@ jobs:
         with:
           name: release-macos
           path: dist-release/*.zip
+          retention-days: 1
 
   windows-installer:
     name: Windows Installer (.exe + .zip)
@@ -146,6 +148,7 @@ jobs:
         with:
           name: release-windows
           path: dist-release/*
+          retention-days: 1
 
   android-apk:
     name: Android APK (.apk)
@@ -238,6 +241,7 @@ jobs:
         with:
           name: release-android
           path: dist-release/*
+          retention-days: 1
 
   publish-release:
     needs: [linux-packages, macos-bundle, windows-installer, android-apk]
