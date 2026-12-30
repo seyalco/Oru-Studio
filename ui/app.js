@@ -102,9 +102,13 @@ function switchMode(mode, opts = {}) {
   }
   syncRailContext();
   state.activeMode = mode;
-  document.querySelectorAll('.rail-btn[data-mode]').forEach((b) =>
-    b.classList.toggle('active', b.dataset.mode === mode)
-  );
+  document.querySelectorAll('.rail-btn[data-mode]').forEach((b) => {
+    const active = b.dataset.mode === mode;
+    b.classList.toggle('active', active);
+    if (active && window.matchMedia('(max-width: 820px)').matches) {
+      try { b.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' }); } catch {}
+    }
+  });
   document.querySelectorAll('.mode-view').forEach((v) =>
     v.classList.toggle('active', v.id === `mode-${mode}`)
   );
@@ -377,6 +381,55 @@ async function jumpToTopic(slug, msgId = null) {
   }
 }
 
+// Distraction-Free Fullscreen / Immersive Reading Mode (Android system bars + Desktop Fullscreen + Chrome-free CSS)
+let isAppFullscreen = false;
+function setFullscreenMode(enabled, { syncBrowser = true } = {}) {
+  const on = Boolean(enabled);
+  isAppFullscreen = on;
+  document.body.classList.toggle('is-fullscreen', on);
+  const exitBtn = document.getElementById('fullscreenExitBtn');
+  if (exitBtn) exitBtn.hidden = !on;
+  const railFsBtn = document.getElementById('railFullscreenBtn');
+  if (railFsBtn) {
+    railFsBtn.classList.toggle('active', on);
+    railFsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  const viewerFsBtn = document.getElementById('viewerFullscreenBtn');
+  if (viewerFsBtn) {
+    viewerFsBtn.textContent = on ? '✕ Exit Fullscreen' : '⛶ Fullscreen';
+    viewerFsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  // Native Android immersive status/nav bar hiding
+  try {
+    if (window.OruAndroid && typeof window.OruAndroid.setFullscreen === 'function') {
+      window.OruAndroid.setFullscreen(on);
+      return;
+    }
+  } catch {}
+  // Desktop / standard browser Fullscreen API (gracefully optional in WebViews)
+  if (syncBrowser) {
+    try {
+      if (on && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+        Promise.resolve(document.documentElement.requestFullscreen()).catch(() => {});
+      } else if (!on && document.fullscreenElement && document.exitFullscreen) {
+        Promise.resolve(document.exitFullscreen()).catch(() => {});
+      }
+    } catch {}
+  }
+}
+function toggleFullscreenMode() {
+  setFullscreenMode(!isAppFullscreen);
+}
+
+document.getElementById('viewerFullscreenBtn')?.addEventListener('click', toggleFullscreenMode);
+document.getElementById('railFullscreenBtn')?.addEventListener('click', toggleFullscreenMode);
+document.getElementById('fullscreenExitBtn')?.addEventListener('click', () => setFullscreenMode(false));
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && isAppFullscreen && !(window.OruAndroid && window.OruAndroid.isAndroid?.())) {
+    setFullscreenMode(false, { syncBrowser: false });
+  }
+});
+
 // Wire Navigation Rail & Global Keyboard Shortcuts
 document.querySelectorAll('.rail-btn[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => switchMode(btn.dataset.mode));
@@ -386,7 +439,16 @@ document.getElementById('themeToggle').addEventListener('click', () =>
 );
 
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+  if (e.key === 'F11') {
+    e.preventDefault();
+    toggleFullscreenMode();
+  } else if (e.key === 'Escape' && isAppFullscreen) {
+    const anyModal = document.querySelector('.modal-backdrop:not([hidden])');
+    if (!anyModal) {
+      e.preventDefault();
+      setFullscreenMode(false);
+    }
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openCommandPalette();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) {
@@ -500,6 +562,10 @@ window.__oruHandleDeepLink = (rawLink) => {
 
 // Android hardware/gesture Back navigation: unwind overlays & mobile drill-down before exiting.
 window.__oruHandleAndroidBack = () => {
+  if (isAppFullscreen) {
+    setFullscreenMode(false);
+    return 'handled';
+  }
   const lightbox = document.getElementById('lightboxOverlay');
   if (lightbox && !lightbox.hidden) {
     lightbox.hidden = true;

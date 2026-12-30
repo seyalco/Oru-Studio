@@ -30,10 +30,14 @@
 
         <div class="rail-bottom">
           <button id="openPaletteBtn" class="rail-btn" type="button" title="Global Search &amp; Commands (Ctrl+K)">🔍</button>
+          <button id="railFullscreenBtn" class="rail-btn" type="button" title="Toggle Fullscreen / Distraction-Free Mode (F11)" aria-label="Toggle Fullscreen">⛶</button>
           <button id="themeToggle" class="rail-btn" type="button" title="Toggle Dark / Warm Paper Theme">◐</button>
           <button class="rail-btn" data-mode="settings" type="button" title="Studio, Network &amp; Book Settings">⚙️</button>
         </div>
       </nav>
+
+      <!-- FLOATING EXIT FULLSCREEN PILL (SHOWN ONLY IN IMMERSIVE FULLSCREEN MODE) -->
+      <button id="fullscreenExitBtn" class="fullscreen-exit-btn" type="button" hidden title="Exit Fullscreen (Esc)" aria-label="Exit Fullscreen">✕ Exit Fullscreen</button>
 
       <!-- MAIN WORKSPACE STAGE -->
       <div class="workspace-stage">
@@ -371,6 +375,7 @@
             </div>
             <div class="row-gap viewer-toolbar-group viewer-toolbar-actions">
               <button id="viewerWriteNowBtn" class="primary-btn compact-btn" type="button" hidden>💬 Write</button>
+              <button id="viewerFullscreenBtn" class="ghost-btn compact-btn" type="button" title="Fullscreen Reading Mode (F11 / Esc)" aria-label="Fullscreen Reading Mode">⛶ Fullscreen</button>
               <button id="viewerSavePageBtn" class="ghost-btn compact-btn" type="button" title="Save this page to your personal 🔖 Saved archive">🔖 Save page</button>
               <button id="rebuildViewerBtn" class="ghost-btn compact-btn" type="button" title="Compile &amp; Reload .oru">↻ Reload</button>
               <button id="viewerQuickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release">🚀 Release</button>
