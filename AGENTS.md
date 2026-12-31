@@ -1,6 +1,6 @@
 # Oru Studio Contributor & Agent Guidance
 
-**Oru Studio** is the standalone, zero-friction **desktop authoring studio** and **hackable base Astro book template** for creating `.oru` interactive books and personal archives.
+**Oru Studio** is the standalone, zero-friction **desktop & Android authoring studio** for creating `.oru` interactive books, voice/topic notebooks, and offline static sites — **with zero Node.js, npm, or Astro dependency**.
 
 **Strict Ecosystem Boundaries:**
 - **Packaging, offline auditing, deterministic `.oru` ZIP generation, `--single-html`, and `oru-feed.json` publishing** belong strictly to **`oru-maker-core`** (synced with **[Oru-Maker-Core](https://github.com/seyalco/Oru-Maker-Core)**). Never duplicate ZIP packing or format-validation logic inside Studio HTTP/UI handlers.
@@ -11,9 +11,10 @@ Before changing workspace layout, base template structure, media handling, or bu
 
 ## Non-Negotiable Architectural Invariants
 
-1. **Zero-Friction Local-First Authoring:**
-   - Launching `oru-studio` must work immediately on `127.0.0.1` with a managed multi-book workspace (`~/OruBooks` by default) and **zero Node.js prerequisite** for the built-in base template.
-   - Every book folder created by Oru Studio must remain a clean, standard, inspectable **Astro project** (`package.json`, `astro.config.mjs`, `oru.manifest.json`, `book.studio.json`, `src/`, `public/media/`) so power users can customize or fork the template freely and run `astro build` whenever desired.
+1. **Zero-Friction, Astro-Free Native Source (Desktop & Android Identical):**
+   - Launching `oru-studio` must work immediately on `127.0.0.1` (Desktop & Android JNI) with a managed multi-book workspace (`~/OruBooks` on Desktop, app files dir on Android) and **zero Node.js / npm / Astro prerequisites**.
+   - Every book folder created by Oru Studio uses the pure, portable **Oru Native Source** layout (`book.studio.json`, `oru.manifest.json`, `cover.svg`, optional `custom.css`, `src/content/entries/*.json`, `public/media/`) — directly exportable/importable as `.oru-source.zip` across Android and Desktop, and compiled natively in Rust into static HTML/CSS/JS + `.oru` via `oru-maker-core`.
+   - Authors who want a completely custom static site built with *any* external generator (Astro, Hugo, Vite, Eleventy, AI HTML) simply subscribe to or upload its `.zip` / `oru-feed.json`, or author individual files in **`📁 Build Site (Files / AI)`** — keeping Oru Studio's built-in notebook engine 100% self-contained and dependency-free. (Legacy books containing `astro.config.mjs` remain backward-compatible.)
 
 2. **Local Media Inside `.oru` by Default, External Embeds by Choice:**
    - Uploaded voice memos, images, videos, and attachments are stored directly inside `<book>/public/media/` (with strict path-traversal rejection and safe filename sanitization) and packaged inside the `.oru` archive (`STORE` mode via `oru-maker-core`) so the resulting book works 100% offline.

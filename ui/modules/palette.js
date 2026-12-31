@@ -47,6 +47,47 @@ export function initPaletteAndModals(cbs) {
     document.getElementById('vaultModal').close();
     callbacks.openUploadStaticSitePanel?.();
   });
+  const importSrcBtn = document.getElementById('importSourceZipFromVaultBtn');
+  const importSrcInput = document.getElementById('importSourceZipInput');
+  importSrcBtn?.addEventListener('click', () => {
+    if (importSrcInput) {
+      importSrcInput.value = '';
+      importSrcInput.click();
+    }
+  });
+  importSrcInput?.addEventListener('change', async () => {
+    const file = importSrcInput.files?.[0];
+    if (!file) return;
+    const prevText = importSrcBtn ? importSrcBtn.textContent : '';
+    if (importSrcBtn) {
+      importSrcBtn.disabled = true;
+      importSrcBtn.textContent = '⏳ Importing…';
+    }
+    try {
+      const slugHint = file.name.replace(/\.oru-source\.zip$/i, '').replace(/\.zip$/i, '');
+      const resp = await fetch(
+        `/api/books/import-source-zip?slug=${encodeURIComponent(slugHint)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      document.getElementById('vaultModal')?.close();
+      await callbacks.reloadBooks?.();
+      if (data.slug) {
+        state.entrySlug = null;
+        await callbacks.loadBook(data.slug);
+        callbacks.switchMode('notebook');
+      }
+      showToast(`✅ Imported editable source "${data.title || data.slug}"`);
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`);
+    } finally {
+      if (importSrcBtn) {
+        importSrcBtn.disabled = false;
+        importSrcBtn.textContent = prevText || '📥 Import Source (.zip)';
+      }
+    }
+  });
   document.getElementById('openScanQrFromVault')?.addEventListener('click', () => {
     document.getElementById('vaultModal').close();
     openScanQrModal();
@@ -245,7 +286,7 @@ export function openVaultModal() {
     btn.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
         <strong>${active ? '● ' : ''}${escapeHtml(b.title)}</strong>
-        <span class="author-source-pill">✍️ Astro Source</span>
+        <span class="author-source-pill">✍️ Oru Source</span>
       </div>
       <span class="sub">v${escapeHtml(b.edition)} · ${escapeHtml(b.slug)} · ${escapeHtml(b.default_locale)}</span>
     `;
@@ -255,6 +296,14 @@ export function openVaultModal() {
       await callbacks.loadBook(b.slug);
       callbacks.switchMode('notebook');
     });
+
+    const dlBtn = document.createElement('a');
+    dlBtn.className = 'vault-qr-btn';
+    dlBtn.href = `/api/books/${encodeURIComponent(b.slug)}/export-source`;
+    dlBtn.download = `${b.slug}.oru-source.zip`;
+    dlBtn.title = `Export editable Oru source (.oru-source.zip) for "${b.title}"`;
+    dlBtn.textContent = '⬇ Source';
+    dlBtn.style.textDecoration = 'none';
 
     const qrBtn = document.createElement('button');
     qrBtn.type = 'button';
@@ -267,6 +316,7 @@ export function openVaultModal() {
     });
 
     row.appendChild(btn);
+    row.appendChild(dlBtn);
     row.appendChild(qrBtn);
     list.appendChild(row);
   }
@@ -376,7 +426,7 @@ function syncShareTransportTabs(resolvedTransport, includeSource, isAuthored) {
   remBtn.setAttribute('aria-selected', String(isRemote));
   remBtn.disabled = includeSource;
   remBtn.title = includeSource
-    ? 'Editable Astro source sharing is Local Wi-Fi only'
+    ? 'Editable Oru source sharing is Local Wi-Fi only (or export .oru-source.zip to share anywhere)'
     : 'Share over the internet via your configured Public Subscription URL';
 }
 
@@ -424,7 +474,7 @@ async function loadShareQrPayload() {
     syncShareTransportTabs(resolved, includeSource, isAuthored);
 
     const modeBadge = data.mode === 'source'
-      ? '✍️ Editable Astro source (Local Wi-Fi)'
+      ? '✍️ Editable Oru source (Local Wi-Fi)'
       : resolved === 'remote'
         ? '🌐 Internet Link'
         : '📡 Local Wi-Fi';
@@ -469,7 +519,7 @@ async function loadShareQrPayload() {
       stage.innerHTML = data.qr_svg;
       linkBox.hidden = false;
       linkLabel.textContent = data.mode === 'source'
-        ? 'Editable Astro Source Link (Local Wi-Fi)'
+        ? 'Editable Oru Source Link (Local Wi-Fi)'
         : resolved === 'remote'
           ? 'Internet Subscription Link'
           : 'Local Wi-Fi Subscription Link';
@@ -592,7 +642,7 @@ export function renderSubscriptionPreview(boxEl, stateObj) {
   const p = stateObj.data;
   boxEl.className = 'sub-preview-card';
   const kindPill = p.site_kind === 'source_import'
-    ? '<span class="author-source-pill">✍️ Editable Astro Source</span>'
+    ? '<span class="author-source-pill">✍️ Editable Oru Source</span>'
     : p.site_kind === 'static_zip'
       ? '<span class="static-site-pill">📦 Static site (.zip)</span>'
       : p.site_kind === 'rss_site'
@@ -746,8 +796,8 @@ export async function handleBookDeepLink(rawLink, opts = {}) {
 
   try {
     if (link.startsWith('oru://import-source')) {
-      setStatus('Importing editable Astro source over LAN…');
-      showToast('Importing editable Astro source over LAN…');
+      setStatus('Importing editable Oru source over LAN…');
+      showToast('Importing editable Oru source over LAN…');
       const res = await api('/api/books/import-source', {
         method: 'POST',
         body: JSON.stringify({ source_link: link }),

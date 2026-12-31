@@ -270,7 +270,19 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/api/books/{slug}/publish", post(api_publish_book))
         .route("/api/books/{slug}/release-info", get(api_book_release_info))
         .route("/api/books/{slug}/build-viewer", post(api_build_for_viewer))
+        .route(
+            "/api/books/{slug}/export-source",
+            get(api_export_book_source_zip),
+        )
+        .route(
+            "/api/books/{slug}/custom-css",
+            get(api_get_custom_css).put(api_put_custom_css),
+        )
         .route("/api/books/import-source", post(api_import_source_book))
+        .route(
+            "/api/books/import-source-zip",
+            post(api_import_book_source_zip).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
         .route("/api/share/book/{slug}/qr", post(api_share_book_qr))
         .route(
             "/api/share/subscription/{id}/qr",
@@ -2148,6 +2160,96 @@ async fn serve_published_received_oru(
         base_headers.insert(header::CONTENT_LENGTH, v);
     }
     (StatusCode::OK, base_headers, axum::body::Body::from_stream(stream)).into_response()
+}
+
+#[derive(Deserialize)]
+struct CustomCssBody {
+    css: String,
+}
+
+async fn api_get_custom_css(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    match workspace::read_book_custom_css(&st.workspace_dir, &slug) {
+        Ok(css) => (StatusCode::OK, Json(json!({ "slug": slug, "css": css }))).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_put_custom_css(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<CustomCssBody>,
+) -> Response {
+    match workspace::save_book_custom_css(&st.workspace_dir, &slug, &body.css) {
+        Ok(css) => (StatusCode::OK, Json(json!({ "ok": true, "slug": slug, "css": css }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_export_book_source_zip(
+    State(st): State<StudioState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Response {
+    match workspace::export_book_source_zip(&st.workspace_dir, &slug) {
+        Ok(bytes) => {
+            let safe_slug: String = slug
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let filename = format!(
+                "{}.oru-source.zip",
+                if safe_slug.is_empty() { "book" } else { &safe_slug }
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+            if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+                headers.insert(header::CONTENT_DISPOSITION, val);
+            }
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ImportSourceZipQuery {
+    slug: Option<String>,
+}
+
+async fn api_import_book_source_zip(
+    State(st): State<StudioState>,
+    Query(q): Query<ImportSourceZipQuery>,
+    body: bytes::Bytes,
+) -> Response {
+    if body.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "empty source .zip body" })),
+        )
+            .into_response();
+    }
+    match workspace::import_book_source_zip(&st.workspace_dir, &body, q.slug.as_deref()) {
+        Ok(detail) => {
+            st.workspace_cache.invalidate_book(&detail.meta.slug).await;
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "ok": true,
+                    "slug": detail.meta.slug,
+                    "title": detail.meta.title,
+                    "book": detail,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -7297,6 +7399,87 @@ Rendered identically in Studio and compiled .oru!
             .await
             .unwrap();
         assert_eq!(del.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn native_astro_free_source_zip_export_import_and_custom_css_e2e() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = StudioState::new(tmp.path().to_path_buf(), 0);
+        let app = build_app_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+
+        // 1. Newly created book is 100% pure Oru Native Source — ZERO Astro/npm boilerplate!
+        let created: serde_json::Value = client
+            .post(format!("{base}/api/books"))
+            .json(&json!({ "title": "Android Native Notebook", "slug": "native-notes" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["meta"]["slug"], "native-notes");
+        assert!(!tmp.path().join("native-notes/package.json").exists());
+        assert!(!tmp.path().join("native-notes/astro.config.mjs").exists());
+        assert!(workspace::book_has_astro_source(&tmp.path().join("native-notes")));
+
+        // 2. Save optional custom.css and verify it compiles into the .oru book's style.css
+        let css_res = client
+            .put(format!("{base}/api/books/native-notes/custom-css"))
+            .json(&json!({ "css": "body { letter-spacing: 0.015em; /* oru-custom-marker */ }" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(css_res.status(), StatusCode::OK);
+
+        let build_res = client
+            .post(format!("{base}/api/books/native-notes/build-viewer"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(build_res.status(), StatusCode::OK);
+
+        let style_css = client
+            .get(format!("{base}/viewer/native-notes/site/style.css"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(style_css.contains("oru-custom-marker"));
+
+        // 3. Export portable .oru-source.zip (contains book.studio.json, entries, custom.css — zero out/ or astro files)
+        let src_zip = client
+            .get(format!("{base}/api/books/native-notes/export-source"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert!(src_zip.starts_with(b"PK\x03\x04"));
+
+        // 4. Import .oru-source.zip back into workspace — auto-dedupes slug and stays fully editable!
+        let imp_res = client
+            .post(format!("{base}/api/books/import-source-zip"))
+            .body(src_zip.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(imp_res.status(), StatusCode::CREATED);
+        let imp: serde_json::Value = imp_res.json().await.unwrap();
+        let imported_slug = imp["slug"].as_str().unwrap();
+        assert_eq!(imported_slug, "native-notes-2");
+        assert!(tmp.path().join(imported_slug).join("custom.css").is_file());
+        assert!(!tmp.path().join(imported_slug).join("package.json").exists());
     }
 
 }

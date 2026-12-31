@@ -107,7 +107,18 @@ pub fn render_instant_dist(book: &StudioBookDetail, include_upcoming: bool) -> R
 
     let backlinks_map = compute_backlinks(book);
     let locales: Vec<String> = by_locale.keys().cloned().collect();
-    std::fs::write(dist.join("style.css"), book_stylesheet(&book.meta.accent_color))?;
+    let mut full_css = book_stylesheet(&book.meta.accent_color);
+    let custom_css_path = book.path.join("custom.css");
+    if custom_css_path.is_file() {
+        if let Ok(extra) = std::fs::read_to_string(&custom_css_path) {
+            if !extra.trim().is_empty() {
+                full_css.push_str("\n/* Custom Book CSS (custom.css) */\n");
+                full_css.push_str(&extra);
+                full_css.push('\n');
+            }
+        }
+    }
+    std::fs::write(dist.join("style.css"), full_css)?;
 
     let def_loc = if by_locale.contains_key(&book.meta.default_locale) {
         book.meta.default_locale.as_str()

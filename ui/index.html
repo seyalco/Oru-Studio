@@ -62,7 +62,7 @@
                 <div id="sidebarBookTitle" class="sidebar-book-title" title="Switch Book Vault">
                   <div style="display:flex;align-items:center;gap:0.4rem;min-width:0;">
                     <strong id="bookTitleLabel">Oru Studio</strong>
-                    <span id="bookSourceBadge" class="author-source-pill" title="Editable Astro source present on this device">✍️ Astro</span>
+                    <span id="bookSourceBadge" class="author-source-pill" title="Editable Oru source on this device — compiles natively to .oru on Android &amp; Desktop with zero external tools">✍️ Source</span>
                   </div>
                   <span id="bookMetaSub" class="sub">Personal Diary &amp; Wiki</span>
                 </div>
@@ -739,7 +739,7 @@
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
                   <h2 style="margin:0;">🚀 Author Release Center</h2>
-                  <div class="sub">Publish a new compiled read-only edition. Recipients only receive the exported <code>.oru</code> + delta objects — never your raw Astro source.</div>
+                  <div class="sub">Publish a new compiled read-only edition. Recipients only receive the exported <code>.oru</code> + delta objects — never your private editable Oru source.</div>
                 </div>
                 <span class="ro-pill">🔒 Author Source Private</span>
               </div>
@@ -752,8 +752,8 @@
                 <label>
                   <span>Build Mode</span>
                   <select id="pubMode">
-                    <option value="instant">Instant Zero-Node Book Renderer</option>
-                    <option value="astro">Full Custom Astro Build (`astro build`)</option>
+                    <option value="instant">Native Oru Book Engine (Zero Dependencies — Android &amp; Desktop)</option>
+                    <option value="astro">Legacy Custom Astro Build (Desktop only, requires Node/npm)</option>
                   </select>
                 </label>
                 <label>
@@ -1094,8 +1094,13 @@
                 <span>Approved External Embed Origins (comma-separated https:// origins)</span>
                 <input id="setOrigins" type="text" dir="ltr" placeholder="https://www.youtube-nocookie.com" />
               </label>
-              <div class="row-gap">
+              <label>
+                <span>🎨 Custom Book CSS (optional — injected into compiled <code>.oru</code>, zero Astro/npm needed)</span>
+                <textarea id="setCustomCss" rows="3" dir="ltr" style="font-family:var(--font-mono);font-size:0.8rem;" placeholder="/* Optional custom typography or colors for your compiled .oru book */"></textarea>
+              </label>
+              <div class="row-gap" style="flex-wrap:wrap;align-items:center;">
                 <button class="primary-btn" type="submit">Save Book Settings</button>
+                <button id="exportBookSourceBtn" class="ghost-btn" type="button" title="Export editable Oru source archive (.oru-source.zip) to move or back up on Android or Desktop">⬇ Export Editable Source (.zip)</button>
                 <span id="settingsSavedMsg" class="sub"></span>
               </div>
             </form>
@@ -1198,7 +1203,9 @@
         </div>
         <div class="row-gap" style="flex-wrap:wrap;">
           <button id="openNewBookFromVault" class="primary-btn" style="flex:1;" type="button">+ New Book</button>
-          <button id="openUploadFromVault" class="ghost-btn" type="button">📦 Upload .zip / .oru</button>
+          <button id="importSourceZipFromVaultBtn" class="ghost-btn" type="button" title="Import an editable .oru-source.zip backup from another phone or computer">📥 Import Source (.zip)</button>
+          <input id="importSourceZipInput" type="file" accept=".zip,application/zip" hidden />
+          <button id="openUploadFromVault" class="ghost-btn" type="button">📦 Upload Static Site</button>
           <button id="openScanQrFromVault" class="ghost-btn" type="button">📷 Scan QR / Paste Link</button>
           <button id="openSubsFromVault" class="ghost-btn" type="button">📥 Library</button>
         </div>
@@ -1229,7 +1236,7 @@
 
         <label id="shareQrSourceWrap" class="check-row share-source-optin" hidden title="Local Wi-Fi only — unchecked shares a live subscription without editable source files">
           <input id="shareQrIncludeSource" type="checkbox" />
-          <span>Also include editable Astro source (advanced)</span>
+          <span>Also include editable Oru source (edit on another device)</span>
         </label>
 
         <div id="shareQrLinkBox" class="sub-link-box" hidden>
@@ -1309,7 +1316,7 @@
           <label class="check-row"><input id="qpIncludeUpcoming" type="checkbox" /> Include scheduled notes</label>
         </div>
         <p class="sub" style="margin:0;">
-          🔒 Only the compiled read-only <code>.oru</code> + delta sync files are distributed. Your raw Astro source stays private so recipients cannot overwrite or copy the source structure.
+          🔒 Only the compiled read-only <code>.oru</code> + delta sync files are distributed. Your private editable Oru source stays on your device so recipients cannot overwrite or alter your source.
         </p>
         <div id="qpResultBox" class="sub-link-box" hidden></div>
         <div class="row-gap" style="justify-content:flex-end;">

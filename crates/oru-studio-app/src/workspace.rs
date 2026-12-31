@@ -3,13 +3,17 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use oru_format::{
-    Author, FeedRecommendation, LocaleEntry, Permissions, ReadingMode, SubscriptionHint, TocEntry,
+    validate_archive_path, Author, FeedRecommendation, LocaleEntry, Permissions, ReadingMode,
+    SubscriptionHint, TocEntry,
 };
 use oru_maker_core::ManifestOverride;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 #[derive(Debug, Error)]
 pub enum StudioError {
@@ -390,8 +394,9 @@ pub fn list_books(workspace_dir: &Path) -> Result<Vec<StudioBookMeta>> {
     Ok(books)
 }
 
-/// Scaffolds a new personal notebook / interactive `.oru` book inside `workspace_dir` as a clean,
-/// hackable Astro project pre-loaded with Messenger-style starter entries.
+/// Scaffolds a new personal notebook / interactive `.oru` book inside `workspace_dir` as a
+/// pure, Astro-free Oru Native Source folder (compiles natively in Rust on Android & Desktop
+/// with zero Node.js, npm, or external build tools).
 pub fn create_book(
     workspace_dir: &Path,
     title: &str,
@@ -443,36 +448,6 @@ pub fn create_book(
         recommends: Vec::new(),
         updated_at: now.clone(),
     };
-
-    std::fs::write(
-        book_dir.join("package.json"),
-        format!(
-            r#"{{
-  "name": "{slug}",
-  "type": "module",
-  "version": "0.1.0",
-  "scripts": {{
-    "dev": "astro dev",
-    "build": "astro build"
-  }},
-  "dependencies": {{
-    "astro": "^5.7.0"
-  }}
-}}
-"#
-        ),
-    )?;
-
-    std::fs::write(
-        book_dir.join("astro.config.mjs"),
-        r#"import { defineConfig } from 'astro/config';
-
-export default defineConfig({
-  output: 'static',
-  build: { format: 'directory' },
-});
-"#,
-    )?;
 
     std::fs::write(
         book_dir.join("cover.svg"),
@@ -650,12 +625,14 @@ pub fn load_book(workspace_dir: &Path, slug: &str) -> Result<StudioBookDetail> {
     })
 }
 
-/// Returns `true` when `book_dir` contains editable Astro / Studio source files
-/// (as opposed to a compiled, read-only `.oru` export).
+/// Returns `true` when `book_dir` contains editable Oru Native Source files
+/// (as opposed to a compiled, read-only `.oru` export). Works identically for
+/// new Astro-free native books and legacy Astro-scaffolded books.
 pub fn book_has_astro_source(book_dir: &Path) -> bool {
-    book_dir.join("src").is_dir()
-        && (book_dir.join("astro.config.mjs").is_file()
-            || book_dir.join("src").join("content").join("entries").is_dir())
+    book_dir.join("book.studio.json").is_file()
+        || (book_dir.join("src").is_dir()
+            && (book_dir.join("src").join("content").join("entries").is_dir()
+                || book_dir.join("astro.config.mjs").is_file()))
 }
 
 pub fn save_book_meta(workspace_dir: &Path, meta: &StudioBookMeta) -> Result<()> {
@@ -1501,4 +1478,303 @@ fn default_cover_svg(title: &str, accent: &str) -> String {
 </svg>
 "##
     )
+}
+
+/// Reads optional custom CSS (`<book>/custom.css`) appended to compiled `.oru` books.
+pub fn read_book_custom_css(workspace_dir: &Path, slug: &str) -> Result<String> {
+    let slug = sanitize_slug(slug)?;
+    let book_dir = workspace_dir.join(&slug);
+    if !book_dir.is_dir() {
+        return Err(StudioError::BookNotFound(slug));
+    }
+    let path = book_dir.join("custom.css");
+    if !path.is_file() {
+        return Ok(String::new());
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
+/// Saves or removes optional custom CSS (`<book>/custom.css`) for a book.
+pub fn save_book_custom_css(workspace_dir: &Path, slug: &str, css: &str) -> Result<String> {
+    let slug = sanitize_slug(slug)?;
+    let book_dir = workspace_dir.join(&slug);
+    if !book_dir.is_dir() {
+        return Err(StudioError::BookNotFound(slug));
+    }
+    let path = book_dir.join("custom.css");
+    let trimmed = css.trim();
+    if trimmed.is_empty() {
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+        return Ok(String::new());
+    }
+    std::fs::write(&path, format!("{trimmed}\n"))?;
+    Ok(trimmed.to_string())
+}
+
+fn is_source_zip_excluded(rel_posix: &str) -> bool {
+    let lower = rel_posix.to_ascii_lowercase();
+    lower.starts_with("out/")
+        || lower == "out"
+        || lower.starts_with("dist/")
+        || lower == "dist"
+        || lower.starts_with("node_modules/")
+        || lower == "node_modules"
+        || lower.starts_with(".git/")
+        || lower == ".git"
+        || lower.starts_with(".astro/")
+        || lower == ".astro"
+        || lower == "package.json"
+        || lower == "package-lock.json"
+        || lower == "pnpm-lock.yaml"
+        || lower == "astro.config.mjs"
+        || lower == "astro.config.ts"
+        || lower.ends_with(".ds_store")
+}
+
+fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        let rel_posix = rel.to_string_lossy().replace('\\', "/");
+        if rel_posix.is_empty() || is_source_zip_excluded(&rel_posix) {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_source_files(root, &path, out);
+        } else if ft.is_file() && validate_archive_path(&rel_posix).is_ok() {
+            out.push((rel_posix, path));
+        }
+    }
+}
+
+/// Exports a book's pure, Astro-free editable Oru Native Source (`book.studio.json`,
+/// `oru.manifest.json`, `cover.svg`, optional `custom.css`, `src/content/entries/**`,
+/// and `public/media/**`) into a portable `.oru-source.zip` that can be imported and
+/// edited identically on Android or Desktop with zero Node/npm dependencies.
+pub fn export_book_source_zip(workspace_dir: &Path, slug: &str) -> Result<Vec<u8>> {
+    let slug = sanitize_slug(slug)?;
+    let book_dir = workspace_dir.join(&slug);
+    if !book_dir.is_dir() || !book_has_astro_source(&book_dir) {
+        return Err(StudioError::BookNotFound(slug));
+    }
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    collect_source_files(&book_dir, &book_dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut buf);
+        for (rel_posix, disk_path) in files {
+            let ext = disk_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let precompressed = matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "mp3" | "ogg" | "opus" | "m4a"
+                    | "mp4" | "webm" | "woff2" | "zip" | "oru"
+            );
+            let opts = SimpleFileOptions::default().compression_method(if precompressed {
+                CompressionMethod::Stored
+            } else {
+                CompressionMethod::Deflated
+            });
+            zw.start_file(&rel_posix, opts)
+                .map_err(|e| StudioError::Publish(format!("zip write error: {e}")))?;
+            let bytes = std::fs::read(&disk_path)?;
+            zw.write_all(&bytes)?;
+        }
+        zw.finish()
+            .map_err(|e| StudioError::Publish(format!("zip finish error: {e}")))?;
+    }
+    Ok(buf.into_inner())
+}
+
+/// Imports a portable `.oru-source.zip` into `workspace_dir` as a fully editable native Oru book
+/// (works identically on Android & Desktop). Automatically picks a unique slug if one collides
+/// and never overwrites an existing book.
+pub fn import_book_source_zip(
+    workspace_dir: &Path,
+    zip_bytes: &[u8],
+    slug_hint: Option<&str>,
+) -> Result<StudioBookDetail> {
+    const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
+    std::fs::create_dir_all(workspace_dir)?;
+
+    let cursor = Cursor::new(zip_bytes);
+    let mut za = ZipArchive::new(cursor)
+        .map_err(|e| StudioError::InvalidName(format!("invalid .zip archive: {e}")))?;
+
+    let mut raw_paths: Vec<(usize, String)> = Vec::new();
+    for i in 0..za.len() {
+        let entry = za
+            .by_index(i)
+            .map_err(|e| StudioError::InvalidName(format!("zip entry error: {e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/");
+        let clean = name.trim_start_matches("./").trim_start_matches('/').to_string();
+        if clean.is_empty() || clean.starts_with("__MACOSX/") {
+            continue;
+        }
+        validate_archive_path(&clean)?;
+        raw_paths.push((i, clean));
+    }
+    if raw_paths.is_empty() {
+        return Err(StudioError::InvalidName(
+            "source zip archive is empty".to_string(),
+        ));
+    }
+
+    // Unwrap a single top-level wrapper folder if `book.studio.json` lives inside `<folder>/book.studio.json`.
+    let wrapper_prefix: Option<String> = {
+        let has_root_meta = raw_paths
+            .iter()
+            .any(|(_, p)| p == "book.studio.json" || p.starts_with("src/content/entries/"));
+        if has_root_meta {
+            None
+        } else {
+            let mut tops = std::collections::BTreeSet::new();
+            let mut all_nested = true;
+            for (_, p) in &raw_paths {
+                if let Some((top, _)) = p.split_once('/') {
+                    tops.insert(top.to_string());
+                } else {
+                    all_nested = false;
+                    break;
+                }
+            }
+            if all_nested && tops.len() == 1 {
+                tops.into_iter().next().map(|t| format!("{t}/"))
+            } else {
+                None
+            }
+        }
+    };
+
+    // Peek `book.studio.json` (if present) to verify it's a valid Oru Studio source bundle and get preferred slug.
+    let mut parsed_meta: Option<StudioBookMeta> = None;
+    let mut has_entries = false;
+    for (idx, orig) in &raw_paths {
+        let rel = match &wrapper_prefix {
+            Some(pref) => orig.strip_prefix(pref).unwrap_or(orig.as_str()),
+            None => orig.as_str(),
+        };
+        if rel == "book.studio.json" {
+            let mut entry = za
+                .by_index(*idx)
+                .map_err(|e| StudioError::InvalidName(format!("zip read error: {e}")))?;
+            let mut s = String::new();
+            entry.read_to_string(&mut s)?;
+            if let Ok(m) = serde_json::from_str::<StudioBookMeta>(&s) {
+                parsed_meta = Some(m);
+            }
+        } else if rel.starts_with("src/content/entries/") && rel.ends_with(".json") {
+            has_entries = true;
+        }
+    }
+    if parsed_meta.is_none() && !has_entries {
+        return Err(StudioError::InvalidName(
+            "this ZIP does not look like an Oru Studio source archive (missing book.studio.json or src/content/entries/). For static websites, use 'Upload .zip / .oru' in Offline Library instead.".to_string(),
+        ));
+    }
+
+    let base_slug = slug_hint
+        .and_then(|s| sanitize_slug(s).ok())
+        .or_else(|| parsed_meta.as_ref().and_then(|m| sanitize_slug(&m.slug).ok()))
+        .or_else(|| {
+            parsed_meta
+                .as_ref()
+                .and_then(|m| sanitize_slug(&m.title).ok())
+        })
+        .unwrap_or_else(|| format!("imported-book-{}", Utc::now().timestamp()));
+
+    let mut target_slug = base_slug.clone();
+    let mut n = 2u32;
+    while workspace_dir.join(&target_slug).exists() {
+        target_slug = format!("{base_slug}-{n}");
+        n += 1;
+    }
+
+    let target_dir = workspace_dir.join(&target_slug);
+    std::fs::create_dir_all(target_dir.join("src/content/entries"))?;
+    std::fs::create_dir_all(target_dir.join("public/media"))?;
+    std::fs::create_dir_all(target_dir.join("out"))?;
+
+    let extract_res = (|| -> Result<()> {
+        let mut total_bytes: u64 = 0;
+        for (idx, orig) in &raw_paths {
+            let rel = match &wrapper_prefix {
+                Some(pref) => orig.strip_prefix(pref).unwrap_or(orig.as_str()),
+                None => orig.as_str(),
+            };
+            if rel.is_empty() || is_source_zip_excluded(rel) {
+                continue;
+            }
+            validate_archive_path(rel)?;
+            let dest = target_dir.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut entry = za
+                .by_index(*idx)
+                .map_err(|e| StudioError::InvalidName(format!("zip extract error: {e}")))?;
+            let mut data = Vec::new();
+            let cap = MAX_SOURCE_BYTES.saturating_sub(total_bytes).saturating_add(1);
+            entry.by_ref().take(cap).read_to_end(&mut data)?;
+            total_bytes = total_bytes.saturating_add(data.len() as u64);
+            if total_bytes > MAX_SOURCE_BYTES {
+                return Err(StudioError::InvalidName(
+                    "source archive exceeds 512 MiB extraction limit".to_string(),
+                ));
+            }
+            std::fs::write(&dest, &data)?;
+        }
+
+        // Normalize book.studio.json to the chosen slug & regenerate oru.manifest.json cleanly.
+        let mut meta = parsed_meta.unwrap_or_else(|| StudioBookMeta {
+            slug: target_slug.clone(),
+            id: format!("org.oru.studio.{target_slug}"),
+            title: target_slug.clone(),
+            subtitle: "Personal Interactive Wiki & Messenger Notebook".to_string(),
+            description: "Imported Oru Studio native source.".to_string(),
+            author: "Author".to_string(),
+            edition: "0.1.0".to_string(),
+            default_locale: "en".to_string(),
+            accent_color: "#4f46e5".to_string(),
+            reading_mode: ReadingMode::Continuous,
+            allowed_origins: Vec::new(),
+            folders: default_folders(),
+            publish: PublishConfig::default(),
+            tags: Vec::new(),
+            recommends: Vec::new(),
+            updated_at: now_rfc3339(),
+        });
+        meta.slug = target_slug.clone();
+        if meta.id.trim().is_empty() {
+            meta.id = format!("org.oru.studio.{target_slug}");
+        }
+        if !target_dir.join("cover.svg").is_file() {
+            std::fs::write(
+                target_dir.join("cover.svg"),
+                default_cover_svg(&meta.title, &meta.accent_color),
+            )?;
+        }
+        save_book_meta(workspace_dir, &meta)?;
+        Ok(())
+    })();
+
+    if let Err(e) = extract_res {
+        let _ = std::fs::remove_dir_all(&target_dir);
+        return Err(e);
+    }
+
+    load_book(workspace_dir, &target_slug)
 }

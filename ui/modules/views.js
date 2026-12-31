@@ -829,9 +829,28 @@ export function initSecondaryViews(cbs) {
       allowed_origins: origins,
     };
     await api(`/api/books/${encodeURIComponent(meta.slug)}/meta`, { method: 'PUT', body: JSON.stringify(meta) });
+    const cssInput = document.getElementById('setCustomCss');
+    if (cssInput) {
+      await api(`/api/books/${encodeURIComponent(meta.slug)}/custom-css`, {
+        method: 'PUT',
+        body: JSON.stringify({ css: cssInput.value || '' }),
+      });
+    }
     document.getElementById('settingsSavedMsg').textContent = '✓ Saved';
     await callbacks.reloadCurrentBook({ preserveScroll: true });
     showToast('Book settings saved');
+  });
+
+  document.getElementById('exportBookSourceBtn')?.addEventListener('click', () => {
+    if (!state.book?.meta?.slug) return;
+    const slug = state.book.meta.slug;
+    const a = document.createElement('a');
+    a.href = `/api/books/${encodeURIComponent(slug)}/export-source`;
+    a.download = `${slug}.oru-source.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`Exporting ${slug}.oru-source.zip…`);
   });
 }
 
@@ -2498,12 +2517,12 @@ export function populateForms() {
   document.getElementById('bookMetaSub').textContent = `v${m.edition} · ${state.book.entries.length} topics`;
   const srcBadge = document.getElementById('bookSourceBadge');
   if (srcBadge) {
-    const hasAstro = state.book.has_astro_source !== false;
-    srcBadge.className = hasAstro ? 'author-source-pill' : 'sub-badge';
-    srcBadge.textContent = hasAstro ? '✍️ Astro' : '📥 Offline copy';
-    srcBadge.title = hasAstro
-      ? 'Editable Astro source present on this device (write & publish enabled)'
-      : 'Compiled offline edition (read-only — no Astro source on this device)';
+    const hasSource = state.book.has_astro_source !== false;
+    srcBadge.className = hasSource ? 'author-source-pill' : 'sub-badge';
+    srcBadge.textContent = hasSource ? '✍️ Source' : '📥 Offline copy';
+    srcBadge.title = hasSource
+      ? 'Editable Oru native source on this device (compiles natively on Android & Desktop with zero external tools)'
+      : 'Compiled offline edition (read-only — no editable source on this device)';
   }
 
   document.getElementById('setTitle').value = m.title;
@@ -2514,6 +2533,13 @@ export function populateForms() {
   document.getElementById('setLocale').value = m.default_locale || 'en';
   document.getElementById('setFolders').value = (m.folders || ['Journal', 'Projects', 'Ideas']).join(', ');
   document.getElementById('setOrigins').value = (m.allowed_origins || []).join(', ');
+  const cssField = document.getElementById('setCustomCss');
+  if (cssField) {
+    cssField.value = '';
+    api(`/api/books/${encodeURIComponent(m.slug)}/custom-css`)
+      .then((res) => { if (state.book?.meta?.slug === m.slug) cssField.value = res?.css || ''; })
+      .catch(() => {});
+  }
 
   const p = m.publish || {};
   document.getElementById('pubBaseUrl').value = p.public_base_url || '';
