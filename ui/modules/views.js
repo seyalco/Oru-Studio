@@ -561,6 +561,9 @@ export function initSecondaryViews(cbs) {
       vf?.contentDocument?.documentElement?.setAttribute('data-theme', effectiveTheme);
     } catch {}
     vf?.contentWindow?.postMessage({ type: 'oru:theme', theme: effectiveTheme }, '*');
+    try {
+      if (vf?.contentDocument) window.__oruAttachSwipeGestures?.(vf.contentDocument);
+    } catch {}
     updateViewerSavePageButton();
   });
 

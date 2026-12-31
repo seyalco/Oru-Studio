@@ -75,6 +75,7 @@ const STUDIO_MOD_STREAM: &str = include_str!("../../../ui/modules/stream.js");
 const STUDIO_MOD_VIEWS: &str = include_str!("../../../ui/modules/views.js");
 const STUDIO_MOD_SAVED: &str = include_str!("../../../ui/modules/saved.js");
 const STUDIO_MOD_EXPLORE: &str = include_str!("../../../ui/modules/explore.js");
+const STUDIO_MOD_GESTURES: &str = include_str!("../../../ui/modules/gestures.js");
 
 // Branding assets served to the embedded UI (transparent PNGs under branding/).
 const STUDIO_FAVICON: &[u8] = include_bytes!("../../../branding/icons/oru-studio-64.png");
@@ -710,6 +711,7 @@ async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
         "views.js" => STUDIO_MOD_VIEWS,
         "saved.js" => STUDIO_MOD_SAVED,
         "explore.js" => STUDIO_MOD_EXPLORE,
+        "gestures.js" => STUDIO_MOD_GESTURES,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
     (

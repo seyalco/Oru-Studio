@@ -54,6 +54,7 @@ import {
   refreshExploreDirectory,
   refreshUnifiedStream,
 } from './modules/explore.js';
+import { initSwipeNavigation } from './modules/gestures.js';
 
 function applyLang(lang) {
   state.lang = lang === 'fa' ? 'fa' : 'en';
@@ -620,6 +621,18 @@ try {
   initSecondaryViews(sharedCallbacks);
   initSaved(sharedCallbacks);
   initExplore(sharedCallbacks);
+  initSwipeNavigation({
+    switchMode,
+    setMobileChatOpen,
+    setInspectorOpen,
+    popSidebarScope() {
+      if (!state.sidebarScopeSlug) return false;
+      const curParent = (state.book?.entries || []).find((e) => e.slug === state.sidebarScopeSlug);
+      state.sidebarScopeSlug = curParent?.parent_slug || null;
+      renderTopicsSidebar();
+      return true;
+    },
+  });
 
   applyLang(state.lang);
   applyTheme(state.theme);
