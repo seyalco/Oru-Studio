@@ -31,9 +31,12 @@ use oru_format::{
     OruArchive, OruFeed,
 };
 use publish::{export_and_publish, read_release_info, PublishRequest};
-use serde::Deserialize;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
+use std::fs;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -76,10 +79,12 @@ const STUDIO_MOD_VIEWS: &str = include_str!("../../../ui/modules/views.js");
 const STUDIO_MOD_SAVED: &str = include_str!("../../../ui/modules/saved.js");
 const STUDIO_MOD_EXPLORE: &str = include_str!("../../../ui/modules/explore.js");
 const STUDIO_MOD_GESTURES: &str = include_str!("../../../ui/modules/gestures.js");
+const STUDIO_MOD_ICONS: &str = include_str!("../../../ui/modules/icons.js");
 
-// Branding assets served to the embedded UI (transparent PNGs under branding/).
+// Branding & bundled offline typography assets served to the embedded UI.
 const STUDIO_FAVICON: &[u8] = include_bytes!("../../../branding/icons/oru-studio-64.png");
 const STUDIO_LOGO: &[u8] = include_bytes!("../../../branding/oru-studio.png");
+const STUDIO_FONT_VAZIRMATN: &[u8] = include_bytes!("../../../assets/fonts/vazirmatn-vf.woff2");
 
 #[derive(Parser)]
 #[command(
@@ -214,6 +219,17 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/styles/{file}", get(serve_style_layer))
         .route("/app.js", get(serve_js))
         .route("/modules/{file}", get(serve_js_module))
+        .route("/fonts/vazirmatn-vf.woff2", get(serve_vazirmatn_font))
+        .route(
+            "/api/fonts",
+            get(api_list_fonts)
+                .post(api_upload_font)
+                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/api/fonts/{id}",
+            get(serve_custom_font).delete(api_delete_font),
+        )
         .route("/api/workspace", get(api_workspace_info))
         .route("/api/books", get(api_list_books).post(api_create_book))
         .route("/api/books/{slug}", get(api_get_book))
@@ -712,6 +728,7 @@ async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
         "saved.js" => STUDIO_MOD_SAVED,
         "explore.js" => STUDIO_MOD_EXPLORE,
         "gestures.js" => STUDIO_MOD_GESTURES,
+        "icons.js" => STUDIO_MOD_ICONS,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
     (
@@ -719,6 +736,227 @@ async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
         body,
     )
         .into_response()
+}
+
+async fn serve_vazirmatn_font() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        axum::body::Bytes::from_static(STUDIO_FONT_VAZIRMATN),
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CustomFontEntry {
+    id: String,
+    name: String,
+    filename: String,
+    format: String,
+    mime: String,
+    size_bytes: u64,
+    created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UploadFontQuery {
+    name: Option<String>,
+    filename: Option<String>,
+}
+
+fn fonts_dir(workspace_dir: &Path) -> PathBuf {
+    workspace_dir.join(".oru-fonts")
+}
+
+fn load_custom_fonts_manifest(workspace_dir: &Path) -> Vec<CustomFontEntry> {
+    let manifest_path = fonts_dir(workspace_dir).join("fonts.json");
+    let raw = match fs::read_to_string(&manifest_path) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let entries: Vec<CustomFontEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|e| fonts_dir(workspace_dir).join(&e.filename).is_file())
+        .collect()
+}
+
+fn save_custom_fonts_manifest(workspace_dir: &Path, entries: &[CustomFontEntry]) -> io::Result<()> {
+    let dir = fonts_dir(workspace_dir);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("fonts.json");
+    let tmp = dir.join("fonts.json.tmp");
+    let data = serde_json::to_vec_pretty(entries)
+        .map_err(|e| io::Error::other(format!("serialize fonts manifest: {e}")))?;
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn detect_font_format(bytes: &[u8]) -> Option<(&'static str, &'static str, &'static str)> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    if &bytes[..4] == b"wOF2" {
+        return Some(("woff2", "font/woff2", "woff2"));
+    }
+    if &bytes[..4] == b"wOFF" {
+        return Some(("woff", "font/woff", "woff"));
+    }
+    if &bytes[..4] == b"OTTO" {
+        return Some(("opentype", "font/otf", "otf"));
+    }
+    if &bytes[..4] == b"\x00\x01\x00\x00" || &bytes[..4] == b"true" || &bytes[..4] == b"ttcf" {
+        return Some(("truetype", "font/ttf", "ttf"));
+    }
+    None
+}
+
+async fn api_list_fonts(State(st): State<StudioState>) -> impl IntoResponse {
+    let fonts = load_custom_fonts_manifest(st.workspace_dir.as_ref());
+    Json(json!({ "fonts": fonts }))
+}
+
+fn font_api_err(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+async fn api_upload_font(
+    State(st): State<StudioState>,
+    Query(q): Query<UploadFontQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    if body.is_empty() {
+        return font_api_err(StatusCode::BAD_REQUEST, "Font file is empty");
+    }
+    if body.len() > 15 * 1024 * 1024 {
+        return font_api_err(StatusCode::PAYLOAD_TOO_LARGE, "Font file exceeds 15 MB limit");
+    }
+    let Some((format, mime, ext)) = detect_font_format(&body) else {
+        return font_api_err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported font file. Please upload a valid .woff2, .woff, .ttf, or .otf font.",
+        );
+    };
+
+    let raw_name = q
+        .name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            q.filename.as_deref().map(|f| {
+                Path::new(f)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Custom Font")
+            })
+        })
+        .unwrap_or("Custom Font");
+    let display_name: String = raw_name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\'' && *c != ';')
+        .take(48)
+        .collect();
+    let display_name = if display_name.is_empty() {
+        "Custom Font".to_string()
+    } else {
+        display_name
+    };
+
+    let base_slug: String = display_name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let base_slug = if base_slug.is_empty() {
+        "font".to_string()
+    } else {
+        base_slug
+    };
+    let nonce = Utc::now().timestamp_millis();
+    let id = format!("{base_slug}-{nonce:x}");
+    let filename = format!("{id}.{ext}");
+
+    let dir = fonts_dir(st.workspace_dir.as_ref());
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return font_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to create fonts directory: {e}"),
+        );
+    }
+    if let Err(e) = fs::write(dir.join(&filename), &body) {
+        return font_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to save font file: {e}"),
+        );
+    }
+
+    let entry = CustomFontEntry {
+        id: id.clone(),
+        name: display_name,
+        filename,
+        format: format.to_string(),
+        mime: mime.to_string(),
+        size_bytes: body.len() as u64,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    let mut entries = load_custom_fonts_manifest(st.workspace_dir.as_ref());
+    entries.push(entry.clone());
+    if let Err(e) = save_custom_fonts_manifest(st.workspace_dir.as_ref(), &entries) {
+        return font_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to update fonts manifest: {e}"),
+        );
+    }
+
+    (StatusCode::CREATED, Json(entry)).into_response()
+}
+
+async fn serve_custom_font(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let entries = load_custom_fonts_manifest(st.workspace_dir.as_ref());
+    let Some(entry) = entries.into_iter().find(|e| e.id == id) else {
+        return (StatusCode::NOT_FOUND, "font not found").into_response();
+    };
+    let path = fonts_dir(st.workspace_dir.as_ref()).join(&entry.filename);
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::NOT_FOUND, "font file missing").into_response(),
+    };
+    let mut resp = bytes.into_response();
+    if let Ok(val) = HeaderValue::from_str(&entry.mime) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, val);
+    }
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    resp
+}
+
+async fn api_delete_font(
+    State(st): State<StudioState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let mut entries = load_custom_fonts_manifest(st.workspace_dir.as_ref());
+    let Some(pos) = entries.iter().position(|e| e.id == id) else {
+        return font_api_err(StatusCode::NOT_FOUND, "Font not found");
+    };
+    let removed = entries.remove(pos);
+    let _ = fs::remove_file(fonts_dir(st.workspace_dir.as_ref()).join(&removed.filename));
+    if let Err(e) = save_custom_fonts_manifest(st.workspace_dir.as_ref(), &entries) {
+        return font_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to update fonts manifest: {e}"),
+        );
+    }
+    Json(json!({ "deleted": removed.id })).into_response()
 }
 
 async fn api_workspace_info(State(st): State<StudioState>) -> impl IntoResponse {
@@ -7482,6 +7720,93 @@ Rendered identically in Studio and compiled .oru!
         assert_eq!(imported_slug, "native-notes-2");
         assert!(tmp.path().join(imported_slug).join("custom.css").is_file());
         assert!(!tmp.path().join(imported_slug).join("package.json").exists());
+    }
+
+    #[tokio::test]
+    async fn bundled_vazirmatn_and_custom_fonts_crud_e2e() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = StudioState::new(tmp.path().to_path_buf(), 0);
+        let app = build_app_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Bundled Vazirmatn WOFF2 serves offline with wOF2 magic bytes
+        let vazir = client
+            .get(format!("{base}/fonts/vazirmatn-vf.woff2"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(vazir.status(), StatusCode::OK);
+        assert_eq!(
+            vazir.headers().get(header::CONTENT_TYPE).unwrap(),
+            "font/woff2"
+        );
+        let vazir_bytes = vazir.bytes().await.unwrap();
+        assert!(vazir_bytes.starts_with(b"wOF2"));
+
+        // 2. Reject invalid (non-font) upload
+        let bad = client
+            .post(format!("{base}/api/fonts?name=Fake"))
+            .body(b"not-a-font-file".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Upload valid WOFF2 custom font
+        let up = client
+            .post(format!("{base}/api/fonts?name=My%20Persian&filename=my.woff2"))
+            .body(vazir_bytes.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status(), StatusCode::CREATED);
+        let created: serde_json::Value = up.json().await.unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["name"], "My Persian");
+        assert_eq!(created["format"], "woff2");
+
+        // 4. List & serve custom font
+        let list: serde_json::Value = client
+            .get(format!("{base}/api/fonts"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list["fonts"].as_array().unwrap().len(), 1);
+
+        let served = client
+            .get(format!("{base}/api/fonts/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(served.status(), StatusCode::OK);
+        assert!(served.bytes().await.unwrap().starts_with(b"wOF2"));
+
+        // 5. Delete custom font
+        let del = client
+            .delete(format!("{base}/api/fonts/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::OK);
+        let list2: serde_json::Value = client
+            .get(format!("{base}/api/fonts"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(list2["fonts"].as_array().unwrap().is_empty());
     }
 
 }

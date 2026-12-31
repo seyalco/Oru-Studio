@@ -1,6 +1,7 @@
 // Global Command Palette (Ctrl+K), Book Vault Switcher, New/Edit Topic Modal, Move Message Modal, Context Menu.
 
 import { api, escapeHtml, showConfirmDialog, showToast } from './api.js';
+import { iconSvg } from './icons.js';
 import { getActiveEntry, state, TOPIC_COLORS } from './state.js';
 
 let callbacks = {};
@@ -9,6 +10,8 @@ let activeShareTarget = null; // { kind: 'authored', slug, title } | { kind: 're
 let activeShareTransport = 'auto'; // 'auto' | 'lan' | 'remote'
 let qrCamStream = null;
 let qrScanTimer = null;
+let activeVaultTab = 'books'; // 'books' | 'library'
+let vaultFilterText = '';
 
 /**
  * A topic only exists inside a book, so every topic entry point must have one.
@@ -32,24 +35,63 @@ export function initPaletteAndModals(cbs) {
   callbacks = cbs;
 
   // Vault switcher modal
+  const closeVaultMenus = () => {
+    const fm = document.getElementById('vaultFooterMoreMenu');
+    if (fm) fm.hidden = true;
+    document.getElementById('vaultFooterMoreBtn')?.setAttribute('aria-expanded', 'false');
+    document.querySelectorAll('#vaultModal .vault-row-menu').forEach((m) => {
+      m.hidden = true;
+    });
+  };
   document.getElementById('vaultSwitcherBtn').addEventListener('click', openVaultModal);
   document.getElementById('sidebarBookTitle').addEventListener('click', openVaultModal);
-  document.getElementById('closeVaultModal').addEventListener('click', () => document.getElementById('vaultModal').close());
+  document.getElementById('closeVaultModal').addEventListener('click', () => {
+    closeVaultMenus();
+    document.getElementById('vaultModal').close();
+  });
+  document.getElementById('vaultModal')?.addEventListener('click', (ev) => {
+    if (!ev.target.closest('.vault-more-wrap') && !ev.target.closest('.vault-row-more-wrap')) {
+      closeVaultMenus();
+    }
+  });
+  document.getElementById('vaultFooterMoreBtn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const menu = document.getElementById('vaultFooterMoreMenu');
+    if (!menu) return;
+    const willOpen = menu.hidden;
+    closeVaultMenus();
+    menu.hidden = !willOpen;
+    ev.currentTarget.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+  document.querySelectorAll('#vaultTabsSwitch [data-vtab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      activeVaultTab = tabBtn.dataset.vtab === 'library' ? 'library' : 'books';
+      renderVaultModalContents();
+    });
+  });
+  document.getElementById('vaultSearchInput')?.addEventListener('input', (ev) => {
+    vaultFilterText = ev.target.value || '';
+    renderVaultModalContents();
+  });
   document.getElementById('openNewBookFromVault').addEventListener('click', () => {
+    closeVaultMenus();
     document.getElementById('vaultModal').close();
     document.getElementById('newBookDialog').showModal();
   });
   document.getElementById('openSubsFromVault')?.addEventListener('click', () => {
+    closeVaultMenus();
     document.getElementById('vaultModal').close();
     callbacks.switchMode('received');
   });
   document.getElementById('openUploadFromVault')?.addEventListener('click', () => {
+    closeVaultMenus();
     document.getElementById('vaultModal').close();
     callbacks.openUploadStaticSitePanel?.();
   });
   const importSrcBtn = document.getElementById('importSourceZipFromVaultBtn');
   const importSrcInput = document.getElementById('importSourceZipInput');
   importSrcBtn?.addEventListener('click', () => {
+    closeVaultMenus();
     if (importSrcInput) {
       importSrcInput.value = '';
       importSrcInput.click();
@@ -84,11 +126,12 @@ export function initPaletteAndModals(cbs) {
     } finally {
       if (importSrcBtn) {
         importSrcBtn.disabled = false;
-        importSrcBtn.textContent = prevText || '📥 Import Source (.zip)';
+        importSrcBtn.textContent = prevText || '📥 Import Editable Source (.zip)';
       }
     }
   });
   document.getElementById('openScanQrFromVault')?.addEventListener('click', () => {
+    closeVaultMenus();
     document.getElementById('vaultModal').close();
     openScanQrModal();
   });
@@ -270,25 +313,83 @@ export function initPaletteAndModals(cbs) {
   });
 }
 
-export function openVaultModal() {
+function renderVaultModalContents() {
+  const books = state.books || [];
+  const subs = state.subscriptions || [];
+  const hasSubs = subs.length > 0;
+  const totalCount = books.length + subs.length;
+  const isViewingReceived = state.viewerTarget?.kind === 'received';
+
+  const tabsSwitch = document.getElementById('vaultTabsSwitch');
+  const tabBooks = document.getElementById('vaultTabBooks');
+  const tabLibrary = document.getElementById('vaultTabLibrary');
+  if (tabsSwitch) {
+    tabsSwitch.hidden = !hasSubs;
+    if (!hasSubs) activeVaultTab = 'books';
+    if (tabBooks) {
+      tabBooks.textContent = `✍️ My Books (${books.length})`;
+      tabBooks.classList.toggle('active', activeVaultTab === 'books');
+      tabBooks.setAttribute('aria-selected', activeVaultTab === 'books' ? 'true' : 'false');
+    }
+    if (tabLibrary) {
+      const updateCount = subs.filter((s) => s.has_update).length;
+      tabLibrary.textContent = `☁️ Library (${subs.length})${updateCount ? ' ✨' : ''}`;
+      tabLibrary.classList.toggle('active', activeVaultTab === 'library');
+      tabLibrary.setAttribute('aria-selected', activeVaultTab === 'library' ? 'true' : 'false');
+    }
+  }
+
+  const searchWrap = document.getElementById('vaultSearchWrap');
+  if (searchWrap) searchWrap.hidden = totalCount <= 6;
+
+  const q = vaultFilterText.trim().toLowerCase();
+  const matchesFilter = (title, extra = '') =>
+    !q || `${title || ''} ${extra || ''}`.toLowerCase().includes(q);
+
+  const booksPanel = document.getElementById('vaultBooksPanel');
+  const recSec = document.getElementById('vaultReceivedSection');
+  if (booksPanel) booksPanel.hidden = hasSubs && activeVaultTab !== 'books';
+  if (recSec) recSec.hidden = !hasSubs || activeVaultTab !== 'library';
+
+  const closeRowMenus = () => {
+    document.querySelectorAll('#vaultModal .vault-row-menu').forEach((m) => {
+      m.hidden = true;
+    });
+  };
+  const positionRowMenu = (anchorBtn, menu) => {
+    const r = anchorBtn.getBoundingClientRect();
+    const mw = 220;
+    const left = Math.max(12, Math.min(window.innerWidth - mw - 12, r.right - mw));
+    const openUp = r.bottom + 76 > window.innerHeight;
+    menu.style.left = `${left}px`;
+    menu.style.top = openUp ? `${Math.max(12, r.top - 52)}px` : `${r.bottom + 6}px`;
+  };
+
+  // 1. Authored books list (calm, breathable rows)
   const list = document.getElementById('vaultList');
   list.innerHTML = '';
-  const isViewingReceived = state.viewerTarget?.kind === 'received';
-  for (const b of state.books || []) {
+  const filteredBooks = books.filter((b) => matchesFilter(b.title, b.slug));
+  if (!filteredBooks.length) {
+    list.innerHTML = `<div class="vault-empty sub">${q ? 'No books match your filter.' : 'No authored books yet — tap + New Book below.'}</div>`;
+  }
+  for (const b of filteredBooks) {
     const active = !isViewingReceived && state.book?.meta?.slug === b.slug;
     const row = document.createElement('div');
-    row.className = 'vault-row';
+    row.className = `vault-row${active ? ' is-active' : ''}`;
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'insp-item';
-    if (active) btn.style.borderColor = 'var(--accent)';
+    btn.className = 'vault-item-main';
+    const avatarHtml = buildIdentityAvatarHtml({ title: b.title || b.slug, size: 'sm' });
     btn.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
-        <strong>${active ? '● ' : ''}${escapeHtml(b.title)}</strong>
-        <span class="author-source-pill">✍️ Oru Source</span>
+      ${avatarHtml}
+      <div class="vault-item-text">
+        <div class="vault-item-title-line">
+          <strong dir="auto">${escapeHtml(b.title)}</strong>
+          ${active ? '<span class="vault-active-dot" title="Active book"></span>' : ''}
+        </div>
+        <span class="sub">v${escapeHtml(b.edition)} · Editable</span>
       </div>
-      <span class="sub">v${escapeHtml(b.edition)} · ${escapeHtml(b.slug)} · ${escapeHtml(b.default_locale)}</span>
     `;
     btn.addEventListener('click', async () => {
       document.getElementById('vaultModal').close();
@@ -297,99 +398,179 @@ export function openVaultModal() {
       callbacks.switchMode('notebook');
     });
 
-    const dlBtn = document.createElement('a');
-    dlBtn.className = 'vault-qr-btn';
-    dlBtn.href = `/api/books/${encodeURIComponent(b.slug)}/export-source`;
-    dlBtn.download = `${b.slug}.oru-source.zip`;
-    dlBtn.title = `Export editable Oru source (.oru-source.zip) for "${b.title}"`;
-    dlBtn.textContent = '⬇ Source';
-    dlBtn.style.textDecoration = 'none';
-
     const qrBtn = document.createElement('button');
     qrBtn.type = 'button';
-    qrBtn.className = 'vault-qr-btn';
+    qrBtn.className = 'vault-icon-btn';
     qrBtn.title = `Share "${b.title}" via QR Code`;
-    qrBtn.textContent = '📱 QR';
-    qrBtn.addEventListener('click', () => {
+    qrBtn.setAttribute('aria-label', `Share ${b.title} via QR Code`);
+    qrBtn.innerHTML = iconSvg('qrCode', 17);
+    qrBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       document.getElementById('vaultModal').close();
       openShareQrModal({ kind: 'authored', slug: b.slug, title: b.title });
     });
 
+    const moreWrap = document.createElement('div');
+    moreWrap.className = 'vault-row-more-wrap';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'vault-icon-btn';
+    moreBtn.title = `More actions for "${b.title}"`;
+    moreBtn.setAttribute('aria-label', `More actions for ${b.title}`);
+    moreBtn.innerHTML = iconSvg('moreVertical', 16);
+
+    const rowMenu = document.createElement('div');
+    rowMenu.className = 'vault-row-menu';
+    rowMenu.setAttribute('role', 'menu');
+    rowMenu.hidden = true;
+    rowMenu.innerHTML = `
+      <a class="viewer-menu-item" role="menuitem" href="/api/books/${encodeURIComponent(b.slug)}/export-source" download="${escapeHtml(b.slug)}.oru-source.zip">
+        ${iconSvg('download', 15)} <span>Export Editable Source (.zip)</span>
+      </a>
+    `;
+    moreBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = rowMenu.hidden;
+      closeRowMenus();
+      if (willOpen) {
+        positionRowMenu(moreBtn, rowMenu);
+        rowMenu.hidden = false;
+      }
+    });
+    moreWrap.appendChild(moreBtn);
+    moreWrap.appendChild(rowMenu);
+
     row.appendChild(btn);
-    row.appendChild(dlBtn);
     row.appendChild(qrBtn);
+    row.appendChild(moreWrap);
     list.appendChild(row);
   }
 
-  const recSec = document.getElementById('vaultReceivedSection');
+  // 2. Subscriptions & Hosted Static Sites list
   const recList = document.getElementById('vaultReceivedList');
-  const subs = state.subscriptions || [];
-  if (recSec && recList) {
+  if (recList) {
     recList.innerHTML = '';
-    if (subs.length) {
-      recSec.hidden = false;
-      for (const s of subs) {
-        const row = document.createElement('div');
-        row.className = 'vault-row';
+    const filteredSubs = subs.filter((s) => matchesFilter(s.title, s.source));
+    if (!filteredSubs.length && hasSubs) {
+      recList.innerHTML = '<div class="vault-empty sub">No subscriptions or sites match your filter.</div>';
+    }
+    for (const s of filteredSubs) {
+      const isActiveSub = isViewingReceived && state.viewerTarget?.id === s.id;
+      const row = document.createElement('div');
+      row.className = `vault-row${isActiveSub ? ' is-active' : ''}${s.has_update ? ' has-update' : ''}`;
 
-        const isActiveSub = isViewingReceived && state.viewerTarget?.id === s.id;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'insp-item';
-        if (isActiveSub) btn.style.borderColor = 'var(--accent)';
-        const isUploaded = s.source_kind === 'upload' || s.source_kind === 'site_folder';
-        const isStaticZip = s.site_kind === 'static_zip';
-        const statusChip = s.last_error
-          ? '<span class="status-chip status-error"><i class="status-dot"></i>Needs attention</span>'
-          : s.has_update
-            ? '<span class="status-chip status-update"><i class="status-dot"></i>Update available</span>'
-            : s.installed_edition
-              ? `<span class="status-chip status-synced"><i class="status-dot"></i>${isUploaded ? 'Hosted' : 'Synced'}</span>`
-              : '<span class="status-chip status-pending"><i class="status-dot"></i>Ready</span>';
-        const typeBadge = isStaticZip || isUploaded
-          ? `<span class="static-site-pill" title="Static website archive converted into an offline .oru book">${isUploaded ? '📦 Hosted Site' : '📦 Static Site'}</span>`
-          : '<span class="sub-badge" title="Offline copy — updates arrive as new editions; the original site is never modified.">☁️ Subscription</span>';
-        const subMetaLine = isUploaded
-          ? `Hosted offline · v${escapeHtml(s.installed_edition || '0.1.0')}`
-          : `${s.installed_edition ? `Offline copy · v${escapeHtml(s.installed_edition)}` : 'Not downloaded yet'}${s.auto_update ? ' · Auto-update on' : ' · Manual updates'}`;
-        btn.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
-            <strong dir="auto">${isActiveSub ? '● ' : ''}${escapeHtml(s.title)}</strong>
-            <div style="display:inline-flex;align-items:center;gap:0.3rem;">
-              ${typeBadge}
-              ${statusChip}
-            </div>
+      const isUploaded = s.source_kind === 'upload' || s.source_kind === 'site_folder';
+      const statusDotClass = s.last_error
+        ? 'status-error'
+        : s.has_update
+          ? 'status-update'
+          : s.installed_edition
+            ? 'status-synced'
+            : 'status-pending';
+      const statusLabel = s.last_error
+        ? 'Needs attention'
+        : s.has_update
+          ? 'Update available'
+          : s.installed_edition
+            ? (isUploaded ? `Hosted · v${s.installed_edition}` : `Synced · v${s.installed_edition}`)
+            : 'Ready to sync';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vault-item-main';
+      const avatarHtml = buildIdentityAvatarHtml({
+        title: s.title,
+        faviconUrl: s.favicon_url,
+        siteKind: s.site_kind,
+        size: 'sm',
+        hasUpdate: Boolean(s.has_update),
+      });
+      btn.innerHTML = `
+        ${avatarHtml}
+        <div class="vault-item-text">
+          <div class="vault-item-title-line">
+            <strong dir="auto">${escapeHtml(s.title)}</strong>
+            ${isActiveSub ? '<span class="vault-active-dot" title="Currently reading"></span>' : ''}
           </div>
-          <span class="sub">${subMetaLine}</span>
-        `;
-        btn.addEventListener('click', () => {
-          document.getElementById('vaultModal').close();
-          if (s.installed_edition) {
-            callbacks.openReceivedBookInViewer(s.id);
-          } else {
-            callbacks.switchMode('received');
-          }
-        });
+          <span class="sub vault-item-status"><i class="vault-status-dot ${statusDotClass}"></i>${escapeHtml(statusLabel)}</span>
+        </div>
+      `;
+      btn.addEventListener('click', () => {
+        document.getElementById('vaultModal').close();
+        if (s.installed_edition) {
+          callbacks.openReceivedBookInViewer(s.id);
+        } else {
+          callbacks.switchMode('received');
+        }
+      });
 
-        const qrBtn = document.createElement('button');
-        qrBtn.type = 'button';
-        qrBtn.className = 'vault-qr-btn';
-        qrBtn.title = `Share subscription "${s.title}" via QR Code`;
-        qrBtn.setAttribute('aria-label', `Share subscription ${s.title}`);
-        qrBtn.textContent = '📱 QR';
-        qrBtn.addEventListener('click', () => {
-          document.getElementById('vaultModal').close();
-          openShareQrModal({ kind: 'received', id: s.id, title: s.title });
-        });
+      const qrBtn = document.createElement('button');
+      qrBtn.type = 'button';
+      qrBtn.className = 'vault-icon-btn';
+      qrBtn.title = `Share "${s.title}" via QR Code`;
+      qrBtn.setAttribute('aria-label', `Share ${s.title} via QR Code`);
+      qrBtn.innerHTML = iconSvg('qrCode', 17);
+      qrBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        document.getElementById('vaultModal').close();
+        openShareQrModal({ kind: 'received', id: s.id, title: s.title });
+      });
 
-        row.appendChild(btn);
-        row.appendChild(qrBtn);
-        recList.appendChild(row);
-      }
-    } else {
-      recSec.hidden = true;
+      const moreWrap = document.createElement('div');
+      moreWrap.className = 'vault-row-more-wrap';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'vault-icon-btn';
+      moreBtn.title = `More actions for "${s.title}"`;
+      moreBtn.setAttribute('aria-label', `More actions for ${s.title}`);
+      moreBtn.innerHTML = iconSvg('moreVertical', 16);
+
+      const rowMenu = document.createElement('div');
+      rowMenu.className = 'vault-row-menu';
+      rowMenu.setAttribute('role', 'menu');
+      rowMenu.hidden = true;
+      const openLibItem = document.createElement('button');
+      openLibItem.type = 'button';
+      openLibItem.className = 'viewer-menu-item';
+      openLibItem.setAttribute('role', 'menuitem');
+      openLibItem.textContent = '📚 Manage in Library';
+      openLibItem.addEventListener('click', () => {
+        document.getElementById('vaultModal').close();
+        callbacks.switchMode('received');
+      });
+      rowMenu.appendChild(openLibItem);
+
+      moreBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const willOpen = rowMenu.hidden;
+        closeRowMenus();
+        if (willOpen) {
+          positionRowMenu(moreBtn, rowMenu);
+          rowMenu.hidden = false;
+        }
+      });
+      moreWrap.appendChild(moreBtn);
+      moreWrap.appendChild(rowMenu);
+
+      row.appendChild(btn);
+      row.appendChild(qrBtn);
+      row.appendChild(moreWrap);
+      recList.appendChild(row);
     }
   }
+}
+
+export function openVaultModal() {
+  const isViewingReceived = state.viewerTarget?.kind === 'received';
+  const hasSubs = (state.subscriptions || []).length > 0;
+  activeVaultTab = isViewingReceived && hasSubs ? 'library' : 'books';
+  vaultFilterText = '';
+  const searchInput = document.getElementById('vaultSearchInput');
+  if (searchInput) searchInput.value = '';
+  const fm = document.getElementById('vaultFooterMoreMenu');
+  if (fm) fm.hidden = true;
+  document.getElementById('vaultFooterMoreBtn')?.setAttribute('aria-expanded', 'false');
+  renderVaultModalContents();
   document.getElementById('vaultModal').showModal();
 }
 
@@ -541,7 +722,8 @@ async function loadShareQrPayload() {
 export function openShareQrModal(target) {
   activeShareTarget = target;
   activeShareTransport = 'auto';
-  document.getElementById('shareQrTitle').textContent = '📱 Share subscription';
+  const titleEl = document.getElementById('shareQrTitle');
+  if (titleEl) titleEl.innerHTML = `${iconSvg('qrCode', 18)} <span>Share subscription</span>`;
   document.getElementById('shareQrSub').textContent = target.title || '';
   const srcChk = document.getElementById('shareQrIncludeSource');
   // Subscription sharing by default; user explicitly opts in to share editable Astro source.

@@ -1,6 +1,7 @@
 // Secondary Workspaces: Daily Journal Calendar Heatmap, Media Vault, Built-in .oru Book Viewer,
 // Publish & Delta Sync, Mobile LAN Companion, and Book/Studio Settings.
 
+import { iconSvg } from './icons.js';
 import {
   api,
   arrayBufferToBase64,
@@ -563,6 +564,9 @@ export function initSecondaryViews(cbs) {
     vf?.contentWindow?.postMessage({ type: 'oru:theme', theme: effectiveTheme }, '*');
     try {
       if (vf?.contentDocument) window.__oruAttachSwipeGestures?.(vf.contentDocument);
+    } catch {}
+    try {
+      window.__oruSyncViewerTypography?.();
     } catch {}
     updateViewerSavePageButton();
   });
@@ -3507,7 +3511,7 @@ function renderSubscriptions() {
             ? `<a class="ghost-btn compact-btn" href="${escapeHtml(sub.site_url)}" target="_blank" rel="noopener noreferrer">🌐 Live site</a>`
             : ''}
           <button type="button" class="ghost-btn compact-btn sub-rules-btn" title="Download &amp; cache rules for this site">⚙️ Rules</button>
-          <button type="button" class="ghost-btn compact-btn sub-share-btn" title="Share over Wi-Fi QR" aria-label="Share ${escapeHtml(sub.title || 'subscription')} via QR">📱 Share</button>
+          <button type="button" class="ghost-btn compact-btn sub-share-btn" title="Share over Wi-Fi QR" aria-label="Share ${escapeHtml(sub.title || 'subscription')} via QR">${iconSvg('qrCode', 15)} <span>Share</span></button>
         </div>
       </div>
 

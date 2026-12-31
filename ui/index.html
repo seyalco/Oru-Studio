@@ -15,6 +15,12 @@
           document.documentElement.setAttribute('data-theme', t);
           var m = document.querySelector('meta[name="theme-color"]');
           if (m) m.setAttribute('content', t === 'light' ? '#ebe5d9' : '#0b0f19');
+          var sc = parseFloat(localStorage.getItem('oru-studio-font-scale') || '1');
+          if (sc >= 0.85 && sc <= 1.35) document.documentElement.style.setProperty('--font-scale', String(sc));
+          var fp = localStorage.getItem('oru-studio-font') || 'vazirmatn';
+          if (fp === 'system') document.documentElement.style.setProperty('--font-user', 'system-ui, -apple-system, sans-serif');
+          else if (fp === 'serif') document.documentElement.style.setProperty('--font-user', 'var(--font-serif)');
+          else if (fp === 'mono') document.documentElement.style.setProperty('--font-user', 'var(--font-mono)');
         } catch (e) {}
       })();
     </script>
@@ -136,6 +142,19 @@
                     <button id="quickPublishBtn" class="ghost-btn compact-btn" type="button" title="Publish New Read-Only Release for Subscribers">🚀 Release</button>
                     <button id="toggleInspectorBtn" class="ghost-btn compact-btn" type="button" title="Topic Inspector: Voice, Media, Files &amp; Backlinks">ⓘ</button>
                   </div>
+                  <div class="chat-header-more-wrap">
+                    <button id="chatHeaderMoreBtn" class="ghost-btn compact-btn" type="button" title="Topic Actions" aria-label="Topic Actions" aria-haspopup="menu" aria-expanded="false">
+                      <svg class="oru-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true"><circle cx="12" cy="5.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.5" fill="currentColor" stroke="none"/></svg>
+                    </button>
+                    <div id="chatHeaderMoreMenu" class="viewer-more-menu chat-more-menu" role="menu" hidden>
+                      <button type="button" class="viewer-menu-item" data-chat-action="addChildTopicBtn">↳ New Sub-Topic</button>
+                      <button type="button" class="viewer-menu-item" data-chat-action="editTopicBtn">✎ Edit Topic Details</button>
+                      <button type="button" class="viewer-menu-item" data-chat-action="pinEntryBtn">📌 Pin / Unpin Topic</button>
+                      <button type="button" class="viewer-menu-item" data-chat-action="quickViewBtn">📖 Preview .oru Book</button>
+                      <button type="button" class="viewer-menu-item" data-chat-action="quickPublishBtn">🚀 Publish Release</button>
+                      <button type="button" class="viewer-menu-item" data-chat-action="toggleInspectorBtn">ⓘ Topic Inspector</button>
+                    </div>
+                  </div>
                 </header>
 
                 <!-- STICKY PINNED MESSAGES BANNER -->
@@ -165,6 +184,28 @@
                       <!-- MESSENGER-STYLE EMOJI PICKER POPOVER -->
                       <div id="emojiPopover" class="emoji-popover" role="dialog" aria-label="Emoji Picker" hidden></div>
 
+                      <!-- COMPACT COMPOSER TOOLS POPOVER (ATTACH, SCHEDULE, FALLBACK AUDIO, TEXT-MAKER) -->
+                      <div id="composerToolsMenu" class="composer-tools-menu" role="menu" hidden>
+                        <label class="composer-menu-item" for="attachMediaInput" role="menuitem">
+                          <svg class="oru-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                          <span>Attach Photo, Video or File</span>
+                        </label>
+                        <button id="scheduleBtn" class="composer-menu-item" type="button" role="menuitem" title="Schedule or backdate this note (Ctrl+Shift+Enter)">
+                          <svg class="oru-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>
+                          <span>Schedule or Backdate</span>
+                        </button>
+                        <label class="composer-menu-item" for="mobileVoiceCapture" role="menuitem">
+                          <svg class="oru-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 10.5a7 7 0 0 0 14 0M12 17.5V21M8.5 21h7"/></svg>
+                          <span>System Audio Capture</span>
+                        </label>
+                        <button id="composerOpenTextMakerBtn" class="composer-menu-item" type="button" role="menuitem">
+                          <svg class="oru-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>
+                          <span>Rich Note (Text-Maker)</span>
+                        </button>
+                      </div>
+                      <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
+                      <input id="attachMediaInput" type="file" multiple hidden />
+
                       <!-- REPLY STAGING BAR -->
                       <div id="replyStagingBar" class="reply-staging-bar" hidden>
                         <span id="replyStagingLabel" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
@@ -193,24 +234,37 @@
                       <div id="stagedTimeBanner" class="staged-time-banner" hidden></div>
 
                       <form id="composerForm" class="composer-bar">
-                        <div class="composer-tools">
-                          <button id="emojiPickerBtn" class="icon-btn" type="button" title="Insert Emoji">😊</button>
-                          <button id="recordVoiceBtn" class="icon-btn" type="button" title="Record Voice Memo (with live waveform &amp; caption)">🎙️</button>
-                          <label class="icon-btn" for="mobileVoiceCapture" title="Capture Audio File (Mobile LAN fallback)">🎤</label>
-                          <input id="mobileVoiceCapture" type="file" accept="audio/*" capture="microphone" hidden />
-                          <label class="icon-btn" for="attachMediaInput" title="Attach Photos, Videos, or Files">📎</label>
-                          <input id="attachMediaInput" type="file" multiple hidden />
-                          <button id="scheduleBtn" class="icon-btn" type="button" title="Schedule or backdate this note (Ctrl+Shift+Enter)">🕒</button>
+                        <div class="composer-tools-left">
+                          <button id="composerToolsBtn" class="icon-btn composer-circle-btn" type="button" title="Attach, Schedule &amp; More" aria-label="Attach, Schedule and More" aria-haspopup="menu" aria-expanded="false">
+                            <svg class="oru-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                          </button>
+                          <button id="emojiPickerBtn" class="icon-btn composer-circle-btn" type="button" title="Insert Emoji" aria-label="Insert Emoji">
+                            <svg class="oru-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.2a4.2 4.2 0 0 0 7 0"/><circle cx="9.2" cy="10" r="0.9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r="0.9" fill="currentColor" stroke="none"/></svg>
+                          </button>
+                          <label class="icon-btn composer-circle-btn desktop-only-tool" for="attachMediaInput" title="Attach Photos, Videos, or Files" aria-label="Attach Media">
+                            <svg class="oru-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                          </label>
+                          <button id="desktopScheduleShortcutBtn" class="icon-btn composer-circle-btn desktop-only-tool" type="button" title="Schedule or backdate this note (Ctrl+Shift+Enter)" aria-label="Schedule or Backdate">
+                            <svg class="oru-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>
+                          </button>
                         </div>
 
                         <textarea
                           id="composerInput"
                           rows="1"
                           dir="auto"
-                          placeholder="Write a note, type / for commands or [[ to link a topic... (Enter to send)"
+                          placeholder="Write a note, / for commands, [[ to link..."
                         ></textarea>
 
-                        <button id="sendBtn" class="primary-btn send-btn" type="submit">Send</button>
+                        <div class="composer-tools-right">
+                          <button id="recordVoiceBtn" class="icon-btn composer-circle-btn" type="button" title="Record Voice Memo (with live waveform &amp; caption)" aria-label="Record Voice Memo">
+                            <svg class="oru-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 10.5a7 7 0 0 0 14 0M12 17.5V21M8.5 21h7"/></svg>
+                          </button>
+                          <button id="sendBtn" class="primary-btn send-btn" type="submit" aria-label="Send Note">
+                            <svg class="oru-ico send-btn-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 10.5 13.5"/><path d="M21 3 14.2 21l-3.7-7.5L3 9.8 21 3Z"/></svg>
+                            <span class="send-btn-label">Send</span>
+                          </button>
+                        </div>
                       </form>
                     </div>
                   </div>
@@ -401,7 +455,7 @@
                     <input id="viewerAutoUpdateCheck" type="checkbox" />
                     <span>Auto-update</span>
                   </label>
-                  <button id="viewerShareSubBtn" class="viewer-menu-item" type="button" role="menuitem" hidden>📱 Share subscription…</button>
+                  <button id="viewerShareSubBtn" class="viewer-menu-item" type="button" role="menuitem" hidden><svg class="oru-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6.5" height="6.5" rx="1.2"/><rect x="5" y="5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><rect x="14.5" y="3" width="6.5" height="6.5" rx="1.2"/><rect x="16.5" y="5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><rect x="3" y="14.5" width="6.5" height="6.5" rx="1.2"/><rect x="5" y="16.5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><path d="M14.5 14.5h2.5v2.5h-2.5zM18.5 14.5H21v2.5M14.5 18.5H17V21M19 19h2v2"/></svg> Share subscription…</button>
                   <a id="viewerDownloadOruLink" class="viewer-menu-item" href="#" download hidden>⬇ Export .oru archive</a>
                   <a id="viewerLiveSiteLink" class="viewer-menu-item" href="#" target="_blank" rel="noopener noreferrer" hidden>🌐 Open live site</a>
                   <div id="viewerMenuDivider" class="viewer-menu-divider" hidden></div>
@@ -689,7 +743,7 @@
                   <div id="subsCountLabel" class="sub">Live offline copies — check for updates anytime or enable Auto-update per subscription.</div>
                 </div>
                 <div class="row-gap">
-                  <button id="openScanQrFromSubsBtn" class="ghost-btn compact-btn" type="button">📷 Scan QR / Paste Link</button>
+                  <button id="openScanQrFromSubsBtn" class="ghost-btn compact-btn" type="button"><svg class="oru-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M7.5 12h9"/><rect x="7.5" y="7.5" width="3" height="3" rx="0.5"/><rect x="13.5" y="13.5" width="3" height="3" rx="0.5"/></svg> Scan / Link</button>
                   <button id="checkAllSubsBtn" class="ghost-btn compact-btn" type="button">🔄 Check all updates</button>
                 </div>
               </div>
@@ -901,7 +955,12 @@
         <section id="mode-settings" class="mode-view scroll-mode">
           <div class="center-panel">
             <div class="card stack">
-              <h2>⚙️ Studio Preferences</h2>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+                <div>
+                  <h2 style="margin:0;">🎨 Appearance &amp; Typography</h2>
+                  <div class="sub">Bundled offline Vazirmatn for Persian &amp; Latin, custom user fonts, reading scale, and theme preferences.</div>
+                </div>
+              </div>
               <div class="row-2">
                 <label>
                   <span>Appearance Theme</span>
@@ -919,12 +978,50 @@
                   </select>
                 </label>
                 <label>
+                  <span>Font Family</span>
+                  <select id="uiFontSelect">
+                    <option value="vazirmatn">Vazirmatn (Default — Persian &amp; Latin)</option>
+                    <option value="system">System UI</option>
+                    <option value="serif">Editorial Serif</option>
+                    <option value="mono">Clean Monospace</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Text Size Scale</span>
+                  <select id="uiFontScaleSelect">
+                    <option value="0.92">Compact (92%)</option>
+                    <option value="1">Default (100%)</option>
+                    <option value="1.1">Comfortable (110%)</option>
+                    <option value="1.2">Large (120%)</option>
+                  </select>
+                </label>
+                <label>
                   <span>Instant Mode Send Shortcut</span>
                   <select id="sendShortcutSelect">
                     <option value="enter">Enter sends (Shift+Enter newline)</option>
                     <option value="ctrl-enter">Ctrl+Enter sends (Enter newline)</option>
                   </select>
                 </label>
+              </div>
+
+              <div class="typography-custom-row">
+                <button id="uploadCustomFontBtn" class="ghost-btn compact-btn" type="button">
+                  <svg class="oru-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 19h16"/></svg>
+                  <span>Upload Custom Font (.woff2 / .ttf / .otf)</span>
+                </button>
+                <input id="customFontFileInput" type="file" accept=".woff2,.woff,.ttf,.otf,font/woff2,font/ttf,font/otf" hidden />
+                <span id="customFontStatus" class="sub"></span>
+              </div>
+              <div id="customFontsList" class="custom-fonts-list" hidden></div>
+
+              <label class="check-row">
+                <input id="uiReaderFontSyncCheck" type="checkbox" checked />
+                <span>Also apply selected font &amp; size inside Built-in Reader</span>
+              </label>
+
+              <div class="typography-preview-box" aria-label="Live Typography Preview">
+                <div class="typo-preview-line" dir="rtl" lang="fa">سلام! این یک نمونه متن فارسی در Oru Studio است — خوانا، آرام و ۱۲۳۴۵.</div>
+                <div class="typo-preview-line typo-preview-en" dir="ltr" lang="en">The quick brown fox jumps over the lazy dog — Clean offline reading &amp; writing.</div>
               </div>
             </div>
 
@@ -1190,26 +1287,52 @@
     </dialog>
 
     <!-- 1. BOOK VAULT SWITCHER MODAL -->
-    <dialog id="vaultModal" class="modal-dlg">
-      <div class="stack">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <h3 style="margin:0;">📚 Book &amp; Diary Vaults</h3>
-          <button id="closeVaultModal" class="tiny-btn" type="button">✕</button>
+    <dialog id="vaultModal" class="modal-dlg vault-sheet-dlg">
+      <div class="vault-sheet">
+        <header class="vault-sheet-head">
+          <div class="vault-sheet-title-wrap">
+            <img src="/logo.png" alt="" width="24" height="24" class="vault-sheet-logo" draggable="false" />
+            <h3 style="margin:0;">Switch Vault</h3>
+          </div>
+          <button id="closeVaultModal" class="tiny-btn" type="button" aria-label="Close vault switcher">✕</button>
+        </header>
+
+        <div id="vaultTabsSwitch" class="share-transport-switch vault-tabs-switch" role="tablist" aria-label="Vault Category" hidden>
+          <button id="vaultTabBooks" class="share-transport-btn active" type="button" role="tab" aria-selected="true" data-vtab="books">✍️ My Books</button>
+          <button id="vaultTabLibrary" class="share-transport-btn" type="button" role="tab" aria-selected="false" data-vtab="library">☁️ Library &amp; Sites</button>
         </div>
-        <div class="sub">✍️ My Authored Books (Editable Source)</div>
-        <div id="vaultList" class="stack"></div>
-        <div id="vaultReceivedSection" class="stack" hidden>
-          <div class="sub" style="margin-block-start:0.35rem;">☁️ Subscriptions &amp; Hosted Static Sites</div>
-          <div id="vaultReceivedList" class="stack"></div>
+
+        <div id="vaultSearchWrap" class="vault-search-wrap" hidden>
+          <input id="vaultSearchInput" type="search" dir="auto" placeholder="Filter books &amp; sites…" aria-label="Filter vaults" />
         </div>
-        <div class="row-gap" style="flex-wrap:wrap;">
-          <button id="openNewBookFromVault" class="primary-btn" style="flex:1;" type="button">+ New Book</button>
-          <button id="importSourceZipFromVaultBtn" class="ghost-btn" type="button" title="Import an editable .oru-source.zip backup from another phone or computer">📥 Import Source (.zip)</button>
+
+        <div class="vault-sheet-body">
+          <div id="vaultBooksPanel" class="stack">
+            <div id="vaultList" class="vault-items-list"></div>
+          </div>
+          <div id="vaultReceivedSection" class="stack" hidden>
+            <div id="vaultReceivedList" class="vault-items-list"></div>
+          </div>
+        </div>
+
+        <footer class="vault-sheet-footer">
+          <button id="openNewBookFromVault" class="primary-btn vault-footer-primary" type="button">+ New Book</button>
+          <button id="openScanQrFromVault" class="ghost-btn vault-footer-scan" type="button" title="Scan QR code or paste a link">
+            <svg class="oru-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M7.5 12h9"/><rect x="7.5" y="7.5" width="3" height="3" rx="0.5"/><rect x="13.5" y="13.5" width="3" height="3" rx="0.5"/></svg>
+            <span>Scan / Link</span>
+          </button>
+          <div class="vault-more-wrap">
+            <button id="vaultFooterMoreBtn" class="ghost-btn vault-footer-more" type="button" title="More vault actions" aria-label="More vault actions" aria-haspopup="menu" aria-expanded="false">
+              <svg class="oru-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <div id="vaultFooterMoreMenu" class="vault-more-menu" role="menu" hidden>
+              <button id="importSourceZipFromVaultBtn" class="viewer-menu-item" type="button" role="menuitem">📥 Import Editable Source (.zip)</button>
+              <button id="openUploadFromVault" class="viewer-menu-item" type="button" role="menuitem">📦 Upload Static Site (.zip / .oru)</button>
+              <button id="openSubsFromVault" class="viewer-menu-item" type="button" role="menuitem">📚 Manage Full Library</button>
+            </div>
+          </div>
           <input id="importSourceZipInput" type="file" accept=".zip,application/zip" hidden />
-          <button id="openUploadFromVault" class="ghost-btn" type="button">📦 Upload Static Site</button>
-          <button id="openScanQrFromVault" class="ghost-btn" type="button">📷 Scan QR / Paste Link</button>
-          <button id="openSubsFromVault" class="ghost-btn" type="button">📥 Library</button>
-        </div>
+        </footer>
       </div>
     </dialog>
 
@@ -1218,7 +1341,10 @@
       <div class="stack">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
           <div>
-            <h3 id="shareQrTitle" style="margin:0;">📱 Share subscription</h3>
+            <h3 id="shareQrTitle" style="margin:0;display:flex;align-items:center;gap:0.45rem;">
+              <svg class="oru-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6.5" height="6.5" rx="1.2"/><rect x="5" y="5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><rect x="14.5" y="3" width="6.5" height="6.5" rx="1.2"/><rect x="16.5" y="5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><rect x="3" y="14.5" width="6.5" height="6.5" rx="1.2"/><rect x="5" y="16.5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><path d="M14.5 14.5h2.5v2.5h-2.5zM18.5 14.5H21v2.5M14.5 18.5H17V21M19 19h2v2"/></svg>
+              <span>Share subscription</span>
+            </h3>
             <div id="shareQrSub" class="sub"></div>
           </div>
           <button id="closeShareQrBtn" class="tiny-btn" type="button" aria-label="Close share dialog">✕</button>
@@ -1259,7 +1385,10 @@
     <dialog id="scanQrModal" class="modal-dlg">
       <form id="scanQrForm" class="stack">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
-          <h3 style="margin:0;">📷 Scan QR / Paste Link</h3>
+          <h3 style="margin:0;display:flex;align-items:center;gap:0.45rem;">
+            <svg class="oru-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M7.5 12h9"/><rect x="7.5" y="7.5" width="3" height="3" rx="0.5"/><rect x="13.5" y="13.5" width="3" height="3" rx="0.5"/></svg>
+            <span>Scan QR / Paste Link</span>
+          </h3>
           <button id="closeScanQrBtn" class="tiny-btn" type="button" aria-label="Close scan dialog">✕</button>
         </div>
         <p class="muted" style="margin:0;">
@@ -1398,7 +1527,7 @@
           <div class="row-gap" style="flex-wrap:wrap;">
             <a id="siteBuilderExportOruLink" class="ghost-btn compact-btn" href="#" download>⬇ Export .oru</a>
             <a id="siteBuilderExportZipLink" class="ghost-btn compact-btn" href="#" download>⬇ Export .zip</a>
-            <button id="siteBuilderShareQrBtn" class="ghost-btn compact-btn" type="button">📱 Share QR</button>
+            <button id="siteBuilderShareQrBtn" class="ghost-btn compact-btn" type="button"><svg class="oru-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6.5" height="6.5" rx="1.2"/><rect x="5" y="5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><rect x="14.5" y="3" width="6.5" height="6.5" rx="1.2"/><rect x="16.5" y="5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><rect x="3" y="14.5" width="6.5" height="6.5" rx="1.2"/><rect x="5" y="16.5" width="2.5" height="2.5" fill="currentColor" stroke="none"/><path d="M14.5 14.5h2.5v2.5h-2.5zM18.5 14.5H21v2.5M14.5 18.5H17V21M19 19h2v2"/></svg> Share</button>
           </div>
           <button id="siteBuilderOpenViewerBtn" class="primary-btn compact-btn" type="button">📖 Open in Book Viewer</button>
         </div>

@@ -50,7 +50,15 @@ function isRtl() {
 function hasBlockingOverlay() {
   if (document.querySelector('dialog[open]')) return true;
   if (document.querySelector('.modal-backdrop:not([hidden])')) return true;
-  const ids = ['lightboxOverlay', 'contextMenu', 'emojiPopover', 'viewerMoreMenu'];
+  const ids = [
+    'lightboxOverlay',
+    'contextMenu',
+    'emojiPopover',
+    'viewerMoreMenu',
+    'composerToolsMenu',
+    'chatHeaderMoreMenu',
+    'vaultFooterMoreMenu',
+  ];
   for (const id of ids) {
     const el = document.getElementById(id);
     if (el && !el.hidden) return true;

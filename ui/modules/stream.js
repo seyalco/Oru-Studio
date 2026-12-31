@@ -2,6 +2,7 @@
 // Replies, Custom Waveform Voice Player, Instant Inline Edit, Undo Delete) + Tactile Composer
 // (Live Waveform Voice Recorder, [[ Wiki Autocomplete, / Slash Menu, Multi-File Staging).
 
+import { iconSvg } from './icons.js';
 import {
   api,
   arrayBufferToBase64,
@@ -123,7 +124,67 @@ export function initStreamAndComposer(cbs) {
     }
   });
 
-  document.getElementById('scheduleBtn').addEventListener('click', () => openScheduleModal());
+  const closeComposerTools = () => {
+    const menu = document.getElementById('composerToolsMenu');
+    if (menu) menu.hidden = true;
+    document.getElementById('composerToolsBtn')?.setAttribute('aria-expanded', 'false');
+  };
+  const closeChatHeaderMore = () => {
+    const menu = document.getElementById('chatHeaderMoreMenu');
+    if (menu) menu.hidden = true;
+    document.getElementById('chatHeaderMoreBtn')?.setAttribute('aria-expanded', 'false');
+  };
+
+  document.getElementById('composerToolsBtn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const menu = document.getElementById('composerToolsMenu');
+    if (!menu) return;
+    const willOpen = menu.hidden;
+    const ep = document.getElementById('emojiPopover');
+    if (ep) ep.hidden = true;
+    menu.hidden = !willOpen;
+    ev.currentTarget.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+  document.getElementById('composerToolsMenu')?.addEventListener('click', (ev) => {
+    if (ev.target.closest('.composer-menu-item')) {
+      setTimeout(closeComposerTools, 0);
+    }
+  });
+  document.getElementById('composerOpenTextMakerBtn')?.addEventListener('click', () => {
+    closeComposerTools();
+    document.getElementById('textMakerModeBtn')?.click();
+  });
+  document.getElementById('desktopScheduleShortcutBtn')?.addEventListener('click', () => openScheduleModal());
+
+  document.getElementById('chatHeaderMoreBtn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const menu = document.getElementById('chatHeaderMoreMenu');
+    if (!menu) return;
+    const willOpen = menu.hidden;
+    menu.hidden = !willOpen;
+    ev.currentTarget.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+  document.querySelectorAll('#chatHeaderMoreMenu [data-chat-action]').forEach((item) => {
+    item.addEventListener('click', () => {
+      const targetId = item.dataset.chatAction;
+      closeChatHeaderMore();
+      if (targetId) document.getElementById(targetId)?.click();
+    });
+  });
+
+  document.addEventListener('click', (ev) => {
+    if (!ev.target.closest('#composerToolsMenu') && !ev.target.closest('#composerToolsBtn')) {
+      closeComposerTools();
+    }
+    if (!ev.target.closest('.chat-header-more-wrap')) {
+      closeChatHeaderMore();
+    }
+  });
+
+  document.getElementById('scheduleBtn').addEventListener('click', () => {
+    closeComposerTools();
+    openScheduleModal();
+  });
   initScheduleModal();
   initEmojiPicker();
 
@@ -1595,7 +1656,7 @@ export function renderStagedTimeBanner() {
     banner.hidden = true;
     banner.innerHTML = '';
     if (sendBtn) {
-      sendBtn.textContent = 'Send';
+      sendBtn.innerHTML = `${iconSvg('send', 16, 'send-btn-ico')}<span class="send-btn-label">Send</span>`;
       sendBtn.classList.remove('is-schedule', 'is-backdate');
     }
     return;
@@ -1618,7 +1679,7 @@ export function renderStagedTimeBanner() {
   });
 
   if (sendBtn) {
-    sendBtn.textContent = future ? '⏳ Schedule' : '🕰️ Log to Past';
+    sendBtn.innerHTML = `<span class="send-btn-label send-btn-timed">${future ? '⏳ Schedule' : '🕰️ Log Past'}</span>`;
     sendBtn.classList.toggle('is-schedule', future);
     sendBtn.classList.toggle('is-backdate', !future);
   }

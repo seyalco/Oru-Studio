@@ -1,4 +1,12 @@
 /* Design Tokens & Theme System — Oru Studio (Warm Paper Light + Midnight Dark) */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/fonts/vazirmatn-vf.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   --bg: #f5f2eb;
@@ -31,8 +39,11 @@
   --radius-sm: 0.45rem;
   --radius-md: 0.72rem;
   --radius-lg: 1rem;
-  --font-sans: "Inter", "Vazirmatn", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  --font-sans: "Vazirmatn", "Inter", system-ui, -apple-system, sans-serif;
+  --font-serif: Georgia, "Iowan Old Style", "Vazirmatn", serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, "Vazirmatn", monospace;
+  --font-user: var(--font-sans);
+  --font-scale: 1;
 }
 
 :root[data-theme="dark"] {
@@ -67,13 +78,20 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+html { font-size: calc(16px * var(--font-scale, 1)); }
 html, body { height: 100%; height: 100dvh; margin: 0; overflow: hidden; }
 body {
-  font-family: var(--font-sans);
+  font-family: var(--font-user, var(--font-sans));
   background: var(--bg);
   color: var(--fg);
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+}
+.oru-ico {
+  display: inline-block;
+  vertical-align: middle;
+  flex: 0 0 auto;
+  pointer-events: none;
 }
 
 /* Subtle custom scrollbars */

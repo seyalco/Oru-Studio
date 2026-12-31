@@ -2,7 +2,8 @@
 // Topic Inspector, Text-Maker MDX Studio, Journal Calendar, Media Vault, Built-in Viewer,
 // Delta Publish, Command Palette (Ctrl+K), and Clean Desktop Lifecycle.
 
-import { api, showConfirmDialog, showToast, wireGlobalToastAndLightbox } from './modules/api.js';
+import { api, escapeHtml, showConfirmDialog, showToast, wireGlobalToastAndLightbox } from './modules/api.js';
+import { iconSvg } from './modules/icons.js';
 import { initInspector, renderInspector, setInspectorOpen } from './modules/inspector.js';
 import {
   handleBookDeepLink,
@@ -129,6 +130,12 @@ function reportFatal(message, err) {
 }
 
 function switchMode(mode, opts = {}) {
+  if (mode !== 'notebook') {
+    document.body.classList.remove('mobile-in-chat');
+  } else {
+    const layout = document.querySelector('#mode-notebook .messenger-layout');
+    document.body.classList.toggle('mobile-in-chat', Boolean(layout?.classList.contains('mobile-chat-open')));
+  }
   if (mode !== 'viewer' && mode !== 'received' && mode !== 'explore' && state.viewerTarget?.kind === 'received') {
     state.viewerTarget = state.book ? { kind: 'authored', slug: state.book.meta.slug } : null;
   }
@@ -286,8 +293,10 @@ async function refreshActiveEntry(opts = {}) {
 }
 
 function setMobileChatOpen(open) {
+  const isOpen = Boolean(open);
   const layout = document.querySelector('#mode-notebook .messenger-layout');
-  if (layout) layout.classList.toggle('mobile-chat-open', Boolean(open));
+  if (layout) layout.classList.toggle('mobile-chat-open', isOpen);
+  document.body.classList.toggle('mobile-in-chat', isOpen && state.activeMode === 'notebook');
 }
 
 function paintTopicHeader(entry) {
@@ -547,6 +556,238 @@ document.addEventListener('fullscreenchange', () => {
   }
 });
 
+// Offline Typography & Custom Font Engine (Bundled Vazirmatn + User-Uploaded Fonts + Reader Sync)
+let customFonts = [];
+let typographyState = {
+  font: localStorage.getItem('oru-studio-font') || 'vazirmatn',
+  scale: parseFloat(localStorage.getItem('oru-studio-font-scale') || '1') || 1,
+  syncReader: localStorage.getItem('oru-studio-reader-font') !== '0',
+};
+
+function customFontCssName(fontEntry) {
+  return `OruCustom_${String(fontEntry.id || '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+}
+
+function resolveUserFontStack(fontPref) {
+  if (fontPref === 'system') return 'system-ui, -apple-system, sans-serif';
+  if (fontPref === 'serif') return 'var(--font-serif)';
+  if (fontPref === 'mono') return 'var(--font-mono)';
+  if (fontPref && fontPref.startsWith('custom:')) {
+    const id = fontPref.slice('custom:'.length);
+    const found = customFonts.find((f) => f.id === id);
+    if (found) return `"${customFontCssName(found)}", "Vazirmatn", system-ui, sans-serif`;
+  }
+  return 'var(--font-sans)';
+}
+
+function injectCustomFontStyleTag() {
+  let styleEl = document.getElementById('oruCustomFontsStyle');
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = 'oruCustomFontsStyle';
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = customFonts
+    .map(
+      (f) =>
+        `@font-face { font-family: "${customFontCssName(f)}"; src: url("/api/fonts/${encodeURIComponent(f.id)}") format("${f.format}"); font-weight: 100 900; font-style: normal; font-display: swap; }`
+    )
+    .join('\n');
+}
+
+function syncViewerTypography() {
+  const vf = document.getElementById('builtinViewerFrame');
+  if (!vf) return;
+  const doc = (() => {
+    try {
+      return vf.contentDocument;
+    } catch {
+      return null;
+    }
+  })();
+  if (!doc || !doc.head) return;
+
+  let styleEl = doc.getElementById('oruStudioTypographySync');
+  if (!typographyState.syncReader) {
+    styleEl?.remove();
+    return;
+  }
+  if (!styleEl) {
+    styleEl = doc.createElement('style');
+    styleEl.id = 'oruStudioTypographySync';
+    doc.head.appendChild(styleEl);
+  }
+
+  let fontFaceRule = `@font-face { font-family: "Vazirmatn"; src: url("/fonts/vazirmatn-vf.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }`;
+  let stack = '"Vazirmatn", "Inter", system-ui, -apple-system, sans-serif';
+  if (typographyState.font === 'system') {
+    stack = 'system-ui, -apple-system, sans-serif';
+  } else if (typographyState.font === 'serif') {
+    stack = 'Georgia, "Iowan Old Style", "Vazirmatn", serif';
+  } else if (typographyState.font === 'mono') {
+    stack = '"JetBrains Mono", "Fira Code", ui-monospace, "Vazirmatn", monospace';
+  } else if (typographyState.font.startsWith('custom:')) {
+    const id = typographyState.font.slice('custom:'.length);
+    const found = customFonts.find((f) => f.id === id);
+    if (found) {
+      const fam = customFontCssName(found);
+      fontFaceRule += `\n@font-face { font-family: "${fam}"; src: url("/api/fonts/${encodeURIComponent(found.id)}") format("${found.format}"); font-weight: 100 900; font-style: normal; font-display: swap; }`;
+      stack = `"${fam}", "Vazirmatn", system-ui, sans-serif`;
+    }
+  }
+
+  const pct = Math.round(typographyState.scale * 100);
+  styleEl.textContent = `${fontFaceRule}
+:root { --oru-user-font: ${stack}; }
+html { font-size: ${pct}% !important; }
+body { font-family: ${stack} !important; }
+code, pre, kbd, samp { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }`;
+}
+
+window.__oruSyncViewerTypography = syncViewerTypography;
+
+function applyTypography() {
+  const scale = Number.isFinite(typographyState.scale)
+    ? Math.min(1.35, Math.max(0.85, typographyState.scale))
+    : 1;
+  typographyState.scale = scale;
+
+  localStorage.setItem('oru-studio-font', typographyState.font);
+  localStorage.setItem('oru-studio-font-scale', String(scale));
+  localStorage.setItem('oru-studio-reader-font', typographyState.syncReader ? '1' : '0');
+
+  injectCustomFontStyleTag();
+  document.documentElement.style.setProperty('--font-scale', String(scale));
+  document.documentElement.style.setProperty('--font-user', resolveUserFontStack(typographyState.font));
+
+  const fontSel = document.getElementById('uiFontSelect');
+  if (fontSel && Array.from(fontSel.options).some((o) => o.value === typographyState.font)) {
+    fontSel.value = typographyState.font;
+  }
+  const scaleSel = document.getElementById('uiFontScaleSelect');
+  if (scaleSel) scaleSel.value = String(scale);
+  const syncChk = document.getElementById('uiReaderFontSyncCheck');
+  if (syncChk) syncChk.checked = typographyState.syncReader;
+
+  syncViewerTypography();
+}
+
+function renderCustomFontsUi() {
+  const fontSel = document.getElementById('uiFontSelect');
+  if (fontSel) {
+    fontSel.querySelectorAll('option[data-custom-font="1"]').forEach((o) => o.remove());
+    for (const f of customFonts) {
+      const opt = document.createElement('option');
+      opt.value = `custom:${f.id}`;
+      opt.dataset.customFont = '1';
+      opt.textContent = `${f.name} (Custom)`;
+      fontSel.appendChild(opt);
+    }
+    if (typographyState.font.startsWith('custom:') && !customFonts.some((f) => `custom:${f.id}` === typographyState.font)) {
+      typographyState.font = 'vazirmatn';
+    }
+  }
+
+  const listEl = document.getElementById('customFontsList');
+  if (listEl) {
+    listEl.innerHTML = '';
+    listEl.hidden = customFonts.length === 0;
+    for (const f of customFonts) {
+      const chip = document.createElement('div');
+      chip.className = `custom-font-chip${typographyState.font === `custom:${f.id}` ? ' is-active' : ''}`;
+      const sizeKb = Math.max(1, Math.round((f.size_bytes || 0) / 1024));
+      chip.innerHTML = `
+        <button type="button" class="custom-font-pick" title="Use ${escapeHtml(f.name)}">
+          <strong>${escapeHtml(f.name)}</strong>
+          <span class="sub">${escapeHtml(f.format.toUpperCase())} · ${sizeKb} KB</span>
+        </button>
+        <button type="button" class="tiny-btn custom-font-del" title="Remove ${escapeHtml(f.name)}" aria-label="Remove ${escapeHtml(f.name)}">${iconSvg('trash', 14)}</button>
+      `;
+      chip.querySelector('.custom-font-pick').addEventListener('click', () => {
+        typographyState.font = `custom:${f.id}`;
+        applyTypography();
+        renderCustomFontsUi();
+        showToast(`Font set to ${f.name}`);
+      });
+      chip.querySelector('.custom-font-del').addEventListener('click', async () => {
+        try {
+          await api(`/api/fonts/${encodeURIComponent(f.id)}`, { method: 'DELETE' });
+          if (typographyState.font === `custom:${f.id}`) typographyState.font = 'vazirmatn';
+          await refreshCustomFonts();
+          showToast(`Removed font "${f.name}"`);
+        } catch (err) {
+          showToast(`Could not remove font: ${err.message}`);
+        }
+      });
+      listEl.appendChild(chip);
+    }
+  }
+  applyTypography();
+}
+
+async function refreshCustomFonts() {
+  try {
+    const res = await api('/api/fonts');
+    customFonts = Array.isArray(res?.fonts) ? res.fonts : [];
+  } catch {
+    customFonts = [];
+  }
+  renderCustomFontsUi();
+}
+
+function initTypography() {
+  document.getElementById('uiFontSelect')?.addEventListener('change', (e) => {
+    typographyState.font = e.target.value || 'vazirmatn';
+    applyTypography();
+    renderCustomFontsUi();
+  });
+  document.getElementById('uiFontScaleSelect')?.addEventListener('change', (e) => {
+    typographyState.scale = parseFloat(e.target.value) || 1;
+    applyTypography();
+  });
+  document.getElementById('uiReaderFontSyncCheck')?.addEventListener('change', (e) => {
+    typographyState.syncReader = Boolean(e.target.checked);
+    applyTypography();
+  });
+
+  const upBtn = document.getElementById('uploadCustomFontBtn');
+  const upInput = document.getElementById('customFontFileInput');
+  const statusEl = document.getElementById('customFontStatus');
+  upBtn?.addEventListener('click', () => {
+    if (upInput) {
+      upInput.value = '';
+      upInput.click();
+    }
+  });
+  upInput?.addEventListener('change', async () => {
+    const file = upInput.files?.[0];
+    if (!file) return;
+    if (upBtn) upBtn.disabled = true;
+    if (statusEl) statusEl.textContent = `Uploading ${file.name}…`;
+    try {
+      const displayName = file.name.replace(/\.(woff2?|ttf|otf)$/i, '').replace(/[_-]+/g, ' ').trim() || 'Custom Font';
+      const resp = await fetch(
+        `/api/fonts?name=${encodeURIComponent(displayName)}&filename=${encodeURIComponent(file.name)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      typographyState.font = `custom:${data.id}`;
+      await refreshCustomFonts();
+      if (statusEl) statusEl.textContent = `✓ Installed "${data.name}"`;
+      showToast(`✅ Font "${data.name}" installed and applied`);
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message;
+      showToast(`Font upload failed: ${err.message}`);
+    } finally {
+      if (upBtn) upBtn.disabled = false;
+    }
+  });
+
+  applyTypography();
+  void refreshCustomFonts();
+}
+
 // Wire Navigation Rail & Global Keyboard Shortcuts
 document.querySelectorAll('.rail-btn[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => switchMode(btn.dataset.mode));
@@ -636,6 +877,7 @@ try {
 
   applyLang(state.lang);
   applyTheme(state.theme);
+  initTypography();
   applyEditMode(state.editMode);
   setInspectorOpen(state.inspectorOpen);
 } catch (err) {
@@ -707,6 +949,18 @@ window.__oruHandleAndroidBack = () => {
   const emojiPop = document.getElementById('emojiPopover');
   if (emojiPop && !emojiPop.hidden) {
     emojiPop.hidden = true;
+    return 'handled';
+  }
+  const compMenu = document.getElementById('composerToolsMenu');
+  if (compMenu && !compMenu.hidden) {
+    compMenu.hidden = true;
+    document.getElementById('composerToolsBtn')?.setAttribute('aria-expanded', 'false');
+    return 'handled';
+  }
+  const chatMore = document.getElementById('chatHeaderMoreMenu');
+  if (chatMore && !chatMore.hidden) {
+    chatMore.hidden = true;
+    document.getElementById('chatHeaderMoreBtn')?.setAttribute('aria-expanded', 'false');
     return 'handled';
   }
   const ctxMenu = document.getElementById('contextMenu');
