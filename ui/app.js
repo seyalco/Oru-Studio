@@ -556,28 +556,59 @@ document.addEventListener('fullscreenchange', () => {
   }
 });
 
-// Offline Typography & Custom Font Engine (Bundled Vazirmatn + User-Uploaded Fonts + Reader Sync)
+// Offline Per-Script Typography Engine (Telegram-grade Bilingual Pairing:
+// Bundled Inter for English/Latin + unicode-range-scoped Vazirmatn for Persian/Arabic
+// + Independent Custom User Fonts + Built-in Reader Sync)
+const PERSIAN_UNICODE_RANGE =
+  'U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200F, U+202A-202E, U+2066-2069';
+
 let customFonts = [];
 let typographyState = {
-  font: localStorage.getItem('oru-studio-font') || 'vazirmatn',
+  latinFont: localStorage.getItem('oru-studio-font-latin') || 'inter',
+  persianFont: localStorage.getItem('oru-studio-font-persian') || 'vazirmatn',
   scale: parseFloat(localStorage.getItem('oru-studio-font-scale') || '1') || 1,
   syncReader: localStorage.getItem('oru-studio-reader-font') !== '0',
 };
 
-function customFontCssName(fontEntry) {
-  return `OruCustom_${String(fontEntry.id || '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+function customFontIdSafe(fontEntry) {
+  return String(fontEntry.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+function customLatinFontName(fontEntry) {
+  return `OruCustomLatin_${customFontIdSafe(fontEntry)}`;
+}
+function customPersianFontName(fontEntry) {
+  return `OruCustomPersian_${customFontIdSafe(fontEntry)}`;
 }
 
-function resolveUserFontStack(fontPref) {
-  if (fontPref === 'system') return 'system-ui, -apple-system, sans-serif';
-  if (fontPref === 'serif') return 'var(--font-serif)';
-  if (fontPref === 'mono') return 'var(--font-mono)';
-  if (fontPref && fontPref.startsWith('custom:')) {
-    const id = fontPref.slice('custom:'.length);
+function resolveLatinFontStack(pref, rawValues = false) {
+  if (pref === 'system') return 'system-ui, -apple-system, sans-serif';
+  if (pref === 'serif') return rawValues ? 'Georgia, "Iowan Old Style", serif' : 'var(--font-serif)';
+  if (pref === 'mono') return rawValues ? '"JetBrains Mono", "Fira Code", ui-monospace, monospace' : 'var(--font-mono)';
+  if (pref && pref.startsWith('custom:')) {
+    const id = pref.slice('custom:'.length);
     const found = customFonts.find((f) => f.id === id);
-    if (found) return `"${customFontCssName(found)}", "Vazirmatn", system-ui, sans-serif`;
+    if (found) return `"${customLatinFontName(found)}", "Inter", system-ui, sans-serif`;
   }
-  return 'var(--font-sans)';
+  return rawValues ? '"Inter", system-ui, -apple-system, sans-serif' : 'var(--font-latin)';
+}
+
+function resolvePersianFontPrefix(pref) {
+  if (pref === 'system') return null;
+  if (pref && pref.startsWith('custom:')) {
+    const id = pref.slice('custom:'.length);
+    const found = customFonts.find((f) => f.id === id);
+    if (found) return `"${customPersianFontName(found)}"`;
+  }
+  return '"OruVazirmatn"';
+}
+
+function resolveCombinedFontStack({ latinFont, persianFont, rawValues = false } = {}) {
+  const latinStack = resolveLatinFontStack(latinFont ?? typographyState.latinFont, rawValues);
+  const persianPrefix = resolvePersianFontPrefix(persianFont ?? typographyState.persianFont);
+  // Because persianPrefix is strictly unicode-range-scoped to Persian/Arabic characters,
+  // placing it first guarantees Persian glyphs ALWAYS use Vazirmatn/custom Persian font
+  // (even when Latin is System UI or Serif) while English/Latin glyphs NEVER touch Vazirmatn!
+  return persianPrefix ? `${persianPrefix}, ${latinStack}` : latinStack;
 }
 
 function injectCustomFontStyleTag() {
@@ -590,7 +621,8 @@ function injectCustomFontStyleTag() {
   styleEl.textContent = customFonts
     .map(
       (f) =>
-        `@font-face { font-family: "${customFontCssName(f)}"; src: url("/api/fonts/${encodeURIComponent(f.id)}") format("${f.format}"); font-weight: 100 900; font-style: normal; font-display: swap; }`
+        `@font-face { font-family: "${customLatinFontName(f)}"; src: url("/api/fonts/${encodeURIComponent(f.id)}") format("${f.format}"); font-weight: 100 900; font-style: normal; font-display: swap; }\n` +
+        `@font-face { font-family: "${customPersianFontName(f)}"; src: url("/api/fonts/${encodeURIComponent(f.id)}") format("${f.format}"); font-weight: 100 900; font-style: normal; font-display: swap; unicode-range: ${PERSIAN_UNICODE_RANGE}; }`
     )
     .join('\n');
 }
@@ -618,29 +650,36 @@ function syncViewerTypography() {
     doc.head.appendChild(styleEl);
   }
 
-  let fontFaceRule = `@font-face { font-family: "Vazirmatn"; src: url("/fonts/vazirmatn-vf.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }`;
-  let stack = '"Vazirmatn", "Inter", system-ui, -apple-system, sans-serif';
-  if (typographyState.font === 'system') {
-    stack = 'system-ui, -apple-system, sans-serif';
-  } else if (typographyState.font === 'serif') {
-    stack = 'Georgia, "Iowan Old Style", "Vazirmatn", serif';
-  } else if (typographyState.font === 'mono') {
-    stack = '"JetBrains Mono", "Fira Code", ui-monospace, "Vazirmatn", monospace';
-  } else if (typographyState.font.startsWith('custom:')) {
-    const id = typographyState.font.slice('custom:'.length);
-    const found = customFonts.find((f) => f.id === id);
-    if (found) {
-      const fam = customFontCssName(found);
-      fontFaceRule += `\n@font-face { font-family: "${fam}"; src: url("/api/fonts/${encodeURIComponent(found.id)}") format("${found.format}"); font-weight: 100 900; font-style: normal; font-display: swap; }`;
-      stack = `"${fam}", "Vazirmatn", system-ui, sans-serif`;
+  const rules = [
+    `@font-face { font-family: "Inter"; src: url("/fonts/inter-vf.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }`,
+    `@font-face { font-family: "OruVazirmatn"; src: url("/fonts/vazirmatn-vf.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; unicode-range: ${PERSIAN_UNICODE_RANGE}; }`,
+  ];
+
+  if (typographyState.latinFont.startsWith('custom:')) {
+    const id = typographyState.latinFont.slice('custom:'.length);
+    const f = customFonts.find((x) => x.id === id);
+    if (f) {
+      rules.push(
+        `@font-face { font-family: "${customLatinFontName(f)}"; src: url("/api/fonts/${encodeURIComponent(f.id)}") format("${f.format}"); font-weight: 100 900; font-style: normal; font-display: swap; }`
+      );
+    }
+  }
+  if (typographyState.persianFont.startsWith('custom:')) {
+    const id = typographyState.persianFont.slice('custom:'.length);
+    const f = customFonts.find((x) => x.id === id);
+    if (f) {
+      rules.push(
+        `@font-face { font-family: "${customPersianFontName(f)}"; src: url("/api/fonts/${encodeURIComponent(f.id)}") format("${f.format}"); font-weight: 100 900; font-style: normal; font-display: swap; unicode-range: ${PERSIAN_UNICODE_RANGE}; }`
+      );
     }
   }
 
+  const stack = resolveCombinedFontStack({ rawValues: true });
   const pct = Math.round(typographyState.scale * 100);
-  styleEl.textContent = `${fontFaceRule}
-:root { --oru-user-font: ${stack}; }
+  styleEl.textContent = `${rules.join('\n')}
+:root { --oru-user-font: ${stack}; --oru-font-sans: ${stack}; }
 html { font-size: ${pct}% !important; }
-body { font-family: ${stack} !important; }
+body { font-family: ${stack} !important; font-optical-sizing: auto; }
 code, pre, kbd, samp { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }`;
 }
 
@@ -652,17 +691,22 @@ function applyTypography() {
     : 1;
   typographyState.scale = scale;
 
-  localStorage.setItem('oru-studio-font', typographyState.font);
+  localStorage.setItem('oru-studio-font-latin', typographyState.latinFont);
+  localStorage.setItem('oru-studio-font-persian', typographyState.persianFont);
   localStorage.setItem('oru-studio-font-scale', String(scale));
   localStorage.setItem('oru-studio-reader-font', typographyState.syncReader ? '1' : '0');
 
   injectCustomFontStyleTag();
   document.documentElement.style.setProperty('--font-scale', String(scale));
-  document.documentElement.style.setProperty('--font-user', resolveUserFontStack(typographyState.font));
+  document.documentElement.style.setProperty('--font-user', resolveCombinedFontStack());
 
-  const fontSel = document.getElementById('uiFontSelect');
-  if (fontSel && Array.from(fontSel.options).some((o) => o.value === typographyState.font)) {
-    fontSel.value = typographyState.font;
+  const latinSel = document.getElementById('uiLatinFontSelect');
+  if (latinSel && Array.from(latinSel.options).some((o) => o.value === typographyState.latinFont)) {
+    latinSel.value = typographyState.latinFont;
+  }
+  const persianSel = document.getElementById('uiPersianFontSelect');
+  if (persianSel && Array.from(persianSel.options).some((o) => o.value === typographyState.persianFont)) {
+    persianSel.value = typographyState.persianFont;
   }
   const scaleSel = document.getElementById('uiFontScaleSelect');
   if (scaleSel) scaleSel.value = String(scale);
@@ -673,19 +717,23 @@ function applyTypography() {
 }
 
 function renderCustomFontsUi() {
-  const fontSel = document.getElementById('uiFontSelect');
-  if (fontSel) {
-    fontSel.querySelectorAll('option[data-custom-font="1"]').forEach((o) => o.remove());
+  for (const selId of ['uiLatinFontSelect', 'uiPersianFontSelect']) {
+    const sel = document.getElementById(selId);
+    if (!sel) continue;
+    sel.querySelectorAll('option[data-custom-font="1"]').forEach((o) => o.remove());
     for (const f of customFonts) {
       const opt = document.createElement('option');
       opt.value = `custom:${f.id}`;
       opt.dataset.customFont = '1';
       opt.textContent = `${f.name} (Custom)`;
-      fontSel.appendChild(opt);
+      sel.appendChild(opt);
     }
-    if (typographyState.font.startsWith('custom:') && !customFonts.some((f) => `custom:${f.id}` === typographyState.font)) {
-      typographyState.font = 'vazirmatn';
-    }
+  }
+  if (typographyState.latinFont.startsWith('custom:') && !customFonts.some((f) => `custom:${f.id}` === typographyState.latinFont)) {
+    typographyState.latinFont = 'inter';
+  }
+  if (typographyState.persianFont.startsWith('custom:') && !customFonts.some((f) => `custom:${f.id}` === typographyState.persianFont)) {
+    typographyState.persianFont = 'vazirmatn';
   }
 
   const listEl = document.getElementById('customFontsList');
@@ -693,26 +741,38 @@ function renderCustomFontsUi() {
     listEl.innerHTML = '';
     listEl.hidden = customFonts.length === 0;
     for (const f of customFonts) {
+      const val = `custom:${f.id}`;
+      const isEn = typographyState.latinFont === val;
+      const isFa = typographyState.persianFont === val;
       const chip = document.createElement('div');
-      chip.className = `custom-font-chip${typographyState.font === `custom:${f.id}` ? ' is-active' : ''}`;
+      chip.className = `custom-font-chip${isEn || isFa ? ' is-active' : ''}`;
       const sizeKb = Math.max(1, Math.round((f.size_bytes || 0) / 1024));
       chip.innerHTML = `
-        <button type="button" class="custom-font-pick" title="Use ${escapeHtml(f.name)}">
+        <span class="custom-font-meta">
           <strong>${escapeHtml(f.name)}</strong>
           <span class="sub">${escapeHtml(f.format.toUpperCase())} · ${sizeKb} KB</span>
-        </button>
+        </span>
+        <button type="button" class="custom-font-assign assign-en${isEn ? ' active' : ''}" title="Use ${escapeHtml(f.name)} for English / Latin">EN</button>
+        <button type="button" class="custom-font-assign assign-fa${isFa ? ' active' : ''}" title="Use ${escapeHtml(f.name)} for Persian / Arabic">فا</button>
         <button type="button" class="tiny-btn custom-font-del" title="Remove ${escapeHtml(f.name)}" aria-label="Remove ${escapeHtml(f.name)}">${iconSvg('trash', 14)}</button>
       `;
-      chip.querySelector('.custom-font-pick').addEventListener('click', () => {
-        typographyState.font = `custom:${f.id}`;
+      chip.querySelector('.assign-en').addEventListener('click', () => {
+        typographyState.latinFont = isEn ? 'inter' : val;
         applyTypography();
         renderCustomFontsUi();
-        showToast(`Font set to ${f.name}`);
+        showToast(isEn ? 'English font reset to Inter' : `English font set to ${f.name}`);
+      });
+      chip.querySelector('.assign-fa').addEventListener('click', () => {
+        typographyState.persianFont = isFa ? 'vazirmatn' : val;
+        applyTypography();
+        renderCustomFontsUi();
+        showToast(isFa ? 'Persian font reset to Vazirmatn' : `Persian font set to ${f.name}`);
       });
       chip.querySelector('.custom-font-del').addEventListener('click', async () => {
         try {
           await api(`/api/fonts/${encodeURIComponent(f.id)}`, { method: 'DELETE' });
-          if (typographyState.font === `custom:${f.id}`) typographyState.font = 'vazirmatn';
+          if (typographyState.latinFont === val) typographyState.latinFont = 'inter';
+          if (typographyState.persianFont === val) typographyState.persianFont = 'vazirmatn';
           await refreshCustomFonts();
           showToast(`Removed font "${f.name}"`);
         } catch (err) {
@@ -736,8 +796,13 @@ async function refreshCustomFonts() {
 }
 
 function initTypography() {
-  document.getElementById('uiFontSelect')?.addEventListener('change', (e) => {
-    typographyState.font = e.target.value || 'vazirmatn';
+  document.getElementById('uiLatinFontSelect')?.addEventListener('change', (e) => {
+    typographyState.latinFont = e.target.value || 'inter';
+    applyTypography();
+    renderCustomFontsUi();
+  });
+  document.getElementById('uiPersianFontSelect')?.addEventListener('change', (e) => {
+    typographyState.persianFont = e.target.value || 'vazirmatn';
     applyTypography();
     renderCustomFontsUi();
   });
@@ -772,10 +837,9 @@ function initTypography() {
       );
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-      typographyState.font = `custom:${data.id}`;
       await refreshCustomFonts();
-      if (statusEl) statusEl.textContent = `✓ Installed "${data.name}"`;
-      showToast(`✅ Font "${data.name}" installed and applied`);
+      if (statusEl) statusEl.textContent = `✓ Installed "${data.name}" — choose EN or فا above to apply`;
+      showToast(`✅ Font "${data.name}" uploaded — select it for English or Persian`);
     } catch (err) {
       if (statusEl) statusEl.textContent = err.message;
       showToast(`Font upload failed: ${err.message}`);

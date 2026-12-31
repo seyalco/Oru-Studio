@@ -84,6 +84,7 @@ const STUDIO_MOD_ICONS: &str = include_str!("../../../ui/modules/icons.js");
 // Branding & bundled offline typography assets served to the embedded UI.
 const STUDIO_FAVICON: &[u8] = include_bytes!("../../../branding/icons/oru-studio-64.png");
 const STUDIO_LOGO: &[u8] = include_bytes!("../../../branding/oru-studio.png");
+const STUDIO_FONT_INTER: &[u8] = include_bytes!("../../../assets/fonts/inter-vf.woff2");
 const STUDIO_FONT_VAZIRMATN: &[u8] = include_bytes!("../../../assets/fonts/vazirmatn-vf.woff2");
 
 #[derive(Parser)]
@@ -219,6 +220,7 @@ fn build_app_router(state: StudioState) -> Router {
         .route("/styles/{file}", get(serve_style_layer))
         .route("/app.js", get(serve_js))
         .route("/modules/{file}", get(serve_js_module))
+        .route("/fonts/inter-vf.woff2", get(serve_inter_font))
         .route("/fonts/vazirmatn-vf.woff2", get(serve_vazirmatn_font))
         .route(
             "/api/fonts",
@@ -736,6 +738,16 @@ async fn serve_js_module(AxumPath(file): AxumPath<String>) -> Response {
         body,
     )
         .into_response()
+}
+
+async fn serve_inter_font() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        axum::body::Bytes::from_static(STUDIO_FONT_INTER),
+    )
 }
 
 async fn serve_vazirmatn_font() -> impl IntoResponse {
@@ -7736,7 +7748,19 @@ Rendered identically in Studio and compiled .oru!
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
 
-        // 1. Bundled Vazirmatn WOFF2 serves offline with wOF2 magic bytes
+        // 1. Bundled Inter & Vazirmatn WOFF2 serve offline with wOF2 magic bytes
+        let inter = client
+            .get(format!("{base}/fonts/inter-vf.woff2"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inter.status(), StatusCode::OK);
+        assert_eq!(
+            inter.headers().get(header::CONTENT_TYPE).unwrap(),
+            "font/woff2"
+        );
+        assert!(inter.bytes().await.unwrap().starts_with(b"wOF2"));
+
         let vazir = client
             .get(format!("{base}/fonts/vazirmatn-vf.woff2"))
             .send()

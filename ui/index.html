@@ -17,10 +17,16 @@
           if (m) m.setAttribute('content', t === 'light' ? '#ebe5d9' : '#0b0f19');
           var sc = parseFloat(localStorage.getItem('oru-studio-font-scale') || '1');
           if (sc >= 0.85 && sc <= 1.35) document.documentElement.style.setProperty('--font-scale', String(sc));
-          var fp = localStorage.getItem('oru-studio-font') || 'vazirmatn';
-          if (fp === 'system') document.documentElement.style.setProperty('--font-user', 'system-ui, -apple-system, sans-serif');
-          else if (fp === 'serif') document.documentElement.style.setProperty('--font-user', 'var(--font-serif)');
-          else if (fp === 'mono') document.documentElement.style.setProperty('--font-user', 'var(--font-mono)');
+          var lf = localStorage.getItem('oru-studio-font-latin') || 'inter';
+          var pf = localStorage.getItem('oru-studio-font-persian') || 'vazirmatn';
+          var latin = lf === 'system' ? 'system-ui, -apple-system, sans-serif'
+            : lf === 'serif' ? 'var(--font-serif)'
+            : lf === 'mono' ? 'var(--font-mono)'
+            : 'var(--font-latin)';
+          var stack = pf === 'system' ? latin : '"OruVazirmatn", ' + latin;
+          if (!lf.startsWith('custom:') && !pf.startsWith('custom:')) {
+            document.documentElement.style.setProperty('--font-user', stack);
+          }
         } catch (e) {}
       })();
     </script>
@@ -958,7 +964,7 @@
               <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;">
                 <div>
                   <h2 style="margin:0;">🎨 Appearance &amp; Typography</h2>
-                  <div class="sub">Bundled offline Vazirmatn for Persian &amp; Latin, custom user fonts, reading scale, and theme preferences.</div>
+                  <div class="sub">Bundled offline <strong>Inter</strong> for English/Latin and <strong>Vazirmatn</strong> scoped strictly to Persian/Arabic — each script uses its own dedicated font automatically, plus custom font uploads.</div>
                 </div>
               </div>
               <div class="row-2">
@@ -978,12 +984,19 @@
                   </select>
                 </label>
                 <label>
-                  <span>Font Family</span>
-                  <select id="uiFontSelect">
-                    <option value="vazirmatn">Vazirmatn (Default — Persian &amp; Latin)</option>
+                  <span>English / Latin Font</span>
+                  <select id="uiLatinFontSelect">
+                    <option value="inter">Inter (Default)</option>
                     <option value="system">System UI</option>
                     <option value="serif">Editorial Serif</option>
                     <option value="mono">Clean Monospace</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Persian / Arabic Font (فونت فارسی)</span>
+                  <select id="uiPersianFontSelect">
+                    <option value="vazirmatn">Vazirmatn / وزیرمتن (Default)</option>
+                    <option value="system">System UI</option>
                   </select>
                 </label>
                 <label>

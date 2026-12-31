@@ -1,10 +1,18 @@
 /* Design Tokens & Theme System — Oru Studio (Warm Paper Light + Midnight Dark) */
 @font-face {
-  font-family: "Vazirmatn";
+  font-family: "Inter";
+  src: url("/fonts/inter-vf.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OruVazirmatn";
   src: url("/fonts/vazirmatn-vf.woff2") format("woff2");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200F, U+202A-202E, U+2066-2069;
 }
 
 :root {
@@ -39,9 +47,11 @@
   --radius-sm: 0.45rem;
   --radius-md: 0.72rem;
   --radius-lg: 1rem;
-  --font-sans: "Vazirmatn", "Inter", system-ui, -apple-system, sans-serif;
-  --font-serif: Georgia, "Iowan Old Style", "Vazirmatn", serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, "Vazirmatn", monospace;
+  --font-latin: "Inter", system-ui, -apple-system, sans-serif;
+  --font-persian: "OruVazirmatn";
+  --font-sans: var(--font-persian), var(--font-latin);
+  --font-serif: Georgia, "Iowan Old Style", serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
   --font-user: var(--font-sans);
   --font-scale: 1;
 }
@@ -82,6 +92,7 @@ html { font-size: calc(16px * var(--font-scale, 1)); }
 html, body { height: 100%; height: 100dvh; margin: 0; overflow: hidden; }
 body {
   font-family: var(--font-user, var(--font-sans));
+  font-optical-sizing: auto;
   background: var(--bg);
   color: var(--fg);
   line-height: 1.55;

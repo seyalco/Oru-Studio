@@ -1722,7 +1722,7 @@ body {{
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font-family: var(--oru-font-sans, "Vazirmatn", "Inter", system-ui, -apple-system, sans-serif);
+  font-family: var(--oru-font-sans, "Inter", "Vazirmatn", system-ui, -apple-system, sans-serif);
   font-size: 0.98rem;
   line-height: 1.9;
   -webkit-font-smoothing: antialiased;
